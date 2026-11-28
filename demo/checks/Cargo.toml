@@ -11,3 +11,8 @@ workspace = true
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# The pinned kernel itself, so the release guard in tests/demo_wiring.rs can hold
+# kernel-release.toml and every plugin manifest to the kernel's own
+# KERNEL_API_VERSION and its own load-time api_version check, rather than only
+# to each other. Test only, the same pinned rev as every plugin's dev-dependency.
+trovato-kernel = { workspace = true }

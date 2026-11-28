@@ -1,7 +1,7 @@
 name = "ritrovo_cfp"
 description = "CFP deadline badge, validation and the conference assistant for conferences"
 version = "1.2.0"
-api_version = "0.107"
+api_version = "0.106"
 default_enabled = false
 dependencies = []
 
