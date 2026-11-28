@@ -74,7 +74,7 @@ open http://127.0.0.1:3000/conferences
 
 You get a text input for `field_city`, a date input for `field_start_date`, a
 checkbox for `field_online`, an autocomplete box for `field_speakers`, a file
-input for `field_logo`, and a CSRF token in a hidden `_csrf` field. The form
+input for `field_logo`, and a CSRF token in a hidden `_token` field. The form
 posts `application/x-www-form-urlencoded` to its own URL and works with
 JavaScript switched off.
 
@@ -448,11 +448,11 @@ dispatched `tap_perm` no role could hold a plugin's permission at all, so every
 signed-in member on this site was told to log in. `demo/config` now grants it,
 and `edit own comments` beside it, to the `authenticated user` role.
 
-**The token field is `_csrf`, not `_token`.** Two names in one codebase: a
-kernel route takes `_csrf`, a plugin route takes `_token`. One session store
-behind both, so a token minted on either is valid for either — which is what
-lets the host-in-the-loop suite drive the comment route from a page this
-repository's own plugin rendered.
+**The token field is `_token`**, on the kernel's comment form as on every
+plugin route. Until Trovato `76136d04` the comment form posted `_csrf`, a second
+name for the same thing. One session store is behind both, so a token minted on
+either is valid for either, which is what lets the host-in-the-loop suite drive
+the comment route from a page this repository's own plugin rendered.
 
 **It works without JavaScript**, and unlike every Ritrovo-served form it also
 has a JavaScript half: `comment-post.js` upgrades the plain post to a JSON one
