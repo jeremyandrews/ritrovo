@@ -139,22 +139,47 @@ fi
 
 # ── 2. Complete the installer ────────────────────────────────────────────────
 #
-# The installer is two plain form POSTs with no CSRF token, so curl is enough.
+# The installer is two form POSTs, each checked against a CSRF token held in the
+# session (Trovato 76136d04: `require_csrf` in install_admin_submit and
+# install_site_submit, crates/kernel/src/routes/install.rs:395 and :589), and the
+# site step belongs to the session that created the administrator (:595). So
+# both steps run in one cookie jar: GET each form for its `_token` and the
+# session cookie, then POST the form back with both. A refused token is a 400,
+# which -f turns into a failure here rather than a site that never installs.
 # Passwords are validated at a 12-character minimum, which the default clears.
+
+# The `_token` hidden field out of an installer form's HTML.
+form_token() {
+    sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | head -n 1
+}
 
 if site_installed; then
     say "site already installed, leaving the admin account alone"
 else
     say "completing the installer as '$DEMO_ADMIN_USER'"
-    curl -fsS -o /dev/null -X POST "$BASE/install/admin" \
+    jar="$(mktemp)"
+    token="$(curl -fsS -c "$jar" -b "$jar" "$BASE/install/admin" | form_token)"
+    if [ -z "$token" ]; then
+        echo "error: /install/admin served no _token field" >&2
+        exit 1
+    fi
+    curl -fsS -o /dev/null -c "$jar" -b "$jar" -X POST "$BASE/install/admin" \
+        --data-urlencode "_token=$token" \
         --data-urlencode "username=$DEMO_ADMIN_USER" \
         --data-urlencode "email=$DEMO_ADMIN_EMAIL" \
         --data-urlencode "password=$DEMO_ADMIN_PASSWORD" \
         --data-urlencode "password_confirm=$DEMO_ADMIN_PASSWORD"
-    curl -fsS -o /dev/null -X POST "$BASE/install/site" \
+    token="$(curl -fsS -c "$jar" -b "$jar" "$BASE/install/site" | form_token)"
+    if [ -z "$token" ]; then
+        echo "error: /install/site served no _token field" >&2
+        exit 1
+    fi
+    curl -fsS -o /dev/null -c "$jar" -b "$jar" -X POST "$BASE/install/site" \
+        --data-urlencode "_token=$token" \
         --data-urlencode "site_name=Ritrovo" \
         --data-urlencode "site_slogan=Conferences worth the trip" \
         --data-urlencode "site_mail=$DEMO_ADMIN_EMAIL"
+    rm -f "$jar"
 
     # A form that fails validation renders the form again with a 200, so curl's
     # -f cannot tell us. Ask the kernel whether it worked.

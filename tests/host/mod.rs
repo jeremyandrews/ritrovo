@@ -174,8 +174,13 @@ pub async fn plugin_status(pool: &PgPool, name: &str) -> Option<i16> {
 }
 
 /// Migration file names the kernel has recorded as applied for a plugin.
+///
+/// The kernel reads them on one connection rather than the pool since its BG10
+/// change (trovato 99f7a68), because the migration runner holds an advisory lock
+/// on that connection for the whole run; a test asks on a connection of its own.
 pub async fn applied_migrations(pool: &PgPool, name: &str) -> Vec<String> {
-    trovato_kernel::plugin::migration::get_applied_migrations(pool, name)
+    let mut conn = pool.acquire().await.unwrap();
+    trovato_kernel::plugin::migration::get_applied_migrations(&mut conn, name)
         .await
         .unwrap()
 }
