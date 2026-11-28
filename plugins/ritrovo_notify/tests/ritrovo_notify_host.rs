@@ -51,6 +51,19 @@ fn token_from(html: &str) -> String {
     rest[..end].to_string()
 }
 
+/// One hidden input's value out of a kernel-rendered form: the first one after
+/// the start of `html`.
+fn hidden(html: &str, name: &str) -> String {
+    let marker = format!(r#"name="{name}" value=""#);
+    let start = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no {name} input in: {html}"))
+        + marker.len();
+    let rest = &html[start..];
+    let end = rest.find('"').expect("the value is quoted");
+    rest[..end].to_string()
+}
+
 /// How many rows the kernel's table holds for this member and item.
 async fn rows(pool: &sqlx::PgPool, user_id: Uuid, item_id: Uuid) -> i64 {
     sqlx::query_scalar(
@@ -538,17 +551,14 @@ fn a_subscription_to_something_that_is_not_a_published_conference_is_refused() {
 /// hold before 0.103.0 dispatched `tap_perm`. Before that change this same
 /// request was a 403.
 ///
-/// **Where the token comes from, and why that is honest.** A browser would take
-/// it from the comment form. This `AppState` renders no Tera template at all —
-/// the suites configure no `TEMPLATES_DIR`, so the kernel's
-/// `elements/comments.html` is not on disk here and the item page falls back to
-/// a bare title — so there is no form to read one from. The token is taken from
-/// a page this plugin renders instead, which works because there is one CSRF
-/// store per session and both routes use it: the kernel mints into
-/// `csrf_tokens` on the session and `require_csrf` checks the same set. Only the
-/// field name differs, `_token` for a plugin route and `_csrf` for a kernel one.
-/// So the token is genuinely session-bound and genuinely single-use, and the
-/// route under test is the kernel's own.
+/// **Where the token comes from.** The comment form on the conference's own
+/// page, as a browser takes it: the kernel renders that form through its forms
+/// pipeline since Trovato 0468762 ("Account and comment forms on the form
+/// pipeline"), and a post must carry both its `_token` and the `_form_build_id`
+/// it was rendered with (`check_as`, crates/kernel/src/routes/admin_form.rs:145).
+/// A token minted on some other page is a valid CSRF token and is still not
+/// this form, and the kernel answers it with a redirect and writes nothing. So
+/// each post reads a fresh form, and the route under test is the kernel's own.
 ///
 /// **What this does not cover, and where that is covered.** The rendered thread:
 /// the depth class, the reply link, the form a signed-in member sees instead of
@@ -575,24 +585,30 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
         )
         .await;
 
-        let (cookies, uid) = app.login_as_new_member(&[]).await;
+        let (cookies, _) = app.login_as_new_member(&[]).await;
 
-        // One token per post: the store is single-use.
-        let token = |app: &'static host::App, cookies: String, uid: Uuid| async move {
-            let page = app
-                .get(
-                    &format!("{}?conference={}", list_path(uid), conference.id),
-                    &cookies,
-                )
-                .await;
-            token_from(&page.body)
+        // One form per post: the token store is single-use, and the build id
+        // names one rendering of the form.
+        let form = |app: &'static host::App, cookies: String| async move {
+            let page = app.get(&format!("/item/{}", conference.id), &cookies).await;
+            assert_eq!(page.status, 200, "{}", page.body);
+            let start = page
+                .body
+                .find(r#"id="comment-form""#)
+                .unwrap_or_else(|| panic!("no comment form on the item page: {}", page.body));
+            let html = &page.body[start..];
+            format!(
+                "_token={}&_form_build_id={}",
+                hidden(html, "_token"),
+                hidden(html, "_form_build_id")
+            )
         };
 
-        let first = token(app, cookies.clone(), uid).await;
+        let first = form(app, cookies.clone()).await;
         let posted = app
             .post_form(
                 &format!("/api/item/{}/comments", conference.id),
-                &format!("_csrf={first}&parent_id=&body=A+first+comment"),
+                &format!("{first}&parent_id=&body=A+first+comment"),
                 &cookies,
             )
             .await;
@@ -601,6 +617,13 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
             "a signed-in member could not comment: {} {}",
             posted.status,
             posted.body
+        );
+        // A form post is answered with a redirect whose query names the
+        // outcome; a refused token is a redirect too, to `?comment=error`.
+        assert!(
+            posted.location.contains("comment=posted"),
+            "the kernel did not post the comment: {}",
+            posted.location
         );
 
         let (parent, depth): (Uuid, i16) = sqlx::query_as(
@@ -612,11 +635,11 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
         .expect("the comment landed");
         assert_eq!(depth, 0, "a comment with no parent is not at the root");
 
-        let second = token(app, cookies.clone(), uid).await;
+        let second = form(app, cookies.clone()).await;
         let replied = app
             .post_form(
                 &format!("/api/item/{}/comments", conference.id),
-                &format!("_csrf={second}&parent_id={parent}&body=A+threaded+reply"),
+                &format!("{second}&parent_id={parent}&body=A+threaded+reply"),
                 &cookies,
             )
             .await;
@@ -625,6 +648,11 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
             "the reply was refused: {} {}",
             replied.status,
             replied.body
+        );
+        assert!(
+            replied.location.contains("comment=posted"),
+            "the kernel did not post the reply: {}",
+            replied.location
         );
 
         // The kernel's trigger computes depth from the parent, and the thread
@@ -678,7 +706,7 @@ fn an_anonymous_visitor_cannot_comment() {
         let posted = app
             .post_form(
                 &format!("/api/item/{}/comments", conference.id),
-                "_csrf=forged&parent_id=&body=Spam",
+                "_token=forged&parent_id=&body=Spam",
                 "",
             )
             .await;

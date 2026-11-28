@@ -941,11 +941,20 @@ fn an_editor_lists_previews_compares_and_reverts_revisions() {
             compare.body
         );
 
-        // Revert to the first revision, with the history page's own token.
+        // Revert to the first revision, posting what the history page's revert
+        // button posts. Since Trovato 37f92eb (B83c) the page has one hidden
+        // revert form, `revision_revert_form`, on the forms pipeline, and a
+        // revert must carry that form's `_token` and `_form_build_id`; before it,
+        // the page's token alone. So the fields come from the revert form when
+        // the kernel renders one, and the page's token otherwise.
+        let revert_fields = match history.body.find(r#"id="revision_revert_form""#) {
+            Some(start) => form_tokens(&history.body[start..]),
+            None => format!("_token={}", csrf(&history.body)),
+        };
         let reverted = app
             .post_form(
                 &format!("/item/{}/revert/{first}", conference.id),
-                &format!("_token={}", csrf(&history.body)),
+                &revert_fields,
                 &cookies,
             )
             .await;
@@ -1808,13 +1817,17 @@ fn with_no_key_the_kernel_still_sends_a_member_s_message_to_the_provider() {
     });
 }
 
-/// A provider error body that carries the key reaches the log through the chat
-/// path, which logs the first 200 bytes of the body without redacting them.
-/// The member still sees only the generic answer. Pins `FRICTION.md`,
-/// `G-AI-CHAT-ERROR-LOGS-THE-PROVIDER-BODY-UNREDACTED`: when the kernel redacts
-/// that path, this fails, and it turns into a test that the log is clean.
+/// A provider error body that carries the key is logged with the key removed on
+/// the chat path, and the member sees only the generic answer. The chat path used
+/// to log the first 200 bytes of the body unredacted
+/// (`G-AI-CHAT-ERROR-LOGS-THE-PROVIDER-BODY-UNREDACTED`); since Trovato a7e1d4f
+/// every AI call leaves through one send path, which logs a provider's error
+/// body through `provider_error_excerpt` (crates/kernel/src/services/
+/// ai_provider.rs:1822), and that replaces the request's own key. The body
+/// itself must still reach the log, redacted, or a clean log would prove only
+/// that nothing was logged.
 #[test]
-fn a_provider_error_that_echoes_the_key_reaches_the_log_through_the_chat_path() {
+fn a_provider_error_that_echoes_the_key_is_logged_with_the_key_redacted() {
     serial(async {
         let log_before = ai::captured_log().len();
         let (app, _pool, recorder) = ai_app().await;
@@ -1845,10 +1858,12 @@ fn a_provider_error_that_echoes_the_key_reaches_the_log_through_the_chat_path() 
         assert_eq!(recorder.request_count(), 1, "the chat request was not sent");
         let log = ai::captured_log()[log_before..].to_string();
         assert!(
-            log.contains(ai::FAKE_ANTHROPIC_KEY),
-            "the echoed key is no longer in the log: the kernel now redacts the \
-             chat error path, so G-AI-CHAT-ERROR-LOGS-THE-PROVIDER-BODY-UNREDACTED \
-             is fixed and this test should assert the opposite"
+            !log.contains(ai::FAKE_ANTHROPIC_KEY),
+            "the key the provider echoed reached the log on the chat path"
+        );
+        assert!(
+            log.contains("invalid x-api-key: [redacted]"),
+            "the provider's error body did not reach the log, redacted: {log}"
         );
     });
 }
@@ -1926,20 +1941,30 @@ fn trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have() {
     });
 }
 
-/// Why the search page's AI stages stay off even once the kernel checks a
-/// permission on them: its search AI reads only the first content block of an
-/// Anthropic answer, and Claude Haiku 5.5, Ritrovo's chat model, thinks by
-/// default, so the first block is a thinking block with no text. Expansion
-/// answers 200 with no terms and the summary 200 with an empty summary, though
-/// the provider sent both. Pins `FRICTION.md`,
-/// `G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK`: when the kernel reads the
-/// text blocks, this fails. The stages are switched on here, in the test
+/// The search page's AI stages read the model's text past a thinking block.
+/// Claude Haiku 5.5, Ritrovo's chat model, thinks by default, so the first
+/// block of its answer is a thinking block with no text, and the kernel's
+/// search AI used to read that block alone and answer no terms and an empty
+/// summary after spending the tokens
+/// (`G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK`). Since Trovato a7e1d4f
+/// search, assist and chat share one Anthropic parser
+/// (`parse_chat_response`, crates/kernel/src/services/ai_tools.rs:150), which
+/// joins the text blocks. The stages are switched on here, in the test
 /// database, for this test alone; `demo/config` keeps them off.
 #[test]
-fn the_search_ai_stages_answer_empty_when_the_model_thinks_first() {
+fn the_search_ai_stages_read_the_model_s_text_past_a_thinking_block() {
     serial(async {
         let (app, pool, recorder) = ai_app().await;
         let cache = app.state.cache();
+        // The kernel caches a real expansion in Redis, keyed by the query and
+        // the site's name and slogan (crates/kernel/src/routes/api_search.rs:
+        // 153-222), so an earlier run's expansion of this query would answer
+        // without reaching the scripted provider. This test is about a first
+        // expansion reaching the provider, so it starts with none cached, as a
+        // fresh site does.
+        cache
+            .invalidate_tag(trovato_kernel::routes::api_search::EXPANSION_CACHE_TAG)
+            .await;
         let mut settings = trovato_kernel::search::SearchSettings::load(&pool, cache).await;
         settings.expand = true;
         settings.summarize = true;
@@ -1987,15 +2012,16 @@ fn the_search_ai_stages_answer_empty_when_the_model_thinks_first() {
         let terms: serde_json::Value = serde_json::from_str(&expand.body).unwrap();
         assert_eq!(
             terms["terms"],
-            serde_json::json!([]),
-            "expansion now carries the model's terms: the kernel reads past the \
-             thinking block, so G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK is \
-             fixed: {}",
+            serde_json::json!(["rust meetup", "rustconf", "systems programming conference"]),
+            "expansion lost the model's terms behind its thinking block: {}",
             expand.body
         );
         assert_eq!(summary.status, 200, "{}", summary.body);
         let summary: serde_json::Value = serde_json::from_str(&summary.body).unwrap();
-        assert_eq!(summary["summary"], "", "{summary}");
+        assert_eq!(
+            summary["summary"], "RustConf Europe in Berlin is the closest match.",
+            "{summary}"
+        );
     });
 }
 
@@ -2567,39 +2593,52 @@ fn ai_assist_shortens_an_editor_s_text_with_ritrovo_s_model_and_refuses_a_visito
     });
 }
 
-/// The route reads the first content block only
-/// (`G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK`). Claude Haiku 5.5 may
-/// think first, and then the editor is offered an empty field, after the tokens
-/// are spent. When the kernel joins the text blocks, this test fails: assert the
-/// shortened text instead and close the entry.
+/// AI Assist offers the model's text when the model thinks first, and records
+/// the prompt and completion tokens the provider reported. The route used to
+/// read the first content block only, so Claude Haiku 5.5's thinking block left
+/// the editor an empty field after the tokens were spent
+/// (`G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK`), and it logged the whole
+/// call as completion tokens. Since Trovato a7e1d4f it parses through the one
+/// Anthropic parser (crates/kernel/src/services/ai_tools.rs:150) and records the
+/// provider's usage.
 #[test]
-fn ai_assist_answers_an_empty_result_when_the_model_thinks_first() {
+fn ai_assist_offers_the_model_s_text_past_a_thinking_block() {
     serial(async {
-        let (app, _pool, recorder) = ai_app().await;
+        let (app, pool, recorder) = ai_app().await;
         recorder.push(Scripted::ok(ai::anthropic_reply(
             "A shorter description.",
             120,
             30,
         )));
         ai::set_fake_keys();
-        let (editor, _, token) = session_with(app, &["editor"]).await;
+        let (editor, id, token) = session_with(app, &["editor"]).await;
         let answer = post_json(app, "/api/v1/ai/assist", shorten(), &editor, &token).await;
         ai::unset_keys();
         assert_eq!(answer.status, 200, "{}", answer.body);
         let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
-        assert_eq!(body["result"], "", "{body}");
+        assert_eq!(body["result"], "A shorter description.", "{body}");
         assert_eq!(body["tokens_used"], 150, "{body}");
         assert_eq!(recorder.request_count(), 1);
+
+        let logged: (String, i32, i32, i32) = sqlx::query_as(
+            "SELECT plugin_name, prompt_tokens, completion_tokens, total_tokens \
+             FROM ai_usage_log WHERE user_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(logged, ("trovato_ai".to_string(), 120, 30, 150));
     });
 }
 
-/// The route checks no token budget (`G-AI-ASSIST-CHECKS-NO-BUDGET`). A member
-/// who has spent the authenticated role's 20,000 tokens today is refused by
-/// chat and still served by AI Assist, which then logs the whole call as output
-/// tokens. When the kernel checks the budget here, this test fails: assert the
-/// refusal instead and close the entry.
+/// A member who has spent the authenticated role's 20,000 tokens today is
+/// refused by AI Assist as by chat, with a 429, and no provider is asked. The
+/// route used to check no budget (`G-AI-ASSIST-CHECKS-NO-BUDGET`); since Trovato
+/// f64be99 the budget is checked in the one send path every AI call leaves
+/// through, before the request leaves.
 #[test]
-fn ai_assist_spends_past_an_exhausted_budget_and_logs_every_token_as_output() {
+fn ai_assist_refuses_a_member_past_an_exhausted_budget_and_asks_no_provider() {
     serial(async {
         let (app, pool, recorder) = ai_app().await;
         let (member, id, token) = session_with(app, &[]).await;
@@ -2639,21 +2678,21 @@ fn ai_assist_spends_past_an_exhausted_budget_and_logs_every_token_as_output() {
         let token = session_token(&page.body);
         let answer = post_json(app, "/api/v1/ai/assist", shorten(), &member, &token).await;
         ai::unset_keys();
-        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.status, 429, "{}", answer.body);
         assert_eq!(
             recorder.request_count(),
-            1,
-            "AI Assist did not reach the provider"
+            0,
+            "AI Assist asked the provider past the member's budget"
         );
 
-        let logged: (String, i32, i32, i32) = sqlx::query_as(
-            "SELECT plugin_name, prompt_tokens, completion_tokens, total_tokens \
-             FROM ai_usage_log WHERE user_id = $1 AND plugin_name <> 'ritrovo-test-spend'",
+        let logged: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ai_usage_log \
+             WHERE user_id = $1 AND plugin_name <> 'ritrovo-test-spend'",
         )
         .bind(id)
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(logged, ("trovato_ai".to_string(), 0, 150, 150));
+        assert_eq!(logged, 0, "a refused AI Assist call wrote a usage row");
     });
 }

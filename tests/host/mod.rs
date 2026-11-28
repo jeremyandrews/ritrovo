@@ -174,8 +174,13 @@ pub async fn plugin_status(pool: &PgPool, name: &str) -> Option<i16> {
 }
 
 /// Migration file names the kernel has recorded as applied for a plugin.
+///
+/// The kernel reads them on one connection rather than the pool since its BG10
+/// change (trovato 99f7a68), because the migration runner holds an advisory lock
+/// on that connection for the whole run; a test asks on a connection of its own.
 pub async fn applied_migrations(pool: &PgPool, name: &str) -> Vec<String> {
-    trovato_kernel::plugin::migration::get_applied_migrations(pool, name)
+    let mut conn = pool.acquire().await.unwrap();
+    trovato_kernel::plugin::migration::get_applied_migrations(&mut conn, name)
         .await
         .unwrap()
 }
@@ -733,6 +738,10 @@ pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub cookies: String,
+    /// The `Location` header, empty when there is none: where a redirect
+    /// sends the browser, which for a form post is often the only statement of
+    /// the outcome.
+    pub location: String,
     pub body: String,
 }
 
@@ -765,6 +774,7 @@ impl App {
             .filter_map(|c| c.split(';').next().map(str::to_string))
             .collect::<Vec<_>>()
             .join("; ");
+        let location = header(axum::http::header::LOCATION).join(", ");
         let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
             .await
             .unwrap();
@@ -772,6 +782,7 @@ impl App {
             status,
             content_type,
             cookies,
+            location,
             body: String::from_utf8_lossy(&bytes).into_owned(),
         }
     }
@@ -838,8 +849,8 @@ impl App {
     /// `application/x-www-form-urlencoded` and no `X-CSRF-Token` header, because
     /// that is what a plain HTML form sends and the no-JavaScript claim is only
     /// worth anything if the tests submit the way a browser does. A token
-    /// travels in the body, under `_token` for a plugin-served route and `_csrf`
-    /// for a kernel one.
+    /// travels in the body under `_token`, for a plugin-served route and a kernel
+    /// one alike.
     pub async fn post_form(&self, path: &str, body: &str, cookies: &str) -> Response {
         let mut request = axum::http::Request::post(path)
             .header("content-type", "application/x-www-form-urlencoded");

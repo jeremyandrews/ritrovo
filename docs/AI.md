@@ -87,20 +87,24 @@ output), a call of 1,000 tokens in and 300 out costs about 0.00025 USD.
 | Chat (the Ask Ritrovo tile, `POST /api/v1/chat`) | one per message, at most 20 an hour per member | the member's daily budget | yes, for signed-in members |
 | The conference assistant | one per model turn, up to six tool calls a message; at most 20,000 tokens a conversation and 30 messages an hour | the editor's daily budget | yes, for editors and publishers |
 | The MCP server (`trovato-mcp`) | none: it reads and writes content and calls no model | nothing | run by hand, below |
-| AI Assist on the edit form | one per button press | nobody: the kernel checks no budget on it (`G-AI-ASSIST-CHECKS-NO-BUDGET`); logged as `trovato_ai` | yes, for whoever can open an item form: editors and publishers |
-| Search expansion and summary | one each per search | nobody: the kernel meters neither | **no**, see below |
+| AI Assist on the edit form | one per button press, at most 10 a minute | the editor's daily budget; logged as `trovato_ai` | yes, for whoever can open an item form: editors and publishers |
+| Search expansion and summary | one each per search | the member's daily budget, or the kernel's site-level cap for anonymous visitors | **no**, see below |
 | Similar conferences (`/conferences/similar?q=`) | one embedding call per page view with a `q` | nobody: the kernel meters no embedding call | yes, for everyone |
 | Embedding backfill | one embedding call per item | nobody, as above | by hand, below |
 | Conference summaries (`trovato_ai` field rule) | one per save through the edit form, by a member holding `use ai` | the member's daily budget | configured, but never runs at the pinned kernel |
 
 ### Why the search AI stages are off
 
-The kernel's `/api/v1/search/expand`, `/summarize` and `/followup` check no
-permission and no token budget, and record no usage. With a key set and a stage
-on, every visitor's search, signed in or not, spends the site's tokens without a
-limit or a record. `variable.search.yml` switches all three off; each then
-answers 404 before any provider work. `FRICTION.md`,
-`G-SEARCH-AI-CHECKS-NO-PERMISSION-OR-BUDGET`.
+When A9b switched them off, the kernel's `/api/v1/search/expand`, `/summarize`
+and `/followup` checked no permission and no token budget, and recorded no
+usage, so every visitor's search could spend the site's tokens without a limit
+or a record (`G-SEARCH-AI-CHECKS-NO-PERMISSION-OR-BUDGET`). Since the pin moved to
+Trovato `main` `3a3572d` (A17b) they ask for `use ai`, which Ritrovo grants to
+signed-in members only, and charge each call to the member's budget, or for an
+anonymous visitor to the kernel's site-level anonymous cap. They are still off:
+`variable.search.yml` switches all three off, and each then answers 404 before
+any provider work. Switching them on is now a configuration decision, not a
+kernel gap.
 
 A change to `variable.search.yml` imported into a running site takes up to five
 minutes to apply: the kernel caches the search settings and `config import`
@@ -109,12 +113,13 @@ Saving the search settings form at `/admin/config/search` applies it at once.
 The demo's bootstrap keeps every outside request away until its imports are
 done, so the stages are off from the first request.
 
-They would not work as they stand either. The kernel's search AI reads only the
-first block of a model's answer, and Claude Haiku 5.5 often thinks first, so the
-first block has no text. Live on the demo, with the stages switched on locally
-for three calls, expansion returned four terms and the summary came back empty
-twice, after spending the tokens
-(`G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK`).
+At the old pin they would not have worked either: the kernel's search AI read
+only the first block of a model's answer, and Claude Haiku 5.5 often thinks
+first. Live on the demo then, expansion returned four terms and the summary came
+back empty twice, after spending the tokens
+(`G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK`). That is fixed at `3a3572d`:
+`the_search_ai_stages_read_the_model_s_text_past_a_thinking_block` gets the
+model's terms and summary from behind a thinking block. Not re-checked live.
 
 ## The chat tile
 
@@ -318,18 +323,20 @@ What to know before relying on it:
   (`G-AI-ASSIST-WORKS-ONCE-PER-PAGE`).
 - **No button on the description.** It is a `Blocks` field, and the buttons go
   on plain-text fields only (`G-AI-ASSIST-SKIPS-BLOCK-FIELDS`).
-- **No budget.** The route checks no token budget and applies no AI rate limit,
-  and logs every token as output (`G-AI-ASSIST-CHECKS-NO-BUDGET`).
-- **An empty answer is possible.** The route reads the model's first content
-  block only; when the model thinks first, the preview is empty. Reject it
-  (`G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK`).
+- **Held to the budget** since the pin moved to `3a3572d`: a member past the
+  daily budget gets a 429 and no provider is asked, and the usage row carries the
+  provider's own prompt and completion counts (`G-AI-ASSIST-CHECKS-NO-BUDGET`,
+  fixed). The route has its own rate limit, 10 presses a minute.
+- **The model's text, behind a thinking block** (also since `3a3572d`): the route
+  used to read the first content block only, so a model that thought first left
+  an empty preview (`G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK`, fixed).
 
 `verify-demo.sh` checks the buttons and their script on editor_alice's
 conference edit form, that the description has none, and that viewer_carol, a
 visitor and the conference page get none. The route is covered by
 `ai_assist_shortens_an_editor_s_text_with_ritrovo_s_model_and_refuses_a_visitor`,
-`ai_assist_answers_an_empty_result_when_the_model_thinks_first` and
-`ai_assist_spends_past_an_exhausted_budget_and_logs_every_token_as_output`,
+`ai_assist_offers_the_model_s_text_past_a_thinking_block` and
+`ai_assist_refuses_a_member_past_an_exhausted_budget_and_asks_no_provider`,
 against the kernel's scripted provider.
 
 ## Similar conferences

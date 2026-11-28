@@ -1,10 +1,12 @@
 # Ritrovo: Friction Log
 
 Produced by running Ritrovo's six plugins on the kernel they ship against. Since
-A13 that is Trovato `main` at `rev e2877ad35a19a54f44663bfb735d250c252b6ad9`
-(workspace version 0.107.0, `KERNEL_API_VERSION (0, 107)`, image
-`ghcr.io/jeremyandrews/trovato:nightly-e2877ad`), the same revision the workspace
-pins for both `trovato-sdk` and the test-only `trovato-kernel`. Entries written
+A17b that is Trovato `main` at `rev 3a3572d3a2c2605a5606ba55adedb8432d077d08`
+(workspace version 0.106.0, `KERNEL_API_VERSION (0, 106)`, image
+`ghcr.io/jeremyandrews/trovato:nightly-3a3572d`), the same revision the workspace
+pins for `trovato-sdk`, the test-only `trovato-kernel` and `trovato-mcp`. Entries
+marked **FIXED at main 3a3572d** and the A17b paragraph below cite that revision.
+Entries written in A13 cite `e2877ad35a19a54f44663bfb735d250c252b6ad9`. Entries written
 from A11 through A9b cite `main` at `rev 81290cc862b2c8302bc0a99d270f2571405c51ef`,
 and their `file:line` evidence is at that revision. Entries written before A11 cite Trovato `v0.103.0`, `rev 496b8f113be66102830723c1e2a968cad2ec1e0d`,
 and their `file:line` evidence is at that revision unless the entry says otherwise. Ritrovo meets the kernel as a
@@ -122,6 +124,32 @@ the kernel migration's `search content` grant, and every role lost search).
 Entries the move may affect (B160's search page with JavaScript off, for
 `G-SEARCH-PAGE-BLANK-WITHOUT-INDEX`) were not re-checked and stay as written.
 
+**A17b, 2026-11-28, Trovato `main` at `3a3572d`.** The pin moved from `e2877ad`
+(0.107.0) to `3a3572d` (0.106.0): 94 kernel commits, the newest `main` commit
+whose kernel CI was green. The kernel's workspace version went DOWN, 0.107.0 to
+0.106.0 (`61f72a13` "Trovato 0.105.0" renumbered it, and `main` has since moved
+to 0.106.0), so `KERNEL_API_VERSION` is `(0, 106)` and the kernel refuses a
+plugin declaring `api_version = "0.107"` at load
+(`crates/kernel/src/plugin/info_parser.rs:922`). That is the kernel's versioning
+decision, recorded here rather than worked around: `scripts/sync-kernel-release.sh`
+already derives every manifest's `api_version` from the pinned kernel's own
+workspace version, and `demo_wiring.rs` now holds the contract and each manifest
+to the compiled kernel's `KERNEL_API_VERSION` and its own load-time check, so a
+renumber fails `cargo test` rather than the demo. Five entries are **FIXED at
+main 3a3572d**, each confirmed by a host test that used to pin the gap and now
+asserts the fix: `G-AI-CHAT-ERROR-LOGS-THE-PROVIDER-BODY-UNREDACTED`,
+`G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK` and
+`G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK` (Trovato `a7e1d4f`, one AI send
+path), and `G-AI-ASSIST-CHECKS-NO-BUDGET` and
+`G-SEARCH-AI-CHECKS-NO-PERMISSION-OR-BUDGET` (Trovato `f64be99`, budgets in that
+send path). The kernel's changelog for `f64be99` says embeddings are metered too;
+nothing in this repository exercises that, so
+`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG` is not marked fixed. One new
+entry, `G-CONTENT-TYPE-LIST-EMPTY-AT-THE-CACHE-TTL`, found by running the MCP host
+test in a loop. The three other breaks the move caused (the migration helper's
+signature, the installer's and the comment form's CSRF and form state) are the
+kernel tightening a contract Ritrovo was not meeting, and are fixed in Ritrovo.
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -149,6 +177,38 @@ prompt rather than a feature: `G-PERM-TAP-NOT-DISPATCHED` (A5, A6, A7),
 ---
 
 ## Findings
+
+### G-CONTENT-TYPE-LIST-EMPTY-AT-THE-CACHE-TTL: **[Medium, NEW]** every content type disappears from `ContentTypeRegistry::list` for a moment once a cache TTL after startup, and briefly each TTL after that
+
+At `3a3572d` the registry is a moka cache built with `time_to_live(ttl)`
+(`crates/kernel/src/content/type_registry.rs:245-255`), and `list()` reads that
+cache and nothing else (`type_registry.rs:451`; `get()` at `:422` is cache-only
+too, and only `get_or_load` falls back to the database). `AppState::new` fills the
+cache once, through `sync_from_plugins` (`crates/kernel/src/state.rs:818-821`).
+The task that refills it is spawned after that, with `tokio::time::interval` at
+the same TTL, and skips its immediate first tick (`state.rs:1362-1376`). So every
+entry expires at fill time + TTL, and the first refill runs at spawn time + TTL,
+which is later. In between, the kernel holds no content types at all. Each refill
+re-inserts every entry with a fresh TTL that ends just as the next tick starts, so
+the race recurs every TTL. The TTL is `CACHE_TTL_CONTENT_TYPES`, else `CACHE_TTL`,
+else 60 seconds (`crates/kernel/src/config.rs:36-42`).
+
+Seen from here: the MCP host test
+`trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`
+(`plugins/ritrovo_access/tests/ritrovo_access_host.rs`) runs against an `App`
+built once per test binary. It passed 20 of 20 on its own, and 19 of 20 as part of
+the whole suite. The failing run took 69 seconds, crossing the 60-second boundary,
+and the MCP `list_content_types` tool answered the editor with `{"data":[],"total":0}`.
+With `CACHE_TTL_CONTENT_TYPES=3` the same assertion fails 5 of 5. With 1, 2 or 60
+it passes 5 of 5, because the suite either crosses the window between ticks or
+never reaches it. On a running site, the same window empties every content type
+listing that reads `list()`.
+
+Decidable item: either the refill keeps entries alive across its own period (an
+interval shorter than the TTL, or entries with no TTL that the refill replaces),
+or `list()` falls back to the database when the cache is cold, as `get_or_load`
+does. Ritrovo has no workaround and adds none: the host test is unchanged, and it
+can flake on a CI runner whose access suite outlives the TTL.
 
 ### G-ITEM-INSERT-OUTPUT-DISCARDED: **[Medium, NEW]** the kernel runs `tap_item_insert` after the insert and throws away whatever it returns, including an error
 
@@ -1910,6 +1970,14 @@ by building its own full HTML page. Every new plugin admin page needs one of the
 `themed_response` when the path is an admin path, so a plugin's themed admin page gets
 the context the kernel's own admin pages get.
 
+**A17b, at main `3a3572d`: possibly gone, not re-checked.** Trovato `10c407d`
+(B199) rewrote the admin shell, and `templates/page--admin.html` no longer reads
+`enabled_plugins` at all, so the variable Ritrovo's
+`docs/tutorial/templates/page--admin--content--translations.html` supplies is
+now read by nothing. The queue renders in the admin layout (`verify-demo.sh`, on
+the shell's new `admin-main` region). Whether it would without that template was
+not tried, so this is not marked fixed.
+
 ### G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS: **[Medium, NEW]** a gather listing under `/it/` shows the translated title and the original fields
 
 `GatherQueryBuilder::apply_translation_coalesce`
@@ -2456,7 +2524,7 @@ worked for the URI form.
 route does, or serve `/file/{id}` with the file access check `183e16e` added.
 
 
-### G-SEARCH-AI-CHECKS-NO-PERMISSION-OR-BUDGET: **[High, NEW]** the AI search endpoints spend the site's provider tokens for any visitor, unmetered and unlogged
+### G-SEARCH-AI-CHECKS-NO-PERMISSION-OR-BUDGET: **[FIXED at main 3a3572d]** **[High, NEW]** the AI search endpoints spend the site's provider tokens for any visitor, unmetered and unlogged
 
 Found at Trovato `main` `81290cc` (A9b). `POST /api/v1/search/expand`, `/summarize`
 and `/followup` (`crates/kernel/src/routes/api_search.rs:36-53`, handlers at `:128`,
@@ -2473,6 +2541,23 @@ for `use ai` for authenticated callers, a site switch for anonymous ones, and th
 A second, smaller effect: an import of the `search` variable is read through a
 five-minute cache that the import does not drop (`settings.rs:11-14`), so a
 running server keeps the old stages for up to five minutes.
+
+**Fixed at main `3a3572d` (A17b).** Trovato `f64be99` ("AI usage, budgets and
+limits in the one send path"): the three endpoints ask for `use ai`
+(`USE_AI_PERMISSION`, `crates/kernel/src/routes/api_search.rs:505`), charge the
+call to the signed-in member's budget or the anonymous site cap
+(`ai_caller`, `:488-503`), and answer a spent budget with a 429 (`:510-530`); the
+send path checks the budget before the request leaves
+(`crates/kernel/src/services/ai_provider.rs:1241`, `check_budget`) and writes the
+usage row. Its migration `20261130000001_grant_use_ai_to_searchers.sql` grants
+`use ai` to every role that holds `search content`, which in Ritrovo includes the
+anonymous role; Ritrovo's role import replaces each role's permission set, so on
+the demo the anonymous role ends with no `use ai`
+(`the_roles_grant_ai_to_members_usage_to_editors_and_nothing_to_visitors`,
+`chat_and_search_ai_refuse_a_visitor_without_use_ai_and_ask_no_provider`). The
+stages stay switched off in `demo/config`: 30.4 and 30.5 are buildable, not
+built. The settings-cache effect is `G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED`,
+not re-checked.
 
 **What Ritrovo does.** `demo/config/variable.search.yml` switches all three stages
 off; each answers 404 before any provider work, which `verify-demo.sh` and
@@ -2542,7 +2627,7 @@ fails once the kernel stops sending.
 **Recommendation.** Treat a provider whose key variable is named and unset or empty
 as not configured in `resolve_provider`, so every caller takes its "no provider" path.
 
-### G-AI-CHAT-ERROR-LOGS-THE-PROVIDER-BODY-UNREDACTED: **[Low, NEW]** a failed chat stream logs the provider's error body without the key redaction the other paths apply
+### G-AI-CHAT-ERROR-LOGS-THE-PROVIDER-BODY-UNREDACTED: **[FIXED at main 3a3572d]** **[Low, NEW]** a failed chat stream logs the provider's error body without the key redaction the other paths apply
 
 Found at `81290cc` (A9b), by reading. `execute_streaming` logs the provider's
 failure through `log_provider_failure` (`crates/kernel/src/services/ai_chat.rs:481-486`),
@@ -2562,6 +2647,14 @@ generic answer, and the key is in the log.
 **Blocks.** Nothing.
 
 **Recommendation.** Build the error from `provider_error_excerpt(&body, api_key)`.
+
+**Fixed at main `3a3572d` (A17b).** Trovato `a7e1d4f` ("One AI send path"):
+every AI call leaves through `AiProviderService`, which logs a provider's error
+body through `provider_error_excerpt`, with the request's own key replaced by
+`[redacted]` (`crates/kernel/src/services/ai_provider.rs:1822-1828`). The pinning
+test failed on the new pin, as it said it would, and is now
+`a_provider_error_that_echoes_the_key_is_logged_with_the_key_redacted`: the body
+reaches the log as `invalid x-api-key: [redacted]`, and the key does not.
 
 ### G-AI-ADMIN-HAS-NO-FEATURES-RULES-OR-RATE-LIMIT-SCREENS: **[Low, NEW]** three of the five AI administration tabs the brief describes do not exist
 
@@ -2648,7 +2741,7 @@ are written by raw SQL (`G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE`).
 Then honour `trigger`, and route an AI write to a Live item onto an internal
 stage as D8 says.
 
-### G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK: **[Medium, NEW]** the search AI stages read the first content block only, so a model that thinks first answers with nothing
+### G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK: **[FIXED at main 3a3572d]** **[Medium, NEW]** the search AI stages read the first content block only, so a model that thinks first answers with nothing
 
 Found at `81290cc` (A9b). The search AI's own response parser reads
 `content[0].text` and nothing else (`crates/kernel/src/routes/api_search.rs:604-617`;
@@ -2667,6 +2760,14 @@ and both summary calls answered `{"summary":""}`.
 
 **Recommendation.** Join the `text` blocks as `host/ai.rs` does, and treat an
 empty answer as a failure.
+
+**Fixed at main `3a3572d` (A17b).** Trovato `a7e1d4f`: the search routes' own
+parsers are deleted, and search, assist and chat share one Anthropic parser,
+`parse_chat_response` (`crates/kernel/src/services/ai_tools.rs:150`), which joins
+every non-empty `text` block (`:501-507`). The pinning test is now
+`the_search_ai_stages_read_the_model_s_text_past_a_thinking_block`: behind a
+thinking block, expansion answers the model's three terms and the summary its
+sentence. Not re-checked live.
 
 ### G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG: **[Medium, NEW]** every embedding call is unmetered, including one per visitor query on a similarity gather
 
@@ -2855,7 +2956,7 @@ reads "Invalid or missing CSRF token". Pinned in
 **Recommendation.** Answer with the next token in an `X-CSRF-Token` header and
 have the script keep it, as `trovato.js` does for AJAX (`static/js/trovato.js:158-190`).
 
-### G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK: **[Medium, NEW]** AI Assist reads the first content block only, so a model that thinks first hands back an empty field
+### G-AI-ASSIST-READS-ONLY-THE-FIRST-CONTENT-BLOCK: **[FIXED at main 3a3572d]** **[Medium, NEW]** AI Assist reads the first content block only, so a model that thinks first hands back an empty field
 
 Found at `81290cc` (A9b). The assist route parses an Anthropic answer with
 `content[0].text` and nothing else (`crates/kernel/src/routes/api_ai_assist.rs:327-345`;
@@ -2874,7 +2975,14 @@ reject it.
 **Recommendation.** One Anthropic parser for the kernel, joining every `text`
 block as `host/ai.rs` does, and an empty answer treated as a failure.
 
-### G-AI-ASSIST-CHECKS-NO-BUDGET: **[Medium, NEW]** AI Assist spends past a member's exhausted token budget, and logs every token as output
+**Fixed at main `3a3572d` (A17b).** Trovato `a7e1d4f`, the same parser as
+`G-SEARCH-AI-READS-ONLY-THE-FIRST-CONTENT-BLOCK`
+(`crates/kernel/src/services/ai_tools.rs:150`). The pinning test is now
+`ai_assist_offers_the_model_s_text_past_a_thinking_block`, which also checks the
+usage row now carries the provider's own prompt and completion counts (120 and
+30, not 0 and 150).
+
+### G-AI-ASSIST-CHECKS-NO-BUDGET: **[FIXED at main 3a3572d]** **[Medium, NEW]** AI Assist spends past a member's exhausted token budget, and logs every token as output
 
 Found at `81290cc` (A9b). The assist route checks the session, CSRF and the two
 permissions, then calls the provider
@@ -2899,6 +3007,16 @@ the 10,000-character cap on each request.
 
 **Recommendation.** Check the budget and the rate limit before the call, as chat
 does, and record input and output tokens separately.
+
+**Fixed at main `3a3572d` (A17b).** Trovato `f64be99`: the budget is checked in
+the one send path before the request leaves
+(`crates/kernel/src/services/ai_provider.rs:1241`, `check_budget`, refusing at
+`:1288`), and the route has its own rate limit bucket, `ai_assist`, 10 a minute
+(`crates/kernel/src/middleware/rate_limit.rs:303`); `a7e1d4f` records the
+provider's own prompt and completion counts. The pinning test is now
+`ai_assist_refuses_a_member_past_an_exhausted_budget_and_asks_no_provider`: the
+member over budget gets a 429 from AI Assist as from chat, no provider is asked,
+and no usage row is written.
 
 ### G-AI-ASSIST-SKIPS-BLOCK-FIELDS: **[Low, NEW]** a `Blocks` field gets no AI Assist button, so the field that holds an item's main text cannot be assisted
 

@@ -133,14 +133,16 @@ done
 
 # The kernel's search settings and search analytics screens (Trovato 0d81def and
 # 6813241; STATUS 30.3 and 30.7, "kernel has it, Ritrovo does not use it"). A
-# kernel page sends an anonymous browser to the login form.
+# kernel page refuses an anonymous visitor with a 401, which a browser is shown
+# as the access-denied page with the login form on it; it was a 303 to the bare
+# login form until Trovato d88536f (B156).
 for path in /admin/config/search /admin/reports/search; do
     anon="$(code "$path")"
     admin="$(code_as_admin "$path")"
-    if [ "$anon" = "303" ] && [ "$admin" = "200" ]; then
+    if [ "$anon" = "401" ] && [ "$admin" = "200" ]; then
         ok "$path — anonymous $anon, administrator $admin"
     else
-        bad "$path — anonymous $anon, administrator $admin (want 303 / 200)"
+        bad "$path — anonymous $anon, administrator $admin (want 401 / 200)"
     fi
 done
 
@@ -534,7 +536,7 @@ top_n="${cloud_top##* }"
 if [ -z "$cloud_want" ]; then
     note "skipped the topic cloud comparison: no database access"
 elif [ "$cloud_have" = "$cloud_want" ] && [ "$cloud_want" -gt 0 ] \
-    && printf '%s' "$cloud" | grep -q "href=\"/topics/$top_slug\">[^<]*<span class=\"topic-cloud__count\">$top_n</span>"; then
+    && printf '%s' "$cloud" | grep -q "href=\"/topics/$top_slug\"[^>]*>[^<]*<span class=\"topic-cloud__count\">$top_n</span>"; then
     ok "front page: the topic cloud has $cloud_have topics with counts; the busiest, $top_slug, shows $top_n"
 else
     bad "front page: the topic cloud has $cloud_have topics, Postgres $cloud_want (busiest $top_slug at $top_n)"
@@ -1020,9 +1022,16 @@ else
         *) bad "a signed-in member was not shown the comment form; is 'post comments' granted?" ;;
     esac
 
-    # The kernel's comment form posts `_csrf`, not the `_token` a plugin route
-    # takes. Two names, one session store.
-    csrf_from() { printf '%s' "$1" | sed -n 's/.*name="_csrf" value="\([^"]*\)".*/\1/p' | head -1; }
+    # The kernel's comment form posts `_token`, as a plugin route does, since
+    # Trovato 76136d04 (it was `_csrf`), and since 0468762 it is a forms
+    # pipeline form: a post must also carry the `_form_build_id` it was rendered
+    # with, or the kernel redirects to `?comment=error` and writes nothing. Both
+    # are read out of the comment form itself, not the first form on the page.
+    comment_form_field() {
+        printf '%s' "$1" | awk '/id="comment-form"/ { found = 1 } found' \
+            | grep -o "name=\"$2\" value=\"[^\"]*\"" | head -1 \
+            | sed 's/.*value="\([^"]*\)"/\1/'
+    }
 
     COMMENT_BODY="Verify demo comment $RUN_TAG"
     REPLY_BODY="Verify demo reply $RUN_TAG"
@@ -1034,7 +1043,8 @@ else
         for _ in $(seq 1 40); do
             member_page="$(curl -s -b "$viewer_jar" "$BASE/item/$COMMENT_CONF")"
             code="$(curl -s -b "$viewer_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/api/item/$COMMENT_CONF/comments" \
-                --data-urlencode "_csrf=$(csrf_from "$member_page")" \
+                --data-urlencode "_token=$(comment_form_field "$member_page" _token)" \
+                --data-urlencode "_form_build_id=$(comment_form_field "$member_page" _form_build_id)" \
                 --data "parent_id=$1" \
                 --data-urlencode "body=$2")"
             [ "$code" = "429" ] || return 0
@@ -1302,7 +1312,9 @@ queue_page="$(curl -s -b "$editor_jar" "$BASE$QUEUE_PATH")"
 # under /admin into its own admin template (FRICTION.md,
 # G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED); a path template in this
 # repository supplies the one missing variable.
-if printf '%s' "$queue_page" | grep -q 'class="admin-content"'; then
+# The admin shell's content region is `admin-main` since Trovato 10c407d (B199);
+# it was `admin-content`.
+if printf '%s' "$queue_page" | grep -q 'class="admin-main"'; then
     ok "the queue renders inside the admin layout"
 else
     bad "the queue was served without the admin layout"
@@ -1335,11 +1347,23 @@ else
         bad "translate-and-save: POST answered $saved, $prefix/item/$q_id shows \"$shown\", still queued: $still_queued"
     fi
     # The delete form is on the translate screen itself, below the save form,
-    # once a translation exists; its token is the page's last one.
+    # once a translation exists. Its fields are read from that form (the one
+    # whose action ends in delete?confirm; the forms pipeline writes the
+    # action's slashes as &#x2F;): its `_token`, and since Trovato 37f92eb
+    # (B83c) its `_form_build_id` too, for the form is then on the forms
+    # pipeline (routes/admin_translation.rs, delete_form_for and
+    # translation_delete's admin_form::check).
     delete_screen="$(curl -s -b "$editor_jar" -c "$editor_jar" "$BASE$translate_href")"
-    delete_token="$(printf '%s' "$delete_screen" | sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | tail -1)"
+    delete_form_field() {
+        printf '%s' "$delete_screen" | awk '/delete\?confirm/ { found = 1 } found' \
+            | grep -o "name=\"$1\" value=\"[^\"]*\"" | head -1 \
+            | sed 's/.*value="\([^"]*\)"/\1/'
+    }
+    delete_token="$(delete_form_field _token)"
+    delete_build="$(delete_form_field _form_build_id)"
     curl -s -b "$editor_jar" -c "$editor_jar" -o /dev/null -X POST "$BASE$translate_href/delete" \
-        --data-urlencode "_token=$delete_token"
+        --data-urlencode "_token=$delete_token" \
+        ${delete_build:+--data-urlencode "_form_build_id=$delete_build"}
     remaining="$(sql "select count(*) from item_translation where item_id = '$q_id' and language = '$q_lang'")"
     [ -n "$remaining" ] && [ "$remaining" != "0" ] && bad "the verification translation of $q_id was not deleted"
 fi
@@ -1567,11 +1591,24 @@ esac
 
 # The cache counters count (G-CACHE-METRICS-NEVER-COUNT, fixed on the pinned
 # kernel): after every conference page read above, the item cache has hits.
-item_hits="$(curl -s "$BASE/metrics" | sed -n 's/^cache_hits_total{cache="item"} \([0-9]*\).*/\1/p' | head -1)"
-if [ -n "$item_hits" ] && [ "$item_hits" -gt 0 ]; then
+# `/metrics` answers an operator only since Trovato 4503336 (BG14): a
+# `METRICS_TOKEN` bearer, or a loopback caller with no forwarding header, and a
+# 404 to everyone else (crates/kernel/src/routes/metrics.rs). So it is read from
+# inside the kernel's container, as the operator on that host would read it.
+metrics="$( (cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
+    curl -s http://127.0.0.1:3000/metrics) 2>/dev/null || true)"
+item_hits="$(printf '%s\n' "$metrics" | sed -n 's/^cache_hits_total{cache="item"} \([0-9]*\).*/\1/p' | head -1)"
+if [ -z "$metrics" ]; then
+    note "skipped the /metrics check: needs the $COMPOSE_FILE stack"
+elif [ -n "$item_hits" ] && [ "$item_hits" -gt 0 ]; then
     ok "/metrics counts item cache hits ($item_hits)"
 else
     bad "/metrics shows no item cache hits ('${item_hits:-absent}') after reading conference pages (G-CACHE-METRICS-NEVER-COUNT)"
+fi
+if [ "$(code /metrics)" = "404" ]; then
+    ok "/metrics is refused (404) to a caller who is not the operator"
+else
+    bad "/metrics answers a caller from outside the kernel's host: $(code /metrics)"
 fi
 
 head_ "AI"
@@ -1588,13 +1625,14 @@ case "$ai_plugin" in
     *) bad "trovato_ai is not enabled: $ai_plugin" ;;
 esac
 
+# Anonymous: the kernel's 401 refusal (Trovato d88536f), as above.
 for path in /admin/system/ai-providers /admin/system/ai-budgets /admin/system/ai-chat; do
     anon="$(code "$path")"
     admin="$(code_as_admin "$path")"
-    if [ "$anon" = "303" ] && [ "$admin" = "200" ]; then
+    if [ "$anon" = "401" ] && [ "$admin" = "200" ]; then
         ok "$path — anonymous $anon, administrator $admin"
     else
-        bad "$path — anonymous $anon, administrator $admin (want 303 / 200)"
+        bad "$path — anonymous $anon, administrator $admin (want 401 / 200)"
     fi
 done
 # The usage dashboard is `view ai usage`, which the editorial roles hold and a
@@ -1720,7 +1758,9 @@ fi
 # The conference assistant (STATUS 31.8): `ritrovo_cfp`'s item scope, which
 # needs `use ai assistant` and `edit any content`. An editor gets the launcher on
 # a conference page and the conversation page; a member is refused; a visitor is
-# sent to the login form. Opening the page asks no model anything.
+# refused with the kernel's 401, the access-denied page with the login form on
+# it (Trovato d88536f, B156: the assistant used to write its own 303). Opening
+# the page asks no model anything.
 assistant_path="/ai/assistant/ritrovo_conference/$similar_from"
 if curl -s -b "$editor_jar" "$BASE/item/$similar_from" | grep -q "href=\"$assistant_path\""; then
     ok "editor_alice's conference page carries the assistant launcher"
@@ -1731,10 +1771,10 @@ assistant_editor="$(curl -s -b "$editor_jar" -w ' %{http_code}' "$BASE$assistant
 assistant_viewer="$(code_with "$viewer_jar" "$assistant_path")"
 assistant_anon="$(code "$assistant_path")"
 if [[ "$assistant_editor" == *data-conversation-id=*" 200" ]] && [ "$assistant_viewer" = "403" ] \
-    && [ "$assistant_anon" = "303" ]; then
-    ok "the conference assistant opens for editor_alice, 403 to viewer_carol, 303 to a visitor"
+    && [ "$assistant_anon" = "401" ]; then
+    ok "the conference assistant opens for editor_alice, 403 to viewer_carol, 401 to a visitor"
 else
-    bad "the conference assistant: editor ${assistant_editor##* }, viewer $assistant_viewer, visitor $assistant_anon (want 200 / 403 / 303)"
+    bad "the conference assistant: editor ${assistant_editor##* }, viewer $assistant_viewer, visitor $assistant_anon (want 200 / 403 / 401)"
 fi
 if [ "$(code_as_admin /admin/system/ai-assistant)" = "200" ] \
     && curl -s -b "$JAR" "$BASE/admin/system/ai-assistant" | grep -q 'ritrovo_conference'; then

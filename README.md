@@ -155,16 +155,16 @@ from there into every file that repeats it:
 | | |
 |---|---|
 | source | Trovato `main`, no release tag |
-| `rev` | `e2877ad35a19a54f44663bfb735d250c252b6ad9` |
-| image | `ghcr.io/jeremyandrews/trovato:nightly-e2877ad` |
-| Trovato version | 0.107.0 (the workspace version at that commit) |
-| `KERNEL_API_VERSION` | (0, 107) |
+| `rev` | `3a3572d3a2c2605a5606ba55adedb8432d077d08` |
+| image | `ghcr.io/jeremyandrews/trovato:nightly-3a3572d` |
+| Trovato version | 0.106.0 (the workspace version at that commit) |
+| `KERNEL_API_VERSION` | (0, 106) |
 
 A nightly pin. The `rev` is a commit on Trovato's `main`, and the
-`ghcr.io/jeremyandrews/trovato:nightly-e2877ad` image is the multi-arch nightly whose build
+`ghcr.io/jeremyandrews/trovato:nightly-3a3572d` image is the multi-arch nightly whose build
 provenance names that commit, so the SDK the plugins compile against and the
 kernel the demo runs are the same code. The plugin manifests declare
-`api_version = "0.107"` to match.
+`api_version = "0.106"` to match.
 <!-- kernel-release:end pin -->
 
 (Before 0.99 the two did not agree: that SDK crate labelled itself `1.0.0` ahead

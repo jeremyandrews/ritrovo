@@ -46,6 +46,6 @@
 # are left to their authors on purpose. `grep -rn 0\.10 --exclude-dir=.git` finds
 # every mention if you want to sweep them by hand.
 
-version = "0.107.0"
-rev = "e2877ad35a19a54f44663bfb735d250c252b6ad9"
-image = "nightly-e2877ad"
+version = "0.106.0"
+rev = "3a3572d3a2c2605a5606ba55adedb8432d077d08"
+image = "nightly-3a3572d"

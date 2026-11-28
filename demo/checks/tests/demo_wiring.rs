@@ -831,3 +831,42 @@ fn compose_runs_the_bootstrap_and_the_cron_poker() {
         assert!(compose.contains(script), "{COMPOSE} never runs {script}");
     }
 }
+
+/// The contract names the API the pinned kernel actually serves, and the kernel
+/// itself accepts every plugin manifest.
+///
+/// `kernel_release_is_named_consistently` holds every derived location to
+/// `kernel-release.toml`, which only proves the repository agrees with itself.
+/// This holds the contract to the kernel: the `trovato-kernel` crate compiled
+/// here is the pinned rev, and its `KERNEL_API_VERSION` is derived from its own
+/// workspace version. So a pin whose `version` was written by hand, or a kernel
+/// whose version moved (it went from 0.107.0 back to 0.106.0 on `main`, and
+/// then refused every Ritrovo plugin declaring 0.107 at load), fails here, at
+/// `cargo test`, and not as a demo that never becomes healthy.
+#[test]
+fn the_pinned_kernel_accepts_every_plugin_manifest() {
+    let release = KernelRelease::read();
+    let fix = "run scripts/sync-kernel-release.sh";
+    let (major, minor) = trovato_kernel::plugin::KERNEL_API_VERSION;
+    assert_eq!(
+        release.api_pair(),
+        format!("({major}, {minor})"),
+        "{CONTRACT} version {} is not the pinned kernel's KERNEL_API_VERSION; {fix}",
+        release.version
+    );
+
+    for plugin in workspace_plugins() {
+        let path = repo_root().join(format!("plugins/{plugin}/{plugin}.info.toml"));
+        let info = trovato_kernel::plugin::PluginInfo::parse(&path)
+            .unwrap_or_else(|e| panic!("the pinned kernel cannot parse {}: {e:#}", path.display()));
+        if let Err(e) = info.check_api_compatibility() {
+            panic!("the pinned kernel refuses {plugin} at load: {e:#}; {fix}");
+        }
+        assert_eq!(
+            info.api_version,
+            format!("{major}.{minor}"),
+            "{plugin} declares an api_version older than the kernel it is built and \
+             tested against; {fix}"
+        );
+    }
+}
