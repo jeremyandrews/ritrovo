@@ -1347,11 +1347,23 @@ else
         bad "translate-and-save: POST answered $saved, $prefix/item/$q_id shows \"$shown\", still queued: $still_queued"
     fi
     # The delete form is on the translate screen itself, below the save form,
-    # once a translation exists; its token is the page's last one.
+    # once a translation exists. Its fields are read from that form (the one
+    # whose action ends in delete?confirm; the forms pipeline writes the
+    # action's slashes as &#x2F;): its `_token`, and since Trovato 37f92eb
+    # (B83c) its `_form_build_id` too, for the form is then on the forms
+    # pipeline (routes/admin_translation.rs, delete_form_for and
+    # translation_delete's admin_form::check).
     delete_screen="$(curl -s -b "$editor_jar" -c "$editor_jar" "$BASE$translate_href")"
-    delete_token="$(printf '%s' "$delete_screen" | sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | tail -1)"
+    delete_form_field() {
+        printf '%s' "$delete_screen" | awk '/delete\?confirm/ { found = 1 } found' \
+            | grep -o "name=\"$1\" value=\"[^\"]*\"" | head -1 \
+            | sed 's/.*value="\([^"]*\)"/\1/'
+    }
+    delete_token="$(delete_form_field _token)"
+    delete_build="$(delete_form_field _form_build_id)"
     curl -s -b "$editor_jar" -c "$editor_jar" -o /dev/null -X POST "$BASE$translate_href/delete" \
-        --data-urlencode "_token=$delete_token"
+        --data-urlencode "_token=$delete_token" \
+        ${delete_build:+--data-urlencode "_form_build_id=$delete_build"}
     remaining="$(sql "select count(*) from item_translation where item_id = '$q_id' and language = '$q_lang'")"
     [ -n "$remaining" ] && [ "$remaining" != "0" ] && bad "the verification translation of $q_id was not deleted"
 fi

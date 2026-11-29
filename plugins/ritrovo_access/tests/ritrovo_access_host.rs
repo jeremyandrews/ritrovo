@@ -941,11 +941,20 @@ fn an_editor_lists_previews_compares_and_reverts_revisions() {
             compare.body
         );
 
-        // Revert to the first revision, with the history page's own token.
+        // Revert to the first revision, posting what the history page's revert
+        // button posts. Since Trovato 37f92eb (B83c) the page has one hidden
+        // revert form, `revision_revert_form`, on the forms pipeline, and a
+        // revert must carry that form's `_token` and `_form_build_id`; before it,
+        // the page's token alone. So the fields come from the revert form when
+        // the kernel renders one, and the page's token otherwise.
+        let revert_fields = match history.body.find(r#"id="revision_revert_form""#) {
+            Some(start) => form_tokens(&history.body[start..]),
+            None => format!("_token={}", csrf(&history.body)),
+        };
         let reverted = app
             .post_form(
                 &format!("/item/{}/revert/{first}", conference.id),
-                &format!("_token={}", csrf(&history.body)),
+                &revert_fields,
                 &cookies,
             )
             .await;
