@@ -1908,28 +1908,45 @@ fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_edito
 ///
 /// - **A kernel edit** (the edit form, as an editor) is on the page at once:
 ///   `ItemService::update` invalidates its own entry.
-/// - **A raw SQL write**, which is how `ritrovo_importer` updates a conference it
-///   has already landed (and how the submission form and config import write),
-///   is NOT: the page keeps the cached title until the entry expires
-///   (`CACHE_TTL_ITEMS`, 300 seconds by default and 10 on the demo), because no
-///   host call reaches `ItemService::invalidate`
-///   (FRICTION.md, G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE). The test then
-///   invalidates the entry the way only the kernel can, and the page catches up:
-///   the staleness is the cache's and nothing else's.
+/// - **A Ritrovo plugin's raw SQL write** is on the page at once too. The
+///   write here is `ritrovo_access`'s editorial screen moving a conference off
+///   Live and back, an `UPDATE item` through `host::execute_raw`, the same host
+///   call `ritrovo_importer` updates a conference through. Since Trovato
+///   `1dc0467` (B95) that host call bumps the item cache's generation for every
+///   table the statement names (`crates/kernel/src/host/db.rs:306`), and every
+///   server's watcher, this one included, clears the item cache on its next
+///   250 ms poll (`crates/kernel/src/cache/generation.rs`). "At once" is that
+///   poll: the page is read every 50 ms and has to change inside the kernel's
+///   own settle bound, `cache::generation::SETTLE` (one second), against a
+///   default item cache lifetime of 300 seconds that no setting here shortens.
+/// - **A write from outside the kernel and every plugin** (`psql`, here
+///   `sqlx`) still waits for the cache: nothing bumps a generation for it
+///   (`trovato cache clear --kind items` is the operator's way to clear it). It
+///   is the control, made immediately before the plugin's write, so the test
+///   knows the entry the plugin's write is measured against really is cached;
+///   when the plugin's write has gone through, the page carries the control's
+///   title too, so it was the whole cached entry that was cleared.
 /// - **An editor's view of a Curated conference never reaches an anonymous
 ///   visitor.** The cache holds Items, not pages, and the access check runs on
 ///   every request after the cache is read, so an editor loading the Curated
 ///   item (and so caching it) changes nothing for the next anonymous request.
 ///   There is no page cache for it to leak through: the kernel caches no
 ///   rendered HTML (docs/CACHING.md).
+///
+/// Every account the test signs in and both conferences are deleted before it
+/// ends, and a leftover count proves it.
 #[test]
-fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks() {
+fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
         host::import_demo_config(&pool).await;
         let app = host::app().await;
         host::clear_rate_limits().await;
+        let users_before: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM users")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
 
         sqlx::query("DELETE FROM item WHERE type = 'conference'")
             .execute(&pool)
@@ -1986,26 +2003,69 @@ fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks
             "a kernel edit did not reach the page at once"
         );
 
-        // A raw write, the importer's path.
-        sqlx::query("UPDATE item SET title = 'Wombatcon Imported' WHERE id = $1")
+        // The publisher who will make the plugin's write, signed in first so
+        // nothing between the control below and that write touches the item.
+        let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
+
+        // A write outside the kernel and every plugin: no generation is
+        // bumped, so the cached entry is still served. This is the control,
+        // made immediately before the plugin's write: the entry that write is
+        // measured against is cached, and holds the old title.
+        sqlx::query("UPDATE item SET title = 'Wombatcon Psql' WHERE id = $1")
             .bind(live.id)
             .execute(&pool)
             .await
             .unwrap();
-        let after_raw = app.get(&page, "").await;
+        let after_psql = app.get(&page, "").await;
         assert!(
-            after_raw.body.contains("Wombatcon Edited")
-                && !after_raw.body.contains("Wombatcon Imported"),
-            "a raw write reached the page before the cache expired; \
-             G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE may be fixed, so update \
-             docs/CACHING.md rather than relaxing this"
+            after_psql.status == 200
+                && after_psql.body.contains("Wombatcon Edited")
+                && !after_psql.body.contains("Wombatcon Psql"),
+            "a write from outside the kernel reached the page without any \
+             invalidation, so the cache this test measures is not in play"
         );
-        app.state.items().invalidate(live.id);
-        let after_invalidate = app.get(&page, "").await;
+
+        // A Ritrovo plugin's raw write: the publisher unpublishes the
+        // conference to Curated on ritrovo_access's editorial screen.
+        let moved = editorial_move(app, &publisher, "live", "curated", live.id).await;
         assert!(
-            after_invalidate.body.contains("Wombatcon Imported"),
-            "the page did not catch up once the entry was invalidated"
+            moved.contains("Moved 1 conference(s) from live to curated."),
+            "the editorial screen did not move the conference: {moved}"
         );
+        let elapsed = until_page(app, &page, |r| {
+            r.status != 200 && !r.body.contains("Wombatcon Psql")
+        })
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "a plugin's raw write that took a conference off Live was not on \
+                 the page within the kernel's settle bound: an anonymous visitor \
+                 still reads it from the item cache"
+            )
+        });
+        eprintln!("unpublished by the plugin, off the anonymous page after {elapsed:?}");
+
+        // And back: the publisher publishes it again, and the anonymous page
+        // has it as soon, with the title the uncached write above gave it:
+        // the plugin's write cleared the cached entry, not only the stage.
+        let moved = editorial_move(app, &publisher, "curated", "live", live.id).await;
+        assert!(
+            moved.contains("Moved 1 conference(s) from curated to live."),
+            "the editorial screen did not move the conference back: {moved}"
+        );
+        let elapsed = until_page(app, &page, |r| {
+            r.status == 200
+                && r.body.contains("Wombatcon Psql")
+                && !r.body.contains("Wombatcon Edited")
+        })
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "a plugin's raw write that published a conference was not on the \
+                 page within the kernel's settle bound"
+            )
+        });
+        eprintln!("published by the plugin, on the anonymous page after {elapsed:?}");
 
         // The editor reads the Curated conference, which caches it...
         let curated_page = format!("/item/{}", curated.id);
@@ -2019,7 +2079,89 @@ fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks
             !as_anonymous.body.contains("Wombatcon Curated Secret"),
             "an editor's view of a Curated conference reached an anonymous visitor"
         );
+
+        // Clean up: both conferences and every account signed in above.
+        let ids = vec![live.id, curated.id];
+        sqlx::query("DELETE FROM item WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let made: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE NOT (id = ANY($1))")
+                .bind(&users_before)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM item_revision WHERE item_id = ANY($1)) \
+                  + (SELECT count(*) FROM users WHERE NOT (id = ANY($2))) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($3))",
+        )
+        .bind(&ids)
+        .bind(&users_before)
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
     });
+}
+
+/// Move one conference on `ritrovo_access`'s editorial screen, as the session
+/// in `cookies`, the way the screen's own form posts: its CSRF token, `from`,
+/// the button's `to`, and the conference's id. Returns the page the move
+/// answers with, which carries the outcome.
+async fn editorial_move(
+    app: &host::App,
+    cookies: &str,
+    from: &str,
+    to: &str,
+    id: uuid::Uuid,
+) -> String {
+    let path = format!("/admin/content/editorial?stage={from}");
+    let screen = app.get(&path, cookies).await;
+    assert_eq!(screen.status, 200, "{}", screen.body);
+    let body = format!(
+        "_token={}&from={from}&to={to}&id={id}",
+        hidden(&screen.body, "_token")
+    );
+    let moved = app.post_form(&path, &body, cookies).await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    moved.body
+}
+
+/// Read `page` anonymously every 50 ms until `done` holds, for no longer than
+/// the kernel's own bound on a cache generation reaching every server
+/// (`trovato_kernel::cache::generation::SETTLE`, four 250 ms polls). How long
+/// it took, or `None` if it never did.
+async fn until_page(
+    app: &host::App,
+    page: &str,
+    done: impl Fn(&host::Response) -> bool,
+) -> Option<std::time::Duration> {
+    let start = std::time::Instant::now();
+    loop {
+        let response = app.get(page, "").await;
+        if done(&response) {
+            return Some(start.elapsed());
+        }
+        if start.elapsed() > trovato_kernel::cache::generation::SETTLE {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 // ===========================================================================
