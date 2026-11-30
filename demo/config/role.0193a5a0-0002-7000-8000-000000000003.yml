@@ -41,6 +41,16 @@
 # `use ai assistant` opens the conference assistant from a conference page
 # (`ritrovo_cfp`, scope `ritrovo_conference`, STATUS 31.8). The scope itself
 # also needs `edit any content`, held here; a member holds neither.
+# `use stages` is the kernel's stage permission (Trovato `20bd30a`, B69.3,
+# `crates/kernel/src/content/item_service.rs:372`). Its holder may switch the
+# session to an editorial stage (`POST /admin/stage/switch`) and every read
+# that goes through the kernel's one stage resolver, search among them
+# (`crates/kernel/src/routes/helpers.rs:1137`, `read_stages`), then reads that
+# stage with Live beneath it. It is what lets this role search the stages it
+# edits (STATUS D14). It is held here and by the editor, and by no role that
+# cannot edit what is on those stages; `ritrovo_access`'s
+# `use_stages_is_granted_to_the_roles_that_edit_and_to_no_other` holds the
+# grant to that.
 id: 0193a5a0-0002-7000-8000-000000000003
 name: publisher
 created: "2026-01-01T00:00:00Z"
@@ -49,6 +59,7 @@ permissions:
 - administer comments
 - access content
 - search content
+- use stages
 - create content
 - edit own content
 - edit any content
