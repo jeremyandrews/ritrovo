@@ -1232,6 +1232,79 @@ fn a_visitor_sees_a_sign_in_link_and_no_subscribe_control() {
     });
 }
 
+/// The account menu a page draws, out of a page Ritrovo's `page.html` laid out,
+/// with the `&#x2F;` Tera writes for a `/` in an attribute decoded, as a
+/// browser decodes it.
+fn account_menu(html: &str) -> String {
+    let start = html
+        .find(r#"<nav class="user-nav""#)
+        .unwrap_or_else(|| panic!("no account menu on the page: {html}"));
+    let rest = &html[start..];
+    rest[..rest.find("</nav>").expect("the account menu is closed")].replace("&#x2F;", "/")
+}
+
+/// D18. "Your subscriptions", a `tap_menu` entry with `parent("/user")` and a
+/// `{uid}` path, is in the account menu of a signed-in member, with `{uid}` made
+/// that member's own id, and the link opens their list. A visitor's account
+/// menu does not carry it.
+///
+/// The kernel hands a page every plugin entry under a parent as
+/// `menus_by_parent` (Trovato `0c0f5a2`, B74.2), filtered to the viewer and with
+/// `{uid}` filled in; Ritrovo's `page.html` draws `menus_by_parent["/user"]` in
+/// its account menu.
+#[test]
+fn your_subscriptions_is_in_a_member_s_account_menu_with_their_own_id() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::clear_rate_limits().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference = host::create_conference(
+            &pool,
+            &items,
+            "Menu Conf",
+            None,
+            serde_json::json!({ "field_start_date": "2027-09-04" }),
+        )
+        .await;
+        let page_path = format!("/item/{}", conference.id);
+        let (cookies, uid) = app.login_as_new_member(&[]).await;
+
+        let page = app.get(&page_path, &cookies).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let menu = account_menu(&page.body);
+        let own = format!(r#"href="{}""#, list_path(uid));
+        assert!(
+            menu.contains(&own) && menu.contains(">Your subscriptions</a>"),
+            "the account menu has no Your subscriptions link to {}: {menu}",
+            list_path(uid)
+        );
+        assert!(
+            !menu.contains("{uid}"),
+            "the account menu links an unresolved {{uid}}: {menu}"
+        );
+        let list = app.get(&list_path(uid), &cookies).await;
+        assert_eq!(
+            list.status, 200,
+            "the account menu's link does not open: {}",
+            list.body
+        );
+
+        let anonymous = app.get(&page_path, "").await;
+        assert_eq!(anonymous.status, 200, "{}", anonymous.body);
+        assert!(
+            !account_menu(&anonymous.body).contains("subscriptions"),
+            "a visitor's account menu offers subscriptions"
+        );
+
+        clean_up(&pool, &[uid], &[conference.id]).await;
+    });
+}
+
 /// P8. A conference off Live shows no toggle, even to someone who may read
 /// it, and a post naming it writes nothing.
 #[test]

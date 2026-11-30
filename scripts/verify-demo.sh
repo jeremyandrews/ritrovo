@@ -726,6 +726,32 @@ for account in \
     fi
 done
 
+# D18: a plugin menu entry with a parent. ritrovo_notify's "Your subscriptions"
+# is registered under /user with a {uid} path; the kernel hands a page every
+# entry under a parent as menus_by_parent, filtered to the viewer and with {uid}
+# made the viewer's own id (Trovato 0c0f5a2), and Ritrovo's page.html draws
+# menus_by_parent["/user"] in the account menu. As viewer_carol, a member: the
+# link is hers, and it opens. A visitor's account menu has no such link.
+carol_menu_uid="$(sql "SELECT id FROM users WHERE name = 'viewer_carol'")"
+carol_nav="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+carol_subs_link="$(printf '%s' "$carol_nav" | grep -o '<a href="[^"]*"[^>]*>Your subscriptions</a>' | sed 's/<a href="\([^"]*\)".*/\1/')"
+anon_nav="$(curl -s "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##')"
+if [ -n "$carol_menu_uid" ] && [ "$carol_subs_link" = "/user/$carol_menu_uid/subscriptions" ]; then
+    carol_subs_code="$(code_with "$viewer_jar" "$carol_subs_link")"
+    if [ "$carol_subs_code" = "200" ]; then
+        ok "viewer_carol's account menu has Your subscriptions -> $carol_subs_link (ritrovo_notify's tap_menu, parent /user, {uid} resolved), and it is 200"
+    else
+        bad "viewer_carol's Your subscriptions link $carol_subs_link answered $carol_subs_code"
+    fi
+else
+    bad "viewer_carol's account menu has no Your subscriptions link to her own list (found '${carol_subs_link:-none}')"
+fi
+if [[ "$anon_nav" != *"subscriptions"* ]]; then
+    ok "a visitor's account menu has no Your subscriptions link"
+else
+    bad "a visitor's account menu offers subscriptions"
+fi
+
 # The Incoming listing: refused to a visitor, refused to a signed-in reader,
 # served to an editor.
 #

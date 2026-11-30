@@ -2389,7 +2389,24 @@ its endpoint table as `| Endpoint | Served by | Why |` text.
 **Recommendation.** `Parser::new_ext` with `Options::ENABLE_TABLES` (and
 strikethrough), as GitHub renders them.
 
-### G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE: **[Medium, NEW]** a plugin menu entry with a `parent` reaches no menu a page template is given
+### G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE: **[FIXED at main a611404]** a plugin menu entry with a `parent` reaches no menu a page template is given
+
+**Fixed, rendered in A12c (2026-11-30).** Since Trovato `0c0f5a2` (B74.2) a page
+is given `menus_by_parent`: every plugin entry under each parent path, filtered to
+the viewer, weight ordered, with `{uid}` made the viewer's own id
+(`crates/kernel/src/menu/navigation.rs:546`, `plugin_trees`;
+`crates/kernel/src/menu/registry.rs:285`, `children_for`, and `:359-371`, the
+`{uid}` rule; inserted at `crates/kernel/src/routes/helpers.rs:406`). Ritrovo's
+`page.html` draws `menus_by_parent["/user"]` in its account menu, so
+`ritrovo_forms`' "Your profile" and `ritrovo_notify`'s "Your subscriptions" come
+from `tap_menu` and the hand-written profile link is gone.
+`your_subscriptions_is_in_a_member_s_account_menu_with_their_own_id` and
+`verify-demo.sh` (as viewer_carol, followed to 200) assert it. The two entries
+under `/admin/content` ("Editorial queue", "Translations") are in
+`menus_by_parent["/admin/content"]` too; Ritrovo's admin bar still draws root
+entries only, which is a choice of this repository's template and not a kernel
+gap. The history follows as it was written.
+
 
 A plugin's `tap_menu` entries reach templates in exactly one variable, `menus`,
 which is `MenuRegistry::root_menus_for(viewer)` (`crates/kernel/src/routes/helpers.rs:271-272`),
