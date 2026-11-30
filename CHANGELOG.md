@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **behavior change** `ritrovo_notify`: a Subscribe/Unsubscribe toggle on a Live conference's page for a signed-in member, a plain form post; visitors get a sign in link ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- **behavior change** `ritrovo_notify`: a published comment on a Live conference mails each subscriber but the commenter, through the kernel's `send-to-user` ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- **behavior change** `ritrovo_notify`: a member can choose one daily digest instead, on `/user/{uid}/subscriptions`; the default is a mail per comment ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- `ritrovo_notify`: `tap_cron` sends each digest member at most one mail a day, guarded by a `(member, day)` marker; migration `002_create_preference_and_digest_marker.sql` ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- `ritrovo_notify`: a notice whose read, store or send fails for a reason that may pass is retried through the kernel's queue and dead-lettered after its last attempt; a digest re-checks the subscription and keeps every notice when its read fails ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- `ritrovo_notify`: the front page item the My Subscriptions block is drawn on is the `front_page_item` variable, defaulting to the seeded front page ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- **behavior change** The front page shows a signed-in member their own subscriptions; the My Subscriptions signpost tile (`tile.0193a5a0-0003-7000-8000-000000000008.yml`) is removed ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- **behavior change** The demo stack runs Mailpit (`axllent/mailpit:v1.27`, pinned by digest), its UI on `127.0.0.1:8025`; the kernel's SMTP points at it ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- `ritrovo_notify` reads its own `site_url` variable for links in mail; the demo sets it to `http://localhost:3000` ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- `verify-demo.sh`: subscribe from the page, a real comment, the notice and the digest read from Mailpit's API, two concurrent cron runs send one digest; cleans up its mail ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+- FRICTION: five new kernel findings; five entries fixed at the pin ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
+
 - `field_topics` is a `CategoryReference: topics` field with a topic autocomplete on the conference edit form; the conference page renders its pills from it ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
 - Ship a logo, venue photo, one-page schedule PDF and headshot as file config entities on DevSecOps Day Milano 2026 and Bruno Sala ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
 - Conference type gains `field_has_cfp`; the CFP URL and close date show only while it is ticked ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))

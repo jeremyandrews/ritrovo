@@ -1,0 +1,12 @@
+# Where links in ritrovo_notify's mail start: http://localhost:3000, the
+# address the kernel's own SITE_URL defaults to on the demo
+# (scripts/demo-bootstrap.sh) and the one its own unsubscribe links use.
+#
+# A plugin cannot read the kernel's site URL (FRICTION.md,
+# G-PLUGIN-HAS-NO-SITE-URL), so the plugin reads its own variable,
+# `site_url`, which the kernel stores under `plugin.ritrovo_notify.site_url`
+# (crates/kernel/src/host/variables.rs namespaces every plugin variable). On a
+# site served elsewhere, change this to that site's address. Without it a mail
+# carries site-relative paths.
+key: plugin.ritrovo_notify.site_url
+value: http://localhost:3000

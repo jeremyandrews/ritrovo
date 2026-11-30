@@ -68,8 +68,10 @@ cron replaces with rendered rows. They were built that way when a
 fixed at Trovato `62cfe45`); moving them is STATUS row D12. Visibility uses
 both kinds of rule the kernel has: paths (`front_upcoming` on the front page only:
 `/` and the welcome item's path, because the kernel matches a tile against the
-path it rewrote `/` to, in every language) and roles (`my_subscriptions` and `ask_ritrovo` for
-`authenticated user`). `ask_ritrovo` is the kernel's chat widget, whose settings
+path it rewrote `/` to, in every language) and roles (`ask_ritrovo` for `authenticated user`). The front page's My
+Subscriptions tile is not a kernel tile: it is one member's list, which no tile
+can hold, so `ritrovo_notify` renders it from the front page item's view tap
+(`plugins/ritrovo_notify/README.md`). `ask_ritrovo` is the kernel's chat widget, whose settings
 are `variable.ai_chat_config.yml` (`docs/AI.md`).
 Change a tile's region, weight or rule here or at `/admin/structure/tiles`; change
 what a data tile shows in `plugins/ritrovo_importer/src/tiles.rs`.

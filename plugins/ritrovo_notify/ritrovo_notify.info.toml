@@ -5,10 +5,9 @@ api_version = "0.106"
 default_enabled = false
 dependencies = []
 
-# Three of the seven taps README.md describes. The other four are blocked on the
-# kernel, and each names what it waits on there rather than sitting here as a
-# declaration with nothing behind it — which is what this plugin was stripped to
-# a placeholder for.
+# Seven of the eight taps README.md describes. The eighth, `tap_item_update`,
+# waits on the importer firing taps when it changes a conference (STATUS P9,
+# G-ITEM-API-BYPASSES-ITEM-SERVICE), and is not declared until it can run.
 #
 # `tap_perm` is real as of Trovato 0.103.0, which dispatches it at boot into a
 # registry and a `plugin_permission` table that config import reads. At 0.102 it
@@ -20,12 +19,17 @@ implements = [
     "tap_menu",
     "tap_api",
     "tap_queue_info",
+    "tap_item_view",
+    "tap_comment_insert",
+    "tap_queue_worker",
+    "tap_cron",
 ]
 weight = 0
 
 [migrations]
 files = [
     "migrations/001_create_pending_notifications.sql",
+    "migrations/002_create_preference_and_digest_marker.sql",
 ]
 
 # Declared plugin capabilities (WASM-1, deny-unless-declared). The Trovato
@@ -38,23 +42,38 @@ files = [
 #   wasm-tools print target/wasm32-wasip1/release/ritrovo_notify.wasm \
 #     | grep '(import "trovato:kernel/'
 #
-# `db` because this plugin reads and writes subscriptions. `logging` so a failed
-# read is visible in the site's log rather than only as a short list in one
-# person's browser.
+# `db` because this plugin reads and writes subscriptions, preferences and
+# stored notices. `logging` so a failed read is visible in the site's log rather
+# than only as a short list in one person's browser. `user-api` for
+# `current-user-id` and `current-user-has-permission`, which is how the view tap
+# knows who is looking, and for `load-users`, which names a commenter in a
+# notice. `queue` to enqueue one notice per subscriber from `tap_comment_insert`.
+# `mail` to send them. `variables` for `site_url`, the address links in a mail
+# start with (FRICTION.md, G-PLUGIN-HAS-NO-SITE-URL).
 [capabilities]
-host_interfaces = ["db", "logging"]
+host_interfaces = ["db", "logging", "user-api", "queue", "mail", "variables"]
+# Mail one of the site's own members by id; the kernel looks the address up and
+# never hands it to this plugin (Trovato d02c721, B73.4).
+mail_users = true
+# `load-users`, for the commenter's public name in a notice. Public facts only:
+# no address ever reaches the plugin.
+user_directory = true
 
-# The two tables this plugin reaches, NEITHER of which it created.
+# The three tables this plugin reaches and did NOT create. Its own two
+# migrations' tables (`pending_notifications`, `ritrovo_notify_preference`,
+# `ritrovo_notify_digest_sent`) are on the allowlist without being named.
 #
 # `user_subscriptions` is the kernel's own, created by its
 # 20260315000001 migration and called by nothing in the kernel. Using it rather
 # than adding a private table is deliberate: a subscription the kernel's own
 # `Subscription` model can read is worth more than one only this plugin knows
-# about. `item` is read to turn a subscription into a conference name.
+# about. `item` is read to turn a subscription into a conference name and to
+# check the conference is on Live. `comment` is read to check a comment is
+# still published before a notice about it goes out.
 #
-# The policy admits both. `crates/kernel/src/plugin/db_policy.rs` derives the
-# allowlist as the union of the tables a plugin's own migrations create and the
-# tables named here, and checks a table by set membership — there is no
+# The policy admits all three. `crates/kernel/src/plugin/db_policy.rs` derives
+# the allowlist as the union of the tables a plugin's own migrations create and
+# the tables named here, and checks a table by set membership — there is no
 # ownership concept and no denylist of kernel tables. Two plugins in the kernel
 # image already do this: trovato_book declares `item`, trovato_spam declares
 # `comment`.
@@ -64,7 +83,7 @@ host_interfaces = ["db", "logging"]
 # only the structured `db` calls — which the SDK does not wrap, so nothing here
 # can call them. It is still the right declaration, because it is the one an
 # auditor reads. FRICTION.md, G-PLUGIN-CANNOT-READ-BACK-AN-INSERT.
-db_tables = ["user_subscriptions", "item"]
+db_tables = ["user_subscriptions", "item", "comment"]
 
 # Uses the raw-SQL host functions query-raw and execute-raw. There is no typed
 # host API a plugin can reach for any table: the SDK wraps neither `select` nor

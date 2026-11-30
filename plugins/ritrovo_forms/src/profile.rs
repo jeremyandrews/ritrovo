@@ -53,13 +53,11 @@ pub fn show(request: &ApiRequest) -> ApiResponse {
 
 /// The link to this member's own subscription list.
 ///
-/// That list lives at `/user/{uid}/subscriptions` (ritrovo_notify), and nothing
-/// a template is given names the viewer's uid: `page.html` knows only that
-/// someone is signed in (FRICTION.md, G-NO-VIEWER-ID-IN-TEMPLATES). A plugin
-/// page does know it, so this one is where the site's "My Subscriptions" tile
-/// sends a member, and this link takes them the rest of the way. A uid that is
-/// not a uuid, which the kernel never sends, draws nothing rather than an href
-/// built from it.
+/// That list lives at `/user/{uid}/subscriptions` (ritrovo_notify). The front
+/// page's My Subscriptions tile links it too, since templates name their viewer
+/// (Trovato `c8d1883`); this is the link from the member's profile. A uid that
+/// is not a uuid, which the kernel never sends, draws nothing rather than an
+/// href built from it.
 pub fn account_links(user_id: &str) -> String {
     let is_uuid = user_id.len() == 36 && user_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     if !is_uuid {

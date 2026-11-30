@@ -2,23 +2,19 @@
 {# Conference detail page.
 
    This template renders the conference's fields in their own places. It
-   deliberately does NOT render `children`.
+   deliberately does NOT render `children`, the kernel's generic dump of every
+   scalar field followed by every plugin's tap_item_view output: rendering it
+   printed every field a second time, internal ones included.
 
-   `children` is one string in which the kernel has concatenated two unrelated
-   things: a generic dump of every scalar field as `<strong>label</strong>: value`,
-   and the output of every plugin's tap_item_view
-   (crates/kernel/src/routes/item.rs, the field loop then `for output in
-   render_outputs`, inserted at `:684`). Rendering it printed every field a second
-   time — internal ones included, `source id` and `editor notes format` among them —
-   under the fields this template had already laid out.
-
-   There is no handle on the second half alone, so dropping the dump drops the
-   plugin output with it: the CFP badge, the language switcher and the kernel SEO
-   plugin's JSON-LD block are gone from this page until the kernel separates the
-   two. That is G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT in FRICTION.md,
-   and it is the reason this file renders no plugin output at all rather than
-   picking the plugin half back out of the string by pattern, which would break on
-   the first field value containing a closing tag. #}
+   Plugin output arrives on its own as `plugin_output` since Trovato c8d1883
+   (B74.1, crates/kernel/src/routes/item.rs:554-562 and :742), but as ONE string
+   for every plugin: ritrovo_cfp's badge, ritrovo_translate's switcher and
+   ritrovo_notify's Subscribe toggle, concatenated. This template draws its own
+   badge and switcher (below), so it takes only the toggle, the part between two
+   `<!--ritrovo-subscribe-->` markers ritrovo_notify puts around it. Splitting is
+   safe here where splitting `children` was not: every value a Ritrovo plugin
+   prints is escaped, so no output but ritrovo_notify's own can contain the
+   marker (FRICTION.md, G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN). #}
 {# The breadcrumb: Home, then the conference's first topic from the root of the
    topic tree down (Languages › JVM › Kotlin), then the conference. The kernel's
    own breadcrumb on an item page is Home › content type › title: it knows the
@@ -92,6 +88,17 @@
             {% endif %}
             {% endif %}
         </div>
+        {# The Subscribe toggle (STATUS P8), from ritrovo_notify's tap_item_view:
+           a Subscribe or Unsubscribe button for a signed-in member, a sign in
+           link for a visitor, nothing off Live. The button submits the hidden
+           form page.html renders with this page's CSRF token, because a view
+           tap is given none (plugins/ritrovo_notify/src/view.rs). #}
+        {% set subscribe_parts = plugin_output | default(value="") | split(pat="<!--ritrovo-subscribe-->") %}
+        {% if subscribe_parts | length == 3 %}
+        <div class="conf-detail__subscribe">
+            {{ subscribe_parts[1] | safe }} {# SAFE: ritrovo_notify's own markup, every value escaped by the plugin #}
+        </div>
+        {% endif %}
         {# Topic pills, from the field. `field_topics` is a CategoryReference to
            the `topics` category (STATUS 29.1), so the kernel resolves each tag
            into `referenced_tags.field_topics` (Trovato 8e810b0, B72.3): id,

@@ -1,46 +1,35 @@
 //! Subscriptions and notifications for Ritrovo conferences.
 //!
-//! A signed-in member follows a conference and sees what they follow on a page
-//! of their own. That much is built, on Trovato 0.103.0, and it is three of the
-//! seven taps `README.md` describes. The other four wait on the kernel, and
-//! what each waits on is named there rather than guessed at here.
+//! A signed-in member follows a conference from its own page, sees what they
+//! follow on the front page and on a page of their own, and hears about new
+//! comments on it by mail: each one as it is posted, or one digest a day.
 //!
-//! # What changed at 0.103.0, and why this plugin stopped being a placeholder
-//!
-//! It was stripped to nothing in an earlier pass because every tap it declared
-//! had nothing behind it: a `/user/subscriptions` menu entry with no `tap_api`,
-//! so the path 404ed; a Subscribe button on every conference page with no form
-//! or endpoint, so it did nothing; a `ritrovo_notifications` queue with no
-//! worker; and two permissions nothing checked. A route that 404s and a button
-//! that does nothing are worse than their absence.
-//!
-//! The one gap that kept the rest of it unbuildable was `tap_perm`: declared in
-//! the WIT, dispatched nowhere, so a plugin's permissions existed in no list
-//! the kernel could consult and no role could hold one. 0.103.0 dispatches it
-//! at boot into a registry and a `plugin_permission` table that config import
-//! reads, so [`tap_perm`] below is now a declaration with a consequence, and
-//! `demo/config` grants it. `FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`.
+//! | tap | what it does | where |
+//! |---|---|---|
+//! | [`tap_perm`] | `manage own subscriptions`, the one permission | here |
+//! | [`tap_menu`] + [`tap_api`] | the member's list, subscribe, unsubscribe, the delivery preference | `subscriptions` |
+//! | [`tap_item_view`] | the toggle on a conference page, the My Subscriptions tile on the front page | `view` |
+//! | [`tap_comment_insert`] | one queued notice per subscriber but the commenter | `notices` |
+//! | [`tap_queue_info`] + [`tap_queue_worker`] | mail the notice now, or store it for the digest | `notices` |
+//! | [`tap_cron`] | one digest mail a day per member who chose it | `notices` |
 //!
 //! # The rule every tap here follows
 //!
 //! **Nothing is declared that has nothing behind it.** That is the rule this
-//! plugin was emptied for, so it is worth stating what it costs here:
-//!
-//! - One permission is declared, not the two `README.md` lists.
-//!   `manage own subscriptions` gates all three routes and the kernel checks it
-//!   before dispatch. `administer notifications` would gate a settings screen
-//!   and a queue view, and neither exists, so declaring it would put a
-//!   permission on the grid that an administrator could grant to no effect.
-//!   It lands with the screen it is for.
-//! - Every menu entry is a `MenuRoute::api` whose callback [`tap_api`] serves,
-//!   asserted by a unit test below rather than by reading.
-//! - [`tap_queue_info`] is the single deliberate exception, and it is argued in
-//!   full at its own doc comment.
+//! plugin was emptied for at 0.102, when its menu entry 404ed and its button did
+//! nothing. One permission is declared, not the two `README.md` once listed:
+//! `administer notifications` would gate a settings screen that does not exist.
+//! Every menu entry is a `MenuRoute::api` whose callback [`tap_api`] serves,
+//! asserted by a unit test below rather than by reading. `tap_item_update` is
+//! not declared: its producer, the importer firing a tap when it changes a
+//! conference, is still blocked on the kernel (STATUS P9).
 
 use trovato_sdk::prelude::*;
 use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute};
 
+mod notices;
 mod subscriptions;
+mod view;
 mod web;
 
 /// Plugin name, for logging calls.
@@ -58,10 +47,10 @@ pub const PLUGIN_NAME: &str = "ritrovo_notify";
 /// `ritrovo_forms` had to borrow a kernel permission for the same job, because
 /// at 0.102 a plugin's own permission could not be granted to anybody. That
 /// workaround is not needed here.
-const MEMBER: &str = "manage own subscriptions";
+pub(crate) const MEMBER: &str = "manage own subscriptions";
 
-/// The queue this plugin owns.
-const QUEUE_NAME: &str = "ritrovo_notifications";
+/// The queue this plugin owns: one job per comment notice per subscriber.
+pub(crate) const QUEUE_NAME: &str = "ritrovo_notifications";
 
 /// Declare this plugin's permissions.
 ///
@@ -77,7 +66,7 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 
 /// Register the routes.
 ///
-/// Three entries: the member's list, and one per write. Only the `GET` is
+/// Four entries: the member's list, and one per write. Only the `GET` is
 /// `visible`, because a navigation entry for a `POST` is a link that cannot be
 /// followed. `parent("/user")` puts it in the user menu, beside the profile
 /// `ritrovo_forms` serves, which is where a person looks for their own things
@@ -99,6 +88,7 @@ pub fn tap_menu() -> Vec<MenuRoute> {
             .visible(),
         MenuRoute::api("POST", subscriptions::PATH_SUBSCRIBE, "subscribe").permission(MEMBER),
         MenuRoute::api("POST", subscriptions::PATH_UNSUBSCRIBE, "unsubscribe").permission(MEMBER),
+        MenuRoute::api("POST", subscriptions::PATH_PREFERENCE, "preference").permission(MEMBER),
     ]
 }
 
@@ -112,37 +102,18 @@ pub fn tap_api(request: ApiRequest) -> ApiResponse {
         "subscriptions_show" => subscriptions::show(&request),
         "subscribe" => subscriptions::subscribe(&request),
         "unsubscribe" => subscriptions::unsubscribe(&request),
+        "preference" => subscriptions::set_preference(&request),
         other => ApiResponse::error(404, &format!("no such callback: {other}")),
     }
 }
 
 /// Declare the `ritrovo_notifications` queue.
 ///
-/// **This is the one declaration here with nothing behind it, and it is
-/// deliberate.** The rule everywhere else in this plugin is that a declaration
-/// has an implementation; this is the exception, so here is the argument.
-///
-/// The queue's producer is blocked, not unwritten. Two things would fill it and
-/// neither can. A plugin's item write fires no taps, so the importer changing a
-/// conference notifies nothing (`G-ITEM-API-BYPASSES-ITEM-SERVICE`). And a
-/// queue belongs to the plugin that pushes into it — the host stamps the
-/// caller's own name onto every job and the drain hands it back to that same
-/// plugin — so `ritrovo_cfp` cannot enqueue a `cfp_closing_soon` event onto
-/// this one (`G-QUEUE-NO-CROSS-PLUGIN`). A `tap_queue_worker` added now would
-/// be a worker for a queue nothing can fill, which is the other half of the
-/// thing this plugin was stripped for.
-///
-/// What the declaration is for is that the eventual fix attaches to it. It
-/// costs nothing while it is empty: the kernel reads `tap_queue_info` only to
-/// size a plugin's drain width, and a plugin exporting no `tap_queue_worker` is
-/// skipped by the drain entirely.
-///
-/// The shape is what the kernel reads, which is not what this plugin used to
-/// declare. It must be a JSON **array**: `parse_max_concurrency` returns 1 for
-/// an object, so the old object form was ignored in full. `concurrency` is the
-/// only key read. `max_retries` and `retry_delay_seconds` are gone because the
-/// kernel reads neither, and a declaration the kernel ignores is a promise to
-/// the next reader that nothing keeps.
+/// [`tap_comment_insert`] fills it with one job per subscriber and
+/// [`tap_queue_worker`] drains it. The shape is what the kernel reads: a JSON
+/// **array** (`parse_max_concurrency` returns 1 for an object), with
+/// `concurrency` the only key read. `max_retries` and `retry_delay_seconds`
+/// are not declared because the kernel reads neither.
 #[plugin_tap]
 pub fn tap_queue_info() -> serde_json::Value {
     serde_json::json!([
@@ -151,6 +122,42 @@ pub fn tap_queue_info() -> serde_json::Value {
             "concurrency": 1
         }
     ])
+}
+
+/// The Subscribe toggle on a conference page, and the My Subscriptions tile
+/// on the front page. See `view` for how each reaches its template.
+#[plugin_tap]
+pub fn tap_item_view(item: Item) -> String {
+    view::render(&item)
+}
+
+/// Queue one notice per subscriber of the conference commented on, except
+/// the commenter.
+#[plugin_tap]
+pub fn tap_comment_insert(comment: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "queued": notices::on_comment_insert(&comment) })
+}
+
+/// Deliver one queued notice: mail it now, or store it for the digest.
+///
+/// A failure that may pass is an error, so the kernel retries the job with a
+/// backoff and dead-letters it after its last attempt; a notice that can never
+/// go (the comment or the subscription gone, the member opted out) ends the
+/// job with `"dropped"`. An `Ok` answer from a `#[plugin_tap]` worker is
+/// success whatever it says (FRICTION.md `G-QUEUE-WORKER-ERROR-IS-SUCCESS`),
+/// which is why this one returns a `Result`.
+#[plugin_tap_result]
+pub fn tap_queue_worker(job: serde_json::Value) -> Result<serde_json::Value, String> {
+    match notices::work(&job) {
+        notices::Outcome::Failed => Err("the notice could not be delivered yet; retrying".into()),
+        outcome => Ok(serde_json::json!({ "outcome": outcome.as_str() })),
+    }
+}
+
+/// Send the day's digests.
+#[plugin_tap]
+pub fn tap_cron(_input: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "digests": notices::digest() })
 }
 
 #[cfg(test)]
@@ -243,6 +250,7 @@ mod tests {
         for path in [
             subscriptions::PATH_SUBSCRIBE,
             subscriptions::PATH_UNSUBSCRIBE,
+            subscriptions::PATH_PREFERENCE,
         ] {
             let route = routes()
                 .into_iter()

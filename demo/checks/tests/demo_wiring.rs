@@ -934,3 +934,122 @@ fn verify_demo_ties_the_italian_front_card_to_the_first_conference() {
         "a prefix test passes a card that links the wrong conference:\n{section}"
     );
 }
+
+/// The demo's one block of a service, from its name to the next service.
+fn compose_service(name: &str) -> String {
+    let compose = read(COMPOSE);
+    let header = format!("\n  {name}:\n");
+    let start = compose
+        .find(&header)
+        .unwrap_or_else(|| panic!("{COMPOSE} has no {name} service"));
+    let rest = &compose[start + header.len()..];
+    // The next line indented by exactly two spaces opens the next service.
+    let end = rest
+        .lines()
+        .scan(0usize, |offset, line| {
+            let at = *offset;
+            *offset += line.len() + 1;
+            Some((at, line))
+        })
+        .find(|(_, line)| {
+            line.starts_with("  ") && !line.starts_with("   ") && !line.trim().starts_with('#')
+        })
+        .map(|(at, _)| at)
+        .unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+/// The demo's mail catcher (A12b): Mailpit, pinned by the digest of its image
+/// index so arm64 and amd64 run the same build, its web UI and API published on
+/// the host's loopback interface only, and its SMTP port on the demo network
+/// alone. A published SMTP port would make the demo an open relay sink for
+/// the host's network; a tag alone would let the image change under the demo.
+#[test]
+fn mailpit_is_pinned_by_digest_with_only_its_ui_on_loopback() {
+    let mailpit = compose_service("mailpit");
+    let image = mailpit
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("image: "))
+        .expect("the mailpit service names an image");
+    assert!(
+        image.starts_with("axllent/mailpit:") && image.contains("@sha256:"),
+        "Mailpit must be pinned by digest, got {image}"
+    );
+    let digest = image.split("@sha256:").nth(1).unwrap();
+    assert_eq!(digest.len(), 64, "{image}");
+    assert!(digest.chars().all(|c| c.is_ascii_hexdigit()), "{image}");
+
+    let ports: Vec<&str> = mailpit
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("- \""))
+        .collect();
+    assert_eq!(
+        ports,
+        ["- \"127.0.0.1:${RITROVO_MAILPIT_PORT:-8025}:8025\""],
+        "only the web UI, and only on loopback"
+    );
+    assert!(
+        !mailpit.contains("1025:"),
+        "the SMTP port is published: {mailpit}"
+    );
+}
+
+/// The kernel mails the demo's mail catcher and nothing else: no real relay,
+/// no credentials, no encryption a catcher does not speak.
+#[test]
+fn the_kernel_mails_only_the_demo_mail_catcher() {
+    assert_eq!(compose_env("SMTP_HOST"), "mailpit");
+    assert_eq!(compose_env("SMTP_PORT"), "1025");
+    assert_eq!(compose_env("SMTP_ENCRYPTION"), "none");
+    let compose = read(COMPOSE);
+    for secret in ["SMTP_USERNAME", "SMTP_PASSWORD"] {
+        assert!(!compose.contains(secret), "{COMPOSE} configures {secret}");
+    }
+    let kernel = compose_service("trovato");
+    assert!(
+        kernel.contains("mailpit:\n        condition: service_healthy"),
+        "the kernel starts before the mail catcher is ready:\n{kernel}"
+    );
+}
+
+/// `ritrovo_notify` draws the My Subscriptions tile from the view tap of the
+/// front page's item, which it names by id. That id has to be the one
+/// `variable.site_front_page.yml` makes the front page, or the tile is drawn
+/// on a page nobody sees as the front page.
+#[test]
+fn ritrovo_notify_draws_its_tile_on_the_configured_front_page() {
+    let front_page = read("demo/config/variable.site_front_page.yml");
+    let path = front_page
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("value: /item/"))
+        .expect("the front page is an item");
+    let view = read("plugins/ritrovo_notify/src/view.rs");
+    assert!(
+        view.contains(&format!("pub const FRONT_PAGE_ITEM: &str = \"{path}\";")),
+        "plugins/ritrovo_notify/src/view.rs names a front page item other than {path}"
+    );
+}
+
+/// The links in `ritrovo_notify`'s mail start at the address the kernel's own
+/// mail uses on the demo, `demo-bootstrap.sh`'s SITE_URL default.
+#[test]
+fn ritrovo_notify_s_site_url_is_the_demo_s() {
+    let variable = read("demo/config/variable.plugin.ritrovo_notify.site_url.yml");
+    assert!(
+        variable.contains("key: plugin.ritrovo_notify.site_url"),
+        "{variable}"
+    );
+    let bootstrap = read("scripts/demo-bootstrap.sh");
+    assert!(
+        bootstrap.contains("SITE_URL=\"${SITE_URL:-http://localhost:${SERVE_PORT}}\"")
+            && bootstrap.contains("SERVE_PORT=\"${PORT:-3000}\""),
+        "the kernel's SITE_URL default moved; move the plugin's with it"
+    );
+    assert!(
+        variable.contains("value: http://localhost:3000"),
+        "{variable}"
+    );
+    assert_eq!(compose_env("PORT"), "3000");
+}
