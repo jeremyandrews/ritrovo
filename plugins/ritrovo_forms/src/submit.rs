@@ -111,7 +111,7 @@ impl Answers {
     ///
     /// The CFP values count only while the switch is ticked, which is the
     /// kernel's `visible_when` rule: a hidden field is not saved. Topics are the
-    /// ticked boxes, each once; [`unknown_topics`] checks them against the
+    /// ticked boxes, each once; [`topics_are_known`] checks them against the
     /// category before anything is stored.
     fn read_step2(&mut self, body: &str) {
         self.has_cfp = web::present(body, "has_cfp");
@@ -123,14 +123,14 @@ impl Answers {
             self.cfp_end_date.clear();
         }
         self.description = web::normalize(&web::field(body, "description"));
-        let mut topics: Vec<String> = Vec::new();
-        for topic in web::fields(body, "topic") {
-            let topic = topic.trim().to_ascii_lowercase();
-            if !topic.is_empty() && !topics.contains(&topic) {
-                topics.push(topic);
-            }
-        }
-        self.topics = topics;
+        // Each once, in the order posted. The set keeps this linear in the
+        // number of values posted, however many that is.
+        let mut seen = std::collections::HashSet::new();
+        self.topics = web::fields(body, "topic")
+            .into_iter()
+            .map(|topic| topic.trim().to_ascii_lowercase())
+            .filter(|topic| !topic.is_empty() && seen.insert(topic.clone()))
+            .collect();
     }
 
     /// As stored between steps.
@@ -330,16 +330,15 @@ pub fn step2_errors(answers: &Answers) -> Vec<String> {
     errors
 }
 
-/// The posted topics that are not terms of the `topics` category, given the
+/// Whether every chosen topic is a term of the `topics` category, given the
 /// terms that are. Checked here because the insert is raw SQL, which the
 /// kernel's CategoryReference value check never sees.
-pub fn unknown_topics<'a>(answers: &'a Answers, known: &[Topic]) -> Vec<&'a str> {
-    answers
-        .topics
-        .iter()
-        .filter(|id| !known.iter().any(|t| &t.id == *id))
-        .map(String::as_str)
-        .collect()
+pub fn topics_are_known(answers: &Answers, known: &[Topic]) -> bool {
+    if answers.topics.is_empty() {
+        return true;
+    }
+    let known: std::collections::HashSet<&str> = known.iter().map(|t| t.id.as_str()).collect();
+    answers.topics.iter().all(|id| known.contains(id.as_str()))
 }
 
 /// One term of the `topics` category, as the form lists it.
@@ -352,10 +351,10 @@ pub struct Topic {
 }
 
 /// Every term of the `topics` category, ordered by its path, from the kernel's
-/// own tag tables. Empty if they cannot be read, which shows no topic list and
-/// accepts no topic rather than failing the step.
-fn load_topics() -> Vec<Topic> {
-    let Ok(raw) = host::query_raw(
+/// own tag tables. `None` if they cannot be read: a step that needs them then
+/// refuses and stores nothing, rather than taking "no topics" for an answer.
+fn load_topics() -> Option<Vec<Topic>> {
+    let raw = host::query_raw(
         "WITH RECURSIVE tree AS ( \
            SELECT t.id, t.label::text AS path \
            FROM category_tag t \
@@ -370,13 +369,17 @@ fn load_topics() -> Vec<Topic> {
          ) \
          SELECT id::text AS id, path FROM tree ORDER BY path",
         &[],
-    ) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<serde_json::Value>>(&raw)
-        .unwrap_or_default()
+    )
+    .ok()?;
+    parse_topics(&raw)
+}
+
+/// The rows of [`load_topics`]'s query. `None` unless every row is a topic.
+fn parse_topics(raw: &str) -> Option<Vec<Topic>> {
+    serde_json::from_str::<Vec<serde_json::Value>>(raw)
+        .ok()?
         .into_iter()
-        .filter_map(|row| {
+        .map(|row| {
             Some(Topic {
                 id: row.get("id")?.as_str()?.to_ascii_lowercase(),
                 path: row.get("path")?.as_str()?.to_string(),
@@ -384,6 +387,11 @@ fn load_topics() -> Vec<Topic> {
         })
         .collect()
 }
+
+/// Said when the topic list cannot be read. Nothing is stored, and the page
+/// carries the chosen topics forward, so trying again loses none of them.
+const TOPICS_UNREADABLE: &str =
+    "The topic list could not be read just now, so nothing was saved. Please try again.";
 
 /// Whether a value is an address this form will store.
 ///
@@ -475,18 +483,23 @@ fn submit_step2(request: &ApiRequest, draft: &str) -> ApiResponse {
     }
     answers.read_step2(&request.body);
 
+    // Read once, for the check and for whichever page follows.
+    let Some(topics) = load_topics() else {
+        let errors = [TOPICS_UNREADABLE.to_string()];
+        return render(503, 2, draft, &answers, &errors, request, None);
+    };
     let mut errors = step2_errors(&answers);
-    if !unknown_topics(&answers, &load_topics()).is_empty() {
+    if !topics_are_known(&answers, &topics) {
         errors.push("Choose topics from the list.".to_string());
     }
     if !errors.is_empty() {
-        return page_with_status(422, 2, draft, &answers, &errors, request);
+        return render(422, 2, draft, &answers, &errors, request, Some(&topics));
     }
 
     if store(&request.user_id, draft, 2, &answers).is_none() {
         return failed(request, 2, draft, &answers);
     }
-    page(3, draft, &answers, &[], request)
+    render(200, 3, draft, &answers, &[], request, Some(&topics))
 }
 
 /// The review confirmed: create the conference, and say what happens next.
@@ -513,8 +526,14 @@ fn confirm(request: &ApiRequest, draft: &str) -> ApiResponse {
         .into_iter()
         .chain(step2_errors(&answers))
         .collect();
-    if !unknown_topics(&answers, &load_topics()).is_empty() {
-        errors.push("Choose topics from the list.".to_string());
+    if !answers.topics.is_empty() {
+        let Some(topics) = load_topics() else {
+            let errors = [TOPICS_UNREADABLE.to_string()];
+            return render(503, 3, draft, &answers, &errors, request, None);
+        };
+        if !topics_are_known(&answers, &topics) {
+            errors.push("Choose topics from the list.".to_string());
+        }
     }
     if !errors.is_empty() {
         return page_with_status(422, 1, draft, &answers, &errors, request);
@@ -766,14 +785,41 @@ fn page_with_status(
     errors: &[String],
     request: &ApiRequest,
 ) -> ApiResponse {
+    let topics = if matches!(step, 2 | 3) {
+        load_topics()
+    } else {
+        Some(Vec::new())
+    };
+    render(
+        status,
+        step,
+        draft,
+        answers,
+        errors,
+        request,
+        topics.as_deref(),
+    )
+}
+
+/// A page, given the topics already read for this request (`None`: they could
+/// not be read).
+fn render(
+    status: u16,
+    step: i16,
+    draft: &str,
+    answers: &Answers,
+    errors: &[String],
+    request: &ApiRequest,
+    topics: Option<&[Topic]>,
+) -> ApiResponse {
     let token = &request.csrf_token;
     let body = format!(
         "{}{}{}",
         progress(step),
         errors_html(errors),
         match step {
-            2 => step2_html(draft, answers, token, &load_topics()),
-            3 => review_html(draft, answers, token, &load_topics()),
+            2 => step2_html(draft, answers, token, topics),
+            3 => review_html(draft, answers, token, topics.unwrap_or_default()),
             _ => step1_html(draft, answers, token),
         }
     );
@@ -849,7 +895,7 @@ fn step1_html(draft: &str, answers: &Answers, token: &str) -> String {
     )
 }
 
-fn step2_html(draft: &str, answers: &Answers, token: &str, topics: &[Topic]) -> String {
+fn step2_html(draft: &str, answers: &Answers, token: &str, topics: Option<&[Topic]>) -> String {
     format!(
         r#"<form method="post" action="{path}" class="ritrovo-submit-form">
 {hidden}
@@ -881,8 +927,25 @@ fn step2_html(draft: &str, answers: &Answers, token: &str, topics: &[Topic]) -> 
 }
 
 /// The topic checkboxes: one per term, labelled with its place in the tree.
-/// Nothing at all when the terms cannot be read.
-fn topics_html(answers: &Answers, topics: &[Topic]) -> String {
+///
+/// When the terms cannot be read (`None`) the chosen topics ride along as
+/// hidden inputs, so posting the page again keeps them instead of clearing
+/// them, and the page says why the list is missing.
+fn topics_html(answers: &Answers, topics: Option<&[Topic]>) -> String {
+    let Some(topics) = topics else {
+        let mut html = String::from(
+            r#"<p class="form-help ritrovo-topics-unavailable">The topic list could not be loaded. The topics already chosen are kept.</p>
+"#,
+        );
+        for id in &answers.topics {
+            html.push_str(&format!(
+                r#"<input type="hidden" name="topic" value="{}">
+"#,
+                web::escape(id)
+            ));
+        }
+        return html;
+    };
     if topics.is_empty() {
         return String::new();
     }
@@ -1280,7 +1343,7 @@ mod tests {
     fn every_step_carries_the_token_the_draft_and_its_number() {
         for (step, html) in [
             (1, step1_html("d-1", &valid(), "tok")),
-            (2, step2_html("d-1", &valid(), "tok", &[rust_topic()])),
+            (2, step2_html("d-1", &valid(), "tok", Some(&[rust_topic()]))),
             (3, review_html("d-1", &valid(), "tok", &[rust_topic()])),
         ] {
             assert!(html.contains(r#"name="_token" value="tok""#), "step {step}");
@@ -1296,7 +1359,7 @@ mod tests {
     fn no_step_needs_javascript() {
         for html in [
             step1_html("d", &valid(), "t"),
-            step2_html("d", &valid(), "t", &[rust_topic()]),
+            step2_html("d", &valid(), "t", Some(&[rust_topic()])),
             review_html("d", &valid(), "t", &[rust_topic()]),
             thanks_html(&valid()),
         ] {
@@ -1351,15 +1414,73 @@ mod tests {
     }
 
     #[test]
-    fn a_topic_that_is_not_a_term_is_named() {
+    fn a_topic_that_is_not_a_term_is_refused() {
         let mut answers = valid();
         answers.topics = vec![rust_topic().id, "not-a-term".to_string()];
-        assert_eq!(
-            unknown_topics(&answers, &[rust_topic()]),
-            vec!["not-a-term"]
-        );
+        assert!(!topics_are_known(&answers, &[rust_topic()]));
         answers.topics = vec![rust_topic().id];
-        assert!(unknown_topics(&answers, &[rust_topic()]).is_empty());
+        assert!(topics_are_known(&answers, &[rust_topic()]));
+        answers.topics.clear();
+        assert!(topics_are_known(&answers, &[]));
+    }
+
+    /// Posting the same set of values many times over costs time in proportion
+    /// to what was posted, and keeps each once.
+    #[test]
+    fn many_posted_topics_are_read_each_once_in_linear_time() {
+        let n = 50_000;
+        let body: String = (0..n)
+            .map(|i| format!("topic=t{i}&topic=T{i}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let mut answers = valid();
+        let started = std::time::Instant::now();
+        answers.read_step2(&body);
+        assert_eq!(answers.topics.len(), n);
+        assert_eq!(answers.topics[n - 1], format!("t{}", n - 1));
+        // A pairwise scan of 50,000 distinct values is over a billion string
+        // comparisons; one pass is milliseconds even unoptimised.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "reading {n} topics took {:?}",
+            started.elapsed()
+        );
+        assert!(!topics_are_known(&answers, &[rust_topic()]));
+    }
+
+    #[test]
+    fn a_topic_list_that_cannot_be_read_is_none_not_empty() {
+        assert_eq!(parse_topics("not json"), None);
+        assert_eq!(parse_topics(r#"[{"id": "x"}]"#), None);
+        assert_eq!(parse_topics("[]"), Some(Vec::new()));
+        assert_eq!(
+            parse_topics(r#"[{"id": "ABC", "path": "Programming › Rust"}]"#),
+            Some(vec![Topic {
+                id: "abc".to_string(),
+                path: "Programming › Rust".to_string(),
+            }])
+        );
+    }
+
+    /// When the list cannot be read, step 2 still posts back the topics already
+    /// chosen, so trying again does not clear them.
+    #[test]
+    fn without_the_topic_list_step_two_carries_the_chosen_topics_forward() {
+        let mut answers = valid();
+        answers.topics = vec![rust_topic().id];
+        let html = step2_html("d", &answers, "t", None);
+        assert!(
+            html.contains(&format!(
+                r#"<input type="hidden" name="topic" value="{}">"#,
+                rust_topic().id
+            )),
+            "{html}"
+        );
+        assert!(html.contains("could not be loaded"), "{html}");
+        // Posting that page back reads the same topics.
+        let mut again = valid();
+        again.read_step2(&format!("has_cfp=1&topic={}", rust_topic().id));
+        assert_eq!(again.topics, answers.topics);
     }
 
     #[test]
@@ -1378,7 +1499,7 @@ mod tests {
 
     #[test]
     fn step_two_marks_the_cfp_inputs_for_the_kernel_s_conditional_script() {
-        let html = step2_html("d", &valid(), "t", &[rust_topic()]);
+        let html = step2_html("d", &valid(), "t", Some(&[rust_topic()]));
         let at = html
             .find(r#"data-visible-when-field="has_cfp""#)
             .expect("no conditional wrapper");

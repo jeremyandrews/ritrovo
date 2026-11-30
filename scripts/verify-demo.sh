@@ -870,21 +870,23 @@ served_file "Bruno Sala's headshot" "$speaker_files_page" 'speaker-detail__photo
 
 # Upload validation, once, through the kernel's own upload route as an editor:
 # a text file renamed to .png and declared image/png is refused by the magic
-# byte check, and nothing is written.
-files_before="$(sql "select count(*) from file_managed")"
+# byte check with 415, the answer for content that is not what it claims, and
+# nothing under this upload's own file name is written. A missing route (404),
+# a refused method (405) or any other refusal is not this check passing.
 upload_dir="$(mktemp -d)"
-printf 'This is plain text, not a PNG.\n' >"$upload_dir/not-an-image.png"
+upload_name="not-an-image-$$-$RANDOM.png"
+printf 'This is plain text, not a PNG.\n' >"$upload_dir/$upload_name"
 upload_token="$(curl -s -b "$editor_jar" "$BASE/user/profile" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p' | head -1)"
 upload="$(curl -s -b "$editor_jar" -w ' %{http_code}' -X POST "$BASE/file/upload" \
     -H "X-CSRF-Token: $upload_token" \
-    -F "file=@$upload_dir/not-an-image.png;type=image/png")"
+    -F "file=@$upload_dir/$upload_name;type=image/png")"
 rm -rf "$upload_dir"
 upload_code="${upload##* }"
-files_after="$(sql "select count(*) from file_managed")"
-if [[ "$upload_code" =~ ^4[0-9][0-9]$ ]] && [ "$upload_code" != "403" ] && [ "$files_before" = "$files_after" ]; then
-    ok "a renamed non-image uploaded as image/png by editor_alice is refused ($upload_code) and stores nothing (34.2)"
+upload_rows="$(sql "select count(*) from file_managed where filename = '$upload_name' or uri like '%$upload_name'")"
+if [ "$upload_code" = "415" ] && [ "$upload_rows" = "0" ]; then
+    ok "a renamed non-image uploaded as image/png by editor_alice is refused (415) and stores nothing (34.2)"
 else
-    bad "the renamed non-image upload answered $upload_code; file_managed went from ${files_before:-?} to ${files_after:-?}: ${upload% *}"
+    bad "the renamed non-image upload answered $upload_code (want 415) and left ${upload_rows:-?} file row(s): ${upload% *}"
 fi
 
 # 36.3 and D23, on the edit form as editor_alice, an editor and not an
@@ -940,15 +942,22 @@ fi
 # form, and a topic picked there narrows the page on the server to exactly the
 # upcoming Live conferences under that topic or below it.
 devops_id="$(sql "select id from category_tag where category_id='topics' and label='DevOps'")"
-devops_want="$(sql "with recursive below(id) as (select '$devops_id'::uuid union select h.tag_id from category_tag_hierarchy h join below b on h.parent_id = b.id) select count(*) from item i where i.type='conference' and i.status = 1 and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') and exists (select 1 from jsonb_array_elements_text(i.fields->'field_topics') v join below b on b.id::text = v)")"
+# Compared by item id, page one only: the gather's own order (start date, then
+# title) and page size (25), so a page of the right size holding the wrong
+# conferences fails, and so does more than one page's worth being shown.
+devops_where="with recursive below(id) as (select '$devops_id'::uuid union select h.tag_id from category_tag_hierarchy h join below b on h.parent_id = b.id) select i.id, i.fields->>'field_start_date' as start, i.title from item i where i.type='conference' and i.status = 1 and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') and exists (select 1 from jsonb_array_elements_text(i.fields->'field_topics') v join below b on b.id::text = v)"
+devops_total="$(sql "select count(*) from ($devops_where) m")"
+devops_want="$(sql "select coalesce(string_agg(id::text, ',' order by id::text collate \"C\"), '') from (select id from ($devops_where) m order by start, title limit 25) p")"
 listing="$(curl -s "$BASE/conferences")"
-devops_cards="$(curl -s "$BASE/conferences?fields.field_topics=$devops_id" | grep -c 'card--conf')"
+devops_got="$(curl -s "$BASE/conferences?fields.field_topics=$devops_id" | tr '\n' ' ' \
+    | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="&#x2F;item&#x2F;[0-9a-f-]*"' \
+    | sed 's/.*&#x2F;item&#x2F;//; s/"$//' | LC_ALL=C sort | paste -sd, -)"
 if grep -q '<form id="gather_exposed_filters" action="/conferences" method="get"' <<<"$listing" \
     && grep -q 'name="fields.field_topics"' <<<"$listing" \
-    && [ -n "$devops_want" ] && [ "$devops_want" -le 20 ] && [ "$devops_cards" = "$devops_want" ]; then
-    ok "the conference filters are a GET form; the DevOps topic gives the $devops_cards upcoming Live conference(s) Postgres has under it"
+    && [ -n "$devops_want" ] && [ "$devops_got" = "$devops_want" ]; then
+    ok "the conference filters are a GET form; the DevOps topic's first page is exactly the upcoming Live conferences Postgres has under it ($devops_total in all)"
 else
-    bad "the conference filters: no GET form, or the DevOps topic gave ${devops_cards:-nothing} card(s), Postgres has ${devops_want:-?}"
+    bad "the conference filters: no GET form, or the DevOps topic's page held [${devops_got:-nothing}], Postgres has [${devops_want:-?}]"
 fi
 
 head_ "search and the cache, by stage"

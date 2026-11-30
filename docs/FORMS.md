@@ -109,14 +109,27 @@ is one string for every multi-value field in the kernel, so Ritrovo overrides
 the override drifts from the kernel's template anywhere but that label
 (`G-ADD-ANOTHER-LABEL-IS-ONE-STRING`).
 
-**With JavaScript off** every one of these still saves. The topic boxes are
-plain text inputs; the empty speaker slot is already on the page, and saving
-with it filled adds another. The one rough edge is the CFP fields: the kernel
-renders a hidden wrapper with `hidden="hidden"` whenever the switch is off, so
-without JavaScript an editor ticks the box, saves, and then sees the CFP fields
-on the reopened form — two saves instead of one
-(`G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT`). The listing's topic
-filter on `/conferences` is a GET form and needs no script at all.
+**Unticking the switch withdraws the CFP.** The kernel keeps a hidden field's
+stored value on a save, so unticking the box alone would leave the old address
+and deadline advertised. `ritrovo_cfp`'s presave tap empties both whenever
+`field_has_cfp` is false, and the page, the badge and the open-CFP listings drop
+the conference.
+
+**With JavaScript off** the form still saves, and keeps every value it already
+holds, but it can do less:
+- **Topics and speakers cannot be added or changed.** The kernel's reference
+  widget posts a hidden input holding the id; the text box the editor types into
+  has no `name`, so nothing typed there reaches the server. The script that
+  turns a chosen suggestion into an id is the only way to set one
+  (`G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT`). The empty speaker slot is on the page,
+  and cannot be filled.
+- **The CFP fields need a second save.** The kernel renders their wrapper with
+  `hidden="hidden"` whenever the switch is off, so an editor ticks the box,
+  saves, and then sees the CFP fields on the reopened form
+  (`G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT`).
+
+The listing's topic filter on `/conferences` is a GET form and needs no script at
+all, and the submission form's topics are checkboxes (section 3).
 
 ### What it could not do through 0.103, and what that cost
 
@@ -189,8 +202,13 @@ kernel rich text is administrator-only in practice. New finding:
   round-trips to the stored array, the reopened form and the page's pills.
 - `the_cfp_fields_show_only_while_the_cfp_switch_is_ticked` — the wrappers carry
   the `visible_when` markup and `hidden` exactly while the switch is off.
+- `unticking_the_cfp_switch_on_the_edit_form_withdraws_the_cfp_from_the_page`
+  (`plugins/ritrovo_cfp/tests/ritrovo_cfp_host.rs`) — the stored CFP is emptied
+  and the page shows no link and no badge.
 - `an_editor_adds_another_speaker_and_gets_topic_suggestions` — as an editor,
-  `/system/ajax` appends the next speaker slot and the tags autocomplete answers.
+  `/system/ajax` appends the next speaker slot and the tags autocomplete answers;
+  the text box the editor types into posts nothing, which is why the
+  no-JavaScript path cannot choose a reference.
 - `the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label`.
 - `saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render`
   — posts the form as a browser would, with `_token`, `_form_build_id` and
@@ -391,8 +409,13 @@ parent path ("Programming › Rust"), read from `category_tag` at request time. 
 chosen ids are stored as the JSON array a `CategoryReference` field holds. A
 posted id that is not a topic is refused with "Choose topics from the list." on
 step 2, and again on confirm. Checkboxes rather than autocomplete because the
-form has no script of its own and the list is short; the conference edit form,
-where the kernel supplies the widget, has the autocomplete.
+form has no script of its own and the list is short, and because the kernel's
+autocomplete cannot choose anything without JavaScript; the conference edit
+form, where the kernel supplies the widget, has the autocomplete.
+
+The list is read once per request. If it cannot be read, step 2 stores nothing
+and answers 503, and the page carries the topics already chosen as hidden inputs,
+so trying again keeps them.
 
 ### What step 2 does not ask for, and why the review says so
 

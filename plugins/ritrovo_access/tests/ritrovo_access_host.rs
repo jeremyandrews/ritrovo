@@ -853,7 +853,11 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
             .unwrap();
 
         let items = host::items(&pool, &host::dispatcher(PLUGIN));
-        let before = conference_fields(&pool).await;
+        let mut before = conference_fields(&pool).await;
+        // A value the conference type does not declare, so the form renders no
+        // widget for it and the browser posts nothing for it: what this test
+        // is named for. Every declared field has a widget since A12a.
+        before["field_unrendered_note"] = serde_json::json!("kept without a widget");
         let conference =
             host::create_conference(&pool, &items, "Round Trip Conf", None, before.clone()).await;
 
@@ -900,6 +904,12 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
             "field_has_cfp=1".to_string(),
         ]
         .join("&");
+        assert!(
+            !form.body.contains("field_unrendered_note"),
+            "the form renders the undeclared field: {}",
+            form.body
+        );
+        assert!(!body.contains("field_unrendered_note"));
         let saved = app.post_form(&path, &body, &cookies).await;
         assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
 
@@ -908,6 +918,13 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
             .fetch_one(&pool)
             .await
             .unwrap();
+
+        // Kept: the value the form never rendered and the browser never posted.
+        assert_eq!(
+            after["field_unrendered_note"],
+            serde_json::json!("kept without a widget"),
+            "a field the form did not render was lost on a save: {after}"
+        );
 
         // Kept: everything the form rendered and the browser posted.
         assert_eq!(after["field_city"], serde_json::json!("Torino"));
@@ -920,8 +937,8 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
         );
 
         // Kept: the topics, posted back as the form showed them. Until A12a
-        // the form could not render this field at all; it survived a save
-        // because the kernel keeps what a form does not render.
+        // the form could not render this field at all; the undeclared value
+        // above now stands in for it.
         assert_eq!(
             after["field_topics"], before["field_topics"],
             "field_topics was lost on a save: {after}"
@@ -952,8 +969,11 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
 /// {field: field_has_cfp, equals: "1"}` (Trovato `65cf830`, B71.4). The edit
 /// form wraps them in a container the kernel's `form-states.js` shows and hides
 /// as the editor ticks the box, rendered `hidden` when the stored switch is
-/// off; and a save with the box unticked keeps their stored values, whatever
-/// was posted for them. Without JavaScript the form still submits: the box is
+/// off; and the kernel, on a save with the box unticked, keeps their stored
+/// values, whatever was posted for them. On the site `ritrovo_cfp` then empties
+/// them, which `ritrovo_cfp_host.rs` tests
+/// (`unticking_the_cfp_switch_on_the_edit_form_withdraws_the_cfp_from_the_page`);
+/// this suite loads no plugin but `ritrovo_access`. Without JavaScript the form still submits: the box is
 /// a plain checkbox, and the server applies the same rule.
 #[test]
 fn the_cfp_fields_show_only_while_the_cfp_switch_is_ticked() {
@@ -1131,12 +1151,22 @@ fn an_editor_adds_another_speaker_and_gets_topic_suggestions() {
             "{}",
             form.body
         );
-        // The no-JavaScript path: the stored speaker, then an empty slot.
+        // The stored speaker, then an empty slot, rendered on the server.
         assert!(
             form.body.contains(r#"name="field_speakers[1]""#),
             "{}",
             form.body
         );
+        // The slot's value is a hidden input; the box an editor types into has
+        // no name and posts nothing, so without JavaScript the slot cannot be
+        // filled (G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT, docs/FORMS.md).
+        assert!(
+            widget_html(&form.body, "field_speakers[1]").contains(r#"type="hidden""#),
+            "{}",
+            form.body
+        );
+        let typed = autocomplete_html(&form.body, "field_speakers[1]");
+        assert!(!typed.contains("name="), "{typed}");
 
         // One click: what the kernel's trovato.js posts.
         let token = ajax_token(&form.body);

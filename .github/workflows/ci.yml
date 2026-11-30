@@ -208,6 +208,7 @@ jobs:
             the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label \
             the_import_and_migration_005_tick_has_cfp_where_a_cfp_is_held \
             with_the_cfp_switch_off_no_cfp_is_kept_and_a_topic_must_be_a_term \
+            unticking_the_cfp_switch_on_the_edit_form_withdraws_the_cfp_from_the_page \
             the_sdk_and_the_test_kernel_pin_the_same_trovato; do
             grep -q "^test .*${test} \.\.\. ok$" test.log \
               || { echo "::error::$test did not pass"; status=1; }

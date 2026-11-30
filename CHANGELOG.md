@@ -10,7 +10,9 @@
 - `ritrovo_forms`: step 2 asks for topics, stored as a category reference array ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
 - **behavior change** `ritrovo_forms`: step 2 keeps a CFP URL and close date only when "This conference has a call for papers" is ticked ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
 - **behavior change** `ritrovo_forms`: a topic that is not a term in the topics vocabulary is refused ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
-- `verify-demo.sh`: topics, shipped files, upload refusal, conditional CFP fields, Add another speaker, topic autocomplete and the topic filter ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- **behavior change** `ritrovo_cfp`: a conference saved with `field_has_cfp` false has its CFP URL and close date emptied ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- `ritrovo_forms`: step 2 refuses with 503 and keeps the chosen topics when the topic list cannot be read ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- `verify-demo.sh`: topics, shipped files, upload refusal (415), conditional CFP fields, Add another speaker, topic autocomplete and the topic filter (compared by item id) ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
 
 - Pin Trovato `main` `a611404` (image `nightly-a611404`, 0.106.0), past trovato PRs 371 and 372 ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - Remove `scripts/check-tutorial-templates.sh` and its CI and Kernel main jobs: Ritrovo owns every tutorial template, and the kernel's configuration copy is gone ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))

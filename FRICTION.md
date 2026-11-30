@@ -177,9 +177,9 @@ with it), `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS`, `G-NO-FILE-CONFIG-ENTITY`
 and `G-CONFIG-IMPORT-NEVER-PROMOTES-A-FILE` are **FIXED at main a611404**, and
 `G-ITEM-ROUTE-DOES-NOT-RESOLVE-CATEGORY-TAGS` is **FIXED for category reference
 fields**. Three new entries, found doing the work, all Low:
-`G-VISIBLE-WHEN-HAS-NO-NOT-EMPTY`, `G-ADD-ANOTHER-LABEL-IS-ONE-STRING` and
-`G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT`, at the end of the
-findings.
+`G-VISIBLE-WHEN-HAS-NO-NOT-EMPTY`, `G-ADD-ANOTHER-LABEL-IS-ONE-STRING`,
+`G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT` and
+`G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT`, at the end of the findings.
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -3280,6 +3280,37 @@ exact.
 
 **Recommendation.** Render the wrapper visible and let the script hide it, or
 add a `<noscript>` style that shows every `[data-visible-when-field]`.
+
+The same kernel behaviour has a second edge. A save with the controlling box
+unticked keeps the stored values of the fields it hides, whatever was posted for
+them (`crates/kernel/src/content/submission.rs:129-137`). That is right for a
+field typed into while hidden. It is wrong for a value that should stop
+counting: an editor who unticks "This conference has a call for papers" would
+leave the old CFP stored and advertised. `ritrovo_cfp`'s presave tap empties
+both CFP fields when `field_has_cfp` is false; the kernel offers no setting for
+"clear when hidden".
+
+### G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT: **[Low, NEW]** without JavaScript, a reference or tag field's value cannot be chosen or changed
+
+The record reference widget, which the kernel also uses for `CategoryReference`
+fields, posts its value from a hidden input
+(`templates/form/widget--record_reference.html:5`). The text box the editor sees
+has an `id` and no `name` (`:6-18`), so nothing typed into it is posted;
+`static/js/record-ref.js` is what copies a chosen suggestion's id into the
+hidden input. Without JavaScript the form still saves and keeps every value it
+already holds, and an editor cannot add a topic or a speaker, or change one.
+"Add another" adds its empty slot on the server, but the slot cannot be filled.
+
+**Impact for Ritrovo.** The conference edit form saves without JavaScript, but
+choosing a new topic or speaker on it needs the script. Ritrovo's own submission
+form lists topics as checkboxes, which need none.
+
+**Blocks.** Nothing on the brief's list; recorded so the no-JavaScript claims in
+`docs/FORMS.md` are exact.
+
+**Recommendation.** Give the text box a name and resolve a typed label on the
+server when the hidden input is empty (one exact match, else a field error), or
+render a `<select>` inside `<noscript>` for small targets such as a category.
 
 ## No-friction findings (surfaces that just worked)
 

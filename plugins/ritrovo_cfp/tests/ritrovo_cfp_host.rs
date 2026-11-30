@@ -225,6 +225,151 @@ fn the_kernel_saves_contradictory_cfp_dates_because_no_tap_can_refuse() {
     });
 }
 
+/// An editor who unticks "This conference has a call for papers" and saves,
+/// through the kernel's edit form, leaves no CFP behind: the stored address and
+/// deadline are emptied by this plugin's presave tap, so the page shows neither
+/// the "Submit a Talk" link nor a CFP badge. The kernel alone keeps both,
+/// because it does not save a field `visible_when` hides
+/// (`plugins/ritrovo_access/tests/ritrovo_access_host.rs`,
+/// `the_cfp_fields_show_only_while_the_cfp_switch_is_ticked`).
+#[test]
+fn unticking_the_cfp_switch_on_the_edit_form_withdraws_the_cfp_from_the_page() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        clean_withdrawn(&pool).await;
+        let day = |offset: i32| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT to_char(CURRENT_DATE + $1::int, 'YYYY-MM-DD')",
+                )
+                .bind(offset)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let (start, end, cfp_end) = (day(60).await, day(62).await, day(30).await);
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference = host::create_conference(
+            &pool,
+            &items,
+            "Withdrawn CFP Conf",
+            None,
+            serde_json::json!({
+                "field_start_date": start,
+                "field_end_date": end,
+                "field_city": "Torino",
+                "field_has_cfp": true,
+                "field_cfp_url": "https://withdrawn.example/cfp",
+                "field_cfp_end_date": cfp_end,
+            }),
+        )
+        .await;
+        host::settle_cache_generations().await;
+
+        let page = app.get(&format!("/item/{}", conference.id), "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            page.body.contains("withdrawn.example&#x2F;cfp") && page.body.contains("cfp-badge"),
+            "the open CFP is not on the page to begin with: {}",
+            page.body
+        );
+
+        let (cookies, _) = app.login_as_new_member(&["editor"]).await;
+        let path = format!("/item/{}/edit", conference.id);
+        let form = app.get(&path, &cookies).await;
+        assert_eq!(form.status, 200, "{}", form.body);
+        // The switch unticked posts nothing for it; the CFP inputs, still on
+        // the page, post what they hold.
+        let body = [
+            format!(
+                "_token={}&_form_build_id={}",
+                form_hidden(&form.body, "_token"),
+                form_hidden(&form.body, "_form_build_id")
+            ),
+            "title=Withdrawn+CFP+Conf".to_string(),
+            "status=1".to_string(),
+            format!("field_start_date={start}"),
+            format!("field_end_date={end}"),
+            "field_city=Torino".to_string(),
+            "field_cfp_url=https%3A%2F%2Fwithdrawn.example%2Fcfp".to_string(),
+            format!("field_cfp_end_date={cfp_end}"),
+        ]
+        .join("&");
+        let saved = app.post_form(&path, &body, &cookies).await;
+        assert!(
+            saved.status == 200 || saved.status == 303,
+            "the save was refused: {} {}",
+            saved.status,
+            saved.body
+        );
+
+        let stored: serde_json::Value = sqlx::query_scalar("SELECT fields FROM item WHERE id = $1")
+            .bind(conference.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored["field_has_cfp"],
+            serde_json::json!(false),
+            "{stored}"
+        );
+        assert_eq!(stored["field_cfp_url"], serde_json::json!(""), "{stored}");
+        assert_eq!(
+            stored["field_cfp_end_date"],
+            serde_json::json!(""),
+            "{stored}"
+        );
+
+        host::settle_cache_generations().await;
+        let page = app.get(&format!("/item/{}", conference.id), "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            !page.body.contains("withdrawn.example") && !page.body.contains("cfp-badge"),
+            "the withdrawn CFP is still advertised: {}",
+            page.body
+        );
+
+        clean_withdrawn(&pool).await;
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE title = 'Withdrawn CFP Conf') \
+                  + (SELECT count(*) FROM url_alias WHERE alias LIKE '/conferences/withdrawn-cfp-conf%')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "the test left its conference or its alias behind");
+    });
+}
+
+/// Remove the withdrawn-CFP test's conference and the aliases pathauto gave it.
+async fn clean_withdrawn(pool: &sqlx::PgPool) {
+    sqlx::query("DELETE FROM url_alias WHERE alias LIKE '/conferences/withdrawn-cfp-conf%'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM item WHERE type = 'conference' AND title = 'Withdrawn CFP Conf'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// The value of the hidden input `name` on a kernel-rendered form.
+fn form_hidden(html: &str, name: &str) -> String {
+    let marker = format!(r#"name="{name}" value=""#);
+    let start = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no {name} input in: {html:.600}"))
+        + marker.len();
+    html[start..start + html[start..].find('"').unwrap()].to_string()
+}
+
 // ===========================================================================
 // The conference assistant (A9b, STATUS 31.8)
 // ===========================================================================
