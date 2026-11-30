@@ -158,6 +158,7 @@ jobs:
             incoming_and_curated_conferences_are_gated_by_permission \
             search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it \
             use_stages_is_granted_to_the_roles_that_edit_and_to_no_other \
+            the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s \
             a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks \
             an_italian_conference_is_marked_for_translation_and_an_english_one_is_not \
             each_deadline_renders_the_badge_for_its_distance \

@@ -751,6 +751,17 @@ if [[ "$anon_nav" != *"subscriptions"* ]]; then
 else
     bad "a visitor's account menu offers subscriptions"
 fi
+# And the entries under /admin/content in the admin bar: ritrovo_access's
+# Editorial queue for editor_alice, who may open it, followed to 200; none for
+# viewer_carol, who may not.
+alice_bar="$(curl -s -b "$editor_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+carol_bar="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+if [[ "$alice_bar" == *'href="/admin/content/editorial"'* ]] && [ "$(code_with "$editor_jar" /admin/content/editorial)" = "200" ] \
+    && [[ "$carol_bar" != *'/admin/content/editorial'* ]]; then
+    ok "editor_alice's admin bar has Editorial queue (ritrovo_access's tap_menu, parent /admin/content), and it is 200; viewer_carol's has none"
+else
+    bad "the Editorial queue entry is missing from editor_alice's admin bar, does not open, or shows to viewer_carol"
+fi
 
 # The Incoming listing: refused to a visitor, refused to a signed-in reader,
 # served to an editor.
