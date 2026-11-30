@@ -1,8 +1,9 @@
 {# The "Conferences This Month" tile gather, rendered as a page.
 
-   The tile that is meant to show this renders nothing on this kernel
-   (G-TILE-GATHER-QUERY-RENDERS-NOTHING), so the gather has a canonical url and
-   this template, which is how it can be seen and checked at all. #}
+   The sidebar tile is ritrovo_importer's custom_html tile, built when a
+   gather_query tile rendered nothing (G-TILE-GATHER-QUERY-RENDERS-NOTHING,
+   fixed at Trovato 62cfe45; moving the tile is STATUS row D12), so the gather
+   has a canonical url and this template, which is how it is seen and checked. #}
 {% extends "gather/query.html" %}
 
 {% block query_content %}

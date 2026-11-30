@@ -8,8 +8,10 @@
 # It matters less here. Sorted by deadline and cut to five, this is "the five
 # calls for papers closing soonest", which is what the tile is for; the missing
 # upper bound only means that in a quiet fortnight it shows deadlines further out
-# instead of showing nothing. The STATUS row stays blocked all the same, because
-# the tile that renders it renders nothing (G-TILE-GATHER-QUERY-RENDERS-NOTHING).
+# instead of showing nothing. The sidebar tile is ritrovo_importer's custom_html
+# tile, which can say "fourteen days" in SQL; it was built when a gather_query
+# tile rendered nothing (G-TILE-GATHER-QUERY-RENDERS-NOTHING, fixed at Trovato
+# 62cfe45, B74.3), and moving it is STATUS row D12.
 query_id: ritrovo.cfps_closing_soon
 label: CFPs Closing Soon
 description: The five calls for papers closing soonest. Bounded by count, not by a fortnight; see the file comment.

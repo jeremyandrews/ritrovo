@@ -24,11 +24,11 @@
 //!   there is no file host interface, and `tap_api` hands over a body string
 //!   rather than a parsed multipart request. `G-FILE-NO-HOST-API`. The review
 //!   step says so rather than leaving a reader wondering.
-//! - **Topics.** No field is collected, because there is nothing to collect into:
-//!   the kernel has no taxonomic `FieldType`, so a topic cannot be declared, a
-//!   widget cannot be rendered for it, and nothing can autocomplete against the
-//!   category tree. `G-NO-CATEGORY-REFERENCE-FIELD-KIND`. An editor adds topics
-//!   after the conference lands.
+//! - **Topics.** No field is collected, because the `conference` type does not
+//!   declare `field_topics` yet. The kernel has had a taxonomic field kind since
+//!   Trovato `8e810b0` (B72.3, `FieldType::CategoryReference`, with a tag picker
+//!   on its forms); declaring the field with it is STATUS row 29.1, buildable and
+//!   not built. Until then an editor adds topics after the conference lands.
 //! - **Landing on Incoming.** Nothing in the kernel moves an item to a
 //!   non-default stage, and nothing honours the stage marked default on create.
 //!   The insert binds `stage_id` in its own SQL, which is what

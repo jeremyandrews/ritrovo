@@ -1,3 +1,11 @@
-# User registration mode: open with admin approval
+# Public registration: open.
+#
+# The legacy boolean. The kernel's setting is now `user_registration`, one of
+# `open`, `approval` or `admin_only` (crates/kernel/src/models/site_config.rs,
+# `RegistrationMode`), and it reads `allow_user_registration` only as a fallback
+# while `user_registration` is unset: `true` reads as `open`, anyone may
+# register at /user/register with no administrator approval
+# (`RegistrationMode::resolve`). The first save of the registration form on
+# /admin/config/site writes `user_registration` and deletes this row.
 key: allow_user_registration
 value: true

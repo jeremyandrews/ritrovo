@@ -14,7 +14,11 @@ switched off and why.
 
 ## Turning it on
 
-Two environment variables, and nothing else:
+Two environment variables, and a switch per provider. Both providers ship
+switched off (`enabled: false` in `demo/config/variable.ai_providers.yml`),
+because the kernel sends a request to an enabled provider whether or not its key
+is set (`FRICTION.md`, `G-AI-REQUESTS-SENT-WITHOUT-A-KEY`); a demo started
+without keys therefore asks no provider anything.
 
 | Variable | Provider | Used for |
 | :- | :- | :- |
@@ -28,6 +32,10 @@ export RITROVO_ANTHROPIC_API_KEY="..."   # from your own secret store
 export RITROVO_OPENAI_API_KEY="..."
 scripts/serve-demo.sh
 ```
+
+Then, signed in as the administrator, open `/admin/system/ai-providers`, edit
+each provider whose key you set, and tick Enabled. A configuration import puts
+the switch back off, because the imported file is the authority.
 
 `docker-compose.demo.yml` passes both into the kernel container when the shell
 has them, and leaves them out when it does not. On an install of your own, give
@@ -406,16 +414,16 @@ degrades without an error page and without a word of the provider's answer:
 | Translation drafts | none stored; the cron result counts the failure |
 | The provider screen | each variable `(not set)` |
 
-The kernel still sends a request with no key, and the provider refuses it
-(`FRICTION.md`, `G-AI-REQUESTS-SENT-WITHOUT-A-KEY`). That costs no money, but
-the request goes out whole: a member's chat message reaches the provider
-even though the site has no account with it. In this demo, with translation
-drafts and the search stages off, chat, the assistant and AI Assist are the
-surfaces that send anything.
-An install that will run without keys should set `enabled: false` on both
-providers in `variable.ai_providers.yml`. A disabled provider is never
-resolved, so every AI surface gives its "not available" answer without sending
-anything.
+That table is what each surface answers with a provider switched on and its key
+not set. The kernel still sends that request, and the provider refuses it
+(`FRICTION.md`, `G-AI-REQUESTS-SENT-WITHOUT-A-KEY`): no money, but the request
+goes out whole, so a member's chat message reaches the provider even though the
+site has no account with it. That is why both providers ship switched off: a
+disabled provider is never resolved, so as shipped every AI surface gives its
+"not available" answer without sending anything
+(`with_the_providers_as_shipped_no_ai_request_leaves_the_site`). The kernel does
+still queue an embedding job on each save while no provider is usable
+(`G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`); the job sends nothing.
 
 These are asserted by the host tests in `plugins/ritrovo_access/tests/` and
 `plugins/ritrovo_translate/tests/` and, against the running demo, by the "AI"

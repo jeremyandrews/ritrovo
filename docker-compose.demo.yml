@@ -159,7 +159,10 @@ services:
       retries: 60
       start_period: 30s
 
-  # There is no scheduler in the kernel. This is it.
+  # The cron poker. The kernel runs cron on its own timer (every 300 seconds by
+  # default, CRON_INTERVAL_SECS to change it, 0 to turn it off), which drains
+  # the first import's thousands of batches 100 at a time; this calls the cron
+  # route every few seconds until the queue is empty, then once a minute.
   cron:
     image: ghcr.io/jeremyandrews/trovato:nightly-a611404
     depends_on:

@@ -1,7 +1,8 @@
 # CFPs Closing Soon (machine_name: cfps_closing_soon), sidebar.
 #
-# Was open_cfps_sidebar, a gather_query tile that rendered nothing
-# (G-TILE-GATHER-QUERY-RENDERS-NOTHING). Same uuid, so a config import replaces
+# Was open_cfps_sidebar, a gather_query tile, which rendered nothing when this
+# was built (G-TILE-GATHER-QUERY-RENDERS-NOTHING, fixed at Trovato 62cfe45,
+# B74.3; moving this tile back is STATUS row D12). Same uuid, so a config import replaces
 # the old row. The body is rewritten by ritrovo_importer's cron from the Live
 # conferences whose call for papers closes today or in the next fourteen days.
 id: 0193a5a0-0003-7000-8000-000000000002

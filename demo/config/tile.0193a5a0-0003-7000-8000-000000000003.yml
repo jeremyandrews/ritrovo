@@ -2,7 +2,7 @@
 #
 # Every topic with an upcoming Live conference, sized by how many, rewritten by
 # ritrovo_importer's cron. Counting is something no gather can do, so this one
-# is plugin code by necessity, not only because the tile type renders nothing.
+# is plugin code by necessity (a gather has no aggregation).
 #
 # Shown on the front page and the listings a visitor browses by topic, and not
 # on a conference or a static page, where it would only push the content down.

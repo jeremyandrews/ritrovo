@@ -1,26 +1,28 @@
 {% extends "page.html" %}
 {# The front page, in every language.
 
-   `/` used to answer 307 to /conferences: the kernel renders a front page inline
-   only when site_front_page names an item, and redirects for anything else
-   (crates/kernel/src/routes/front.rs, `local_front_path`). So the front page is
-   an item now, the `page` item "Welcome to Ritrovo"
+   The front page is an item, the `page` item "Welcome to Ritrovo"
    (demo/config/seed-content/item.7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06.yml), with
    an Italian translation the kernel overlays for /it/ (front.rs:200). Its body,
    rendered by elements/item--page.html, arrives here as `content` and is the
-   introduction. An editor changes it the way they change any page.
+   introduction. An editor changes it the way they change any page. (`/` used to
+   answer 307 to /conferences, when the kernel served a front page in place only
+   if it named an item; it now serves any local path in place,
+   crates/kernel/src/routes/front.rs, `dispatch`.)
 
    Below it, the tiles, which are the kernel's own and placed in
-   demo/config/tile.*.yml, with bodies ritrovo_importer's cron renders
-   (plugins/ritrovo_importer/src/tiles.rs) because the kernel's gather_query tile
-   renders nothing (G-TILE-GATHER-QUERY-RENDERS-NOTHING):
+   demo/config/tile.*.yml:
 
-   - the NAVIGATION region holds one tile, front_upcoming, visible on `/` only,
-     which is the path the kernel matches for the front page in every language.
-     It is drawn here, as the page's main listing, instead of under the header;
+   - the NAVIGATION region holds one tile, front_upcoming, visible on the front
+     page only: a kernel gather_query tile rendered per request in the page's
+     language through elements/tile--gather_query--front_upcoming.html, so a
+     card on /it/ links the Italian page. It is drawn here, as the page's main
+     listing, instead of under the header;
    - the SIDEBAR region's tiles (CFPs closing soon, this month, the topic cloud,
      recent comments, and My Subscriptions for a signed-in member) are laid out
-     as a grid under it rather than as a column beside it.
+     as a grid under it rather than as a column beside it. Their bodies are
+     ritrovo_importer's cron output (plugins/ritrovo_importer/src/tiles.rs),
+     built when a gather_query tile rendered nothing; STATUS row D12 moves them.
 
    The section headings are the only interface text this file carries, in both
    of the site's languages, because a UI string in a language other than the

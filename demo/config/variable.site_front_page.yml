@@ -1,9 +1,10 @@
 # Front page: the "Find your next conference" page item, rendered inline.
 #
-# The kernel renders a front page in place only when site_front_page names an
-# item, as /item/{uuid}; any other path, an alias included, is answered with a
-# 307 to it (crates/kernel/src/routes/front.rs). Until A9 this was /conferences
-# and `/` was that redirect. It is now an item so that `/` and `/it/` render
+# The kernel serves the path site_front_page names in place at `/` and at each
+# language's `/{lang}` (crates/kernel/src/routes/front.rs, `dispatch`). When A9
+# set this, it did that only for an item and answered any other path with a 307,
+# and until A9 this was /conferences and `/` was that redirect. It is an item so
+# that `/` and `/it/` render
 # Ritrovo's page--front.html: the item's body as the introduction, the upcoming
 # conferences and the sidebar tiles under it.
 #

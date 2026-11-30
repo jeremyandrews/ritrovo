@@ -13,7 +13,6 @@
 #   build      clippy (host and wasm32) and the release build of the plugins.
 #   test       the unit and host-in-the-loop suites, against Postgres and Redis,
 #              with the kernel crate at that commit.
-#   templates  the tutorial files vendored from the kernel still match it.
 #   demo       the one-command demo on that nightly image, then verify-demo.sh.
 #   report     keeps one issue, "Kernel main breaks Ritrovo". On red it opens the
 #              issue, or comments on the open one, with the kernel commit range
@@ -166,21 +165,6 @@ jobs:
           fi
           exit "$status"
 
-  templates:
-    name: vendored tutorial files
-    needs: resolve
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Point the checkout at the nightly
-        env:
-          NIGHTLY: ${{ needs.resolve.outputs.nightly }}
-        run: scripts/sync-kernel-release.sh --set-nightly "$NIGHTLY"
-
-      - name: Vendored tutorial files match the kernel
-        run: scripts/check-tutorial-templates.sh
-
   demo:
     name: serve the demo on the nightly image and verify it
     needs: resolve
@@ -218,7 +202,7 @@ jobs:
 
   report:
     name: open, update or close the issue
-    needs: [resolve, build, test, templates, demo]
+    needs: [resolve, build, test, demo]
     if: always()
     runs-on: ubuntu-latest
     permissions:

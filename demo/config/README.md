@@ -28,10 +28,12 @@ Until 2026-09-18 this directory held two files the kernel image's
 `docs/tutorial/config` did not carry, and the model itself lived in that image.
 The model is Ritrovo's to define, so the whole set moved here.
 
-The kernel still ships its copy and its tutorial still imports it, so the two
-diverge, which is the point. `scripts/check-tutorial-templates.sh` reports the
-difference and does not fail on it. `tests/host/tutorial-config/`, a subset the
-suites used to import, is gone.
+The kernel's copy is gone too: Trovato `f3daf40` (PR 371) deleted
+`docs/tutorial/config`, and its tutorial now imports this directory from a
+Ritrovo checkout (`trovato config import /ritrovo/demo/config`, Part 2). This is
+the only copy. `tests/host/tutorial-config/`, a subset the suites used to
+import, is gone, and so is `scripts/check-tutorial-templates.sh`, which compared
+the two.
 
 ## `variable.site_front_page.yml`
 
@@ -42,16 +44,22 @@ writes, so importing it is the non-interactive equivalent.
 
 Since A9 it names an item, `/item/7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06`, the
 "Find your next conference" page in `seed-content` (Italian in `seed-italian`),
-because the kernel renders a front page in place only when it is an item and
-answers anything else with a redirect.
+so that `/` and `/it/` render the welcome page through `page--front.html`. (At
+the time the kernel served a front page in place only when it named an item and
+redirected anything else; it now serves any local path in place,
+`crates/kernel/src/routes/front.rs`, `dispatch`.)
 
 ## `tile.*.yml` — placement and visibility
 
-Nine tiles. The kernel owns where they go, in what order and for whom; the five
-data tiles (`conferences_this_month`, `cfps_closing_soon`, `topic_cloud`,
-`recent_comments`, `front_upcoming`) carry a placeholder body here, which
-`ritrovo_importer`'s cron replaces with rendered rows, because a `gather_query`
-tile renders nothing (`G-TILE-GATHER-QUERY-RENDERS-NOTHING`). Visibility uses
+Nine tiles. The kernel owns where they go, in what order and for whom.
+`front_upcoming`, the front page's conference cards, is a kernel `gather_query`
+tile over `ritrovo.upcoming_conferences`, rendered per request in the page's
+language through `elements/tile--gather_query--front_upcoming.html`. The four
+sidebar data tiles (`conferences_this_month`, `cfps_closing_soon`, `topic_cloud`,
+`recent_comments`) carry a placeholder body here, which `ritrovo_importer`'s
+cron replaces with rendered rows. They were built that way when a
+`gather_query` tile rendered nothing (`G-TILE-GATHER-QUERY-RENDERS-NOTHING`,
+fixed at Trovato `62cfe45`); moving them is STATUS row D12. Visibility uses
 both kinds of rule the kernel has: paths (`front_upcoming` on `/` only, which is
 also the path of `/it/`) and roles (`my_subscriptions` and `ask_ritrovo` for
 `authenticated user`). `ask_ritrovo` is the kernel's chat widget, whose settings

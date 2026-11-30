@@ -2,11 +2,14 @@
 #
 # The demo's cron poker.
 #
-# The Trovato kernel has no internal scheduler: tap_cron, the plugin-queue drain
-# and the Pagefind index rebuild all happen inside a POST to /cron/<CRON_KEY> and
-# nowhere else. On a real site that POST comes from system cron. Here it comes
-# from this loop, which is the whole reason the demo reaches a populated site
-# without anyone typing anything.
+# tap_cron, the plugin-queue drain and the Pagefind index rebuild all happen in
+# a cron run. The Trovato kernel starts one on its own timer, every 300 seconds
+# by default (`cron_interval_secs`, edited on the cron report; the
+# CRON_INTERVAL_SECS environment variable overrides it and 0 turns it off; since
+# Trovato B178), and a POST to /cron/<CRON_KEY> starts one at once. Each run
+# drains at most 100 queue items, so the timer alone would take hours over the
+# first import. This loop posts every few seconds until the queue is drained,
+# which is why the demo reaches a populated site in minutes.
 #
 # Two phases, because the demo has two different cadences:
 #

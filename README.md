@@ -43,9 +43,9 @@ What it stands up, in order, because the order is the interesting part:
 | the installer | completed over HTTP, so nobody has to fill in a form |
 | the tutorial config set | imported **before** the plugins are enabled, which is the trap: `ritrovo_importer` resolves the topic taxonomy once, in `tap_install` |
 | the six plugins | enabled, then a restart, which is when `tap_install` fires and the conference import begins |
-| a cron poker | the kernel has no scheduler, so something has to `POST /cron/<key>` until the import queue drains |
+| a cron poker | the kernel runs cron on its own timer, every 300 seconds by default, and each run drains at most 100 import batches; the poker calls `POST /cron/<key>` every few seconds so the first import drains in minutes, then once a minute |
 | the Italian seed content | Part 7's content-translation set |
-| the front page | pointed at `/conferences` |
+| the front page | the welcome page item, rendered by `page--front.html` with the upcoming conferences under it |
 
 `scripts/serve-demo.sh` is a wrapper that waits for all of that and then checks
 it. The demo itself is the compose file, so this works too, it just does not tell
@@ -79,11 +79,9 @@ docker-compose.demo.yml   The one-command demo: Postgres, Redis, the released
 scripts/
   serve-demo.sh           Bring the demo up, wait for the import, check it
   demo-bootstrap.sh       The install recipe, run inside the kernel container
-  demo-cron.sh            The cron poker: no scheduler lives in the kernel
+  demo-cron.sh            The cron poker: drains the first import fast
   verify-demo.sh          What a populated site looks like, asserted over HTTP
   assemble-overlay.sh     Stage built plugins into overlay/ for PLUGINS_DIR
-  check-tutorial-templates.sh
-                          Diff the vendored templates against the release
   sync-kernel-release.sh  Write kernel-release.toml into every file that names
                           the pinned release
 plugins/                  Each plugin's tests/ holds its host-in-the-loop suite
@@ -186,8 +184,7 @@ the `rev` cannot disagree, and reads the version from Trovato's `Cargo.toml` at 
 commit. Either writes the version and the commit (and for a nightly the image tag)
 into `kernel-release.toml`, and rewrites every derived location: both `rev`s and the pin block above in
 `Cargo.toml`, `api_version` in all five plugin manifests, the kernel image on
-both demo services, `RELEASE` in `scripts/check-tutorial-templates.sh`, and the
-generated blocks in this file and `docs/INSTALL.md`. Review the diff.
+both demo services, and the generated blocks in this file and `docs/INSTALL.md`. Review the diff.
 `cargo test --workspace` fails if any of those disagree with
 `kernel-release.toml`, so a missed location is a test failure rather than
 something a reader discovers.

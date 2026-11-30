@@ -30,11 +30,12 @@ const IMAGE_REPO: &str = "ghcr.io/jeremyandrews/trovato";
 
 /// Every template on the demo's `TEMPLATES_DIR` search path.
 ///
-/// Some are vendored from the Trovato release and some are Ritrovo's own;
-/// `scripts/check-tutorial-templates.sh` holds the first kind to the release and
-/// names the second kind as owned. This list is what must EXIST, either way: a
-/// gather whose template is missing falls back to the kernel's generic table,
-/// which prints every column of every row including `search_vector`.
+/// Every one is Ritrovo's own: the kernel's tutorial mounts this repository's
+/// `docs/tutorial/templates` (`TEMPLATES_DIR=/app/templates:/ritrovo/docs/tutorial/templates`
+/// in its Part 2), so nothing flows from Trovato to here any more. This list is
+/// what must EXIST: a gather whose template is missing falls back to the
+/// kernel's generic table, which prints every column of every row including
+/// `search_vector`.
 const TUTORIAL_TEMPLATES: &[&str] = &[
     "page.html",
     "page--front.html",
@@ -43,6 +44,7 @@ const TUTORIAL_TEMPLATES: &[&str] = &[
     "elements/item--conference.html",
     "elements/item--page.html",
     "elements/item--speaker.html",
+    "elements/tile--gather_query--front_upcoming.html",
     "includes/topics.html",
     "gather/includes/conf-card.html",
     "gather/query--ritrovo.all_speakers.html",
@@ -760,15 +762,6 @@ fn kernel_release_is_named_consistently() {
         );
     }
 
-    let declaration = format!("RELEASE=\"{}\"", release.source());
-    assert!(
-        read("scripts/check-tutorial-templates.sh")
-            .lines()
-            .any(|line| line == declaration),
-        "scripts/check-tutorial-templates.sh must diff the vendored templates \
-         against the same release the demo runs ({declaration}); {fix}"
-    );
-
     // The documentation, block by block rather than "the string appears
     // somewhere in the file". A dated sentence about a release the pin has since
     // moved past is history and is correct forever; only what is inside the
@@ -809,7 +802,6 @@ fn demo_scripts_are_executable() {
             "scripts/demo-bootstrap.sh",
             "scripts/demo-cron.sh",
             "scripts/verify-demo.sh",
-            "scripts/check-tutorial-templates.sh",
         ] {
             let path = repo_root().join(script);
             let mode = fs::metadata(&path)
