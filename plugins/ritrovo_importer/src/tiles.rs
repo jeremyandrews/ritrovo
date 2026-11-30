@@ -24,9 +24,9 @@
 //! can say "today" and nothing relative to it (G-NO-RELATIVE-DATE-FILTER-VALUES),
 //! and SQL can say `current_date + 14`.
 //!
-//! What cannot be done this way is anything per viewer. A tile body is one
-//! string for everybody, so "My Subscriptions" can only be a link to the page
-//! that lists them, shown to signed-in members by a role rule. Nor anything per
+//! What cannot be done this way is anything per viewer: a tile body is one
+//! string for everybody, which is why My Subscriptions is `ritrovo_notify`'s
+//! view tap output on the front page and not a tile here. Nor anything per
 //! language: the same body is served on `/` and `/it/`, so these tiles link
 //! `/item/{id}`, the English page, until D12 moves them to `gather_query` tiles,
 //! whose rows carry the kernel's address in the page's language.

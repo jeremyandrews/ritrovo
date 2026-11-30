@@ -181,6 +181,20 @@ fields**. Three new entries, found doing the work, all Low:
 `G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT` and
 `G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT`, at the end of the findings.
 
+**A12b, 2026-11-30, same revision.** Building STATUS P8, D12, 37.6, P11 and
+P12 in `ritrovo_notify`. Six entries are **FIXED at main a611404**, each now
+shown by a host test or a `verify-demo.sh` check that reads the mail out of the
+demo's Mailpit: `G-MAIL-CANNOT-REACH-A-USER` (Trovato `d02c721`, B73.4),
+`G-MAIL-UNAVAILABLE-IN-BACKGROUND` (`6ce4bf2`, B73.2),
+`G-ITEM-TEMPLATE-HAS-NO-VIEWER` and `G-NO-VIEWER-ID-IN-TEMPLATES` (`c8d1883`,
+B74.1; `c596e53`, B103), and `G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT`
+(`c8d1883`), which is **narrowed** to the new
+`G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`. `G-NO-USER-DIRECTORY` was
+already closed at the pin by `load-users` and is used now. Four new entries,
+found doing the work, at the end of the findings:
+`G-VIEW-TAP-HAS-NO-CSRF-TOKEN` (Medium), `G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`
+(Low), `G-NO-PER-VIEWER-TILE` (Medium) and `G-PLUGIN-HAS-NO-SITE-URL` (Low).
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -622,7 +636,18 @@ served by a plugin.
 **Recommendation.** As recorded there: route `save-item` through `ItemService` with
 a re-entrancy guard, and accept stage and language.
 
-### G-MAIL-CANNOT-REACH-A-USER: **[Medium, NEW]** a plugin has no way to send mail to one of the site's own users
+### G-MAIL-CANNOT-REACH-A-USER: **[FIXED at main a611404]** a plugin has no way to send mail to one of the site's own users
+
+**Fixed at the pin (A12b).** Trovato `d02c721` (B73.4) adds `mail.send-to-user`:
+a plugin that declares `mail_users = true` mails one member by id, and the
+kernel resolves the address, which never reaches the plugin
+(`crates/kernel/src/host/mail.rs:256`, `send_to_user` at `:296`), refuses a
+blocked or addressless account, honours a per-plugin opt-out and adds an
+unsubscribe footer and `List-Unsubscribe` headers. Exactly the recommendation
+below. `ritrovo_notify` sends its comment notices and digests through it;
+`the_worker_mails_each_comment_members_now_and_stores_the_digest_members_notice`
+reads the queued message back, and `verify-demo.sh` reads the delivered one out
+of Mailpit. The text below is the gap as it was.
 
 The mail host has one function, `send-to-site-contacts(subject, body, attachments)`,
 and the recipient is always the site's configured contact address
@@ -645,7 +670,15 @@ notifications and a logged digest, which is the brief's own demo fallback
 the address, refuses blocked or unverified accounts and honours a per-user opt-out,
 so the plugin never sees an address.
 
-### G-MAIL-UNAVAILABLE-IN-BACKGROUND: **[Medium, NEW]** mail fails from `tap_cron` and `tap_queue_worker`, even to the site contact
+### G-MAIL-UNAVAILABLE-IN-BACKGROUND: **[FIXED at main a611404]** mail fails from `tap_cron` and `tap_queue_worker`, even to the site contact
+
+**Fixed at the pin (A12b).** Trovato `6ce4bf2` (B73.2) builds `tap_cron` and
+`tap_queue_worker` dispatch from one `CronService::background_services`, which
+attaches the site's email service and rate limiter
+(`crates/kernel/src/cron/mod.rs:2579-2598`, used for the worker at `:2150` and `:610-615`).
+`ritrovo_notify` mails from both; on the demo, `verify-demo.sh` sees the notice
+the worker sent and the digest `tap_cron` sent arrive in Mailpit. The text below
+is the gap as it was.
 
 Background taps run with `RequestServices::for_background`, which sets
 `email: None` (`crates/kernel/src/tap/request_state.rs:193-210`); cron and the queue
@@ -851,7 +884,16 @@ Live item, so the demo is not exposed; the kernel still is.
 **Recommendation.** Leave the server results in place unless the index loads. That is
 the progressive enhancement the search design promises.
 
-### G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT: **[Medium, NEW]** a template cannot render its own fields and keep plugin render output, because the kernel hands it both in one string
+### G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT: **[FIXED at main a611404, narrowed]** a template cannot render its own fields and keep plugin render output, because the kernel hands it both in one string
+
+**Fixed at the pin (A12b), as recommended below.** Trovato `c8d1883` (B74.1)
+inserts every `tap_item_view` output on its own as `plugin_output`
+(`crates/kernel/src/routes/item.rs:554-562`, `:742`), leaving `children` as it
+was. Ritrovo's conference template now places `ritrovo_notify`'s Subscribe
+toggle from it. What is left is narrower and has its own entry:
+`plugin_output` is still one string for every plugin
+(`G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`). The text below is the gap as
+it was.
 
 The item route builds `children_html` in two passes and inserts the result under a
 single name. First it walks `item.fields` and appends a generic
@@ -1791,7 +1833,17 @@ request, so the handler checks are redundant; if a handler needs its own bucket,
 give it a category the middleware does not also count, or make `check` idempotent
 per request through a request extension.
 
-### G-ITEM-TEMPLATE-HAS-NO-VIEWER: **[Medium, NEW]** an item template cannot tell who is looking at the page, so no per-viewer control can be rendered on one
+### G-ITEM-TEMPLATE-HAS-NO-VIEWER: **[FIXED at main a611404]** an item template cannot tell who is looking at the page, so no per-viewer control can be rendered on one
+
+**Fixed at the pin (A12b).** Trovato `c8d1883` (B74.1) puts `viewer`
+(`{id, authenticated, roles}`, `crates/kernel/src/theme/viewer.rs:15-37`) into
+the item template's context (`crates/kernel/src/routes/item.rs:745`). The
+Subscribe toggle on Ritrovo's conference page is drawn for a signed-in member
+and replaced by a sign in link for a visitor
+(`a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscribe`,
+`a_visitor_sees_a_sign_in_link_and_no_subscribe_control`). Its CSRF token is a
+separate gap: `G-VIEW-TAP-HAS-NO-CSRF-TOKEN`. The text below is the gap as it
+was.
 
 The item route builds a fresh Tera context with seven keys and renders the item
 template from it (`crates/kernel/src/routes/item.rs:676-691`): `item`,
@@ -2348,7 +2400,15 @@ where the entries belong; the account menu links "Your profile" by hand.
 **Recommendation.** Give templates the whole tree (`menus` by parent), or render
 children of `/user` and `/admin/*` in the kernel's user and admin menus.
 
-### G-NO-VIEWER-ID-IN-TEMPLATES: **[Medium, NEW]** nothing a page template is given names the signed-in user, so no template can link to a page under `/user/{uid}`
+### G-NO-VIEWER-ID-IN-TEMPLATES: **[FIXED at main a611404]** nothing a page template is given names the signed-in user, so no template can link to a page under `/user/{uid}`
+
+**Fixed at the pin (A12b).** Every page template gets `viewer`
+(`crates/kernel/src/routes/helpers.rs:382`, Trovato `c8d1883`, B74.1) and the
+account name as `user_name` (`:414-420`, `c596e53`, B103). Ritrovo's `page.html`
+builds `/user/{{ viewer.id }}/subscriptions/subscribe` from it for the toggle's
+form. A tile is still one string for every viewer, which is the remaining half
+for D12 and has its own entry: `G-NO-PER-VIEWER-TILE`. The text below is the gap
+as it was.
 
 `inject_site_context` gives every page `user_authenticated`, `csrf_token` and
 `user_can_access_admin`, and nothing that identifies the viewer: no id, no name
@@ -3343,3 +3403,115 @@ render a `<select>` inside `<noscript>` for small targets such as a category.
   a `DirectConfigStorage` imports a subset of the tutorial config (taxonomy,
   content type, stages) into a test database with the same validation the CLI
   applies.
+
+### G-VIEW-TAP-HAS-NO-CSRF-TOKEN: **[Medium, NEW]** a `tap_item_view` control cannot carry a CSRF token, so no view tap can render a working POST form on its own
+
+Found at `a611404` (A12b). `tap_item_view` is dispatched with a request state
+built from the viewer and the shared services alone
+(`crates/kernel/src/content/item_service.rs:1569`, `tap_state` at `:772-774`):
+no session, so nothing a host call could mint a token from, and the SDK's `Item`
+input carries none (`crates/plugin-sdk/src/types.rs:37-89`). A plugin route is
+handed a fresh one in `ApiRequest::csrf_token` (`crates/wit/kernel.wit:660-665`);
+a view tap has no equivalent. The item template's context has no token either
+(`crates/kernel/src/routes/item.rs:729-776`): the only one on an item page is
+`csrf_token`, which `inject_site_context_for` adds for a signed-in viewer after
+the item template has rendered (`crates/kernel/src/routes/helpers.rs:429-431`),
+for the page template and its scripts.
+
+So a plugin's per-viewer control on an item page, the brief's Subscribe toggle
+being the example, cannot be a self-contained `<form method="post">`: its POST
+needs a `_token` the plugin can never see.
+
+**What Ritrovo does (STATUS P8).** The page template, which has the token, renders
+one hidden `<form id="ritrovo-subscription-form">` carrying `_token` and the
+item's id on a conference page for a signed-in viewer
+(`docs/tutorial/templates/page.html`), and the view tap renders only the button,
+which joins that form through the HTML `form` attribute and names subscribe or
+unsubscribe in `formaction` (`plugins/ritrovo_notify/src/view.rs`). No
+JavaScript, and a test drives it as a browser would. The cost: the control is
+split between a plugin and a theme, and the theme has to know which content type
+and which plugin route the hidden form is for. The token is the page's
+`csrf-token` meta token, which the page's scripts may also spend.
+
+**Blocks.** Nothing now; it is why P8 is two halves.
+
+**Recommendation.** Mint a token for a signed-in viewer before dispatching
+`tap_item_view` and hand it over, as `tap_api` gets one: a `csrf_token` beside
+the item in the tap's input, or a `request-csrf-token` host call valid during a
+view tap. Or render a plugin's render-tree `form` element through the forms
+pipeline, which already issues tokens.
+
+### G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN: **[Low, NEW]** `plugin_output` concatenates every plugin's view tap output, so a template cannot place one plugin's and not another's
+
+Found at `a611404` (A12b). The item route renders each `tap_item_view` output and
+joins them into one string (`crates/kernel/src/routes/item.rs:558-561`), inserted
+as `plugin_output` (`:742`). Nothing in the context says which plugin produced
+which part. On a Ritrovo conference page that string is `ritrovo_cfp`'s badge,
+`ritrovo_translate`'s switcher and `ritrovo_notify`'s toggle, and the conference
+template already draws its own badge and switcher, so printing `plugin_output`
+whole would show both twice.
+
+**What Ritrovo does.** `ritrovo_notify` wraps its toggle and its front page tile
+in HTML comment markers and the templates print the part between them
+(`elements/item--conference.html`, `page--front.html`). This is safe where
+splitting `children` was not: the field dump is no longer in the string, and
+every value a Ritrovo plugin prints is escaped, so `<!--` can only come from a
+plugin's own markup. It would not be safe for a plugin that prints unescaped
+markup of its own, such as a sanitized body.
+
+**Blocks.** Nothing; P8 and D12 are built with the markers.
+
+**Recommendation.** Insert the outputs keyed by plugin as well, for example
+`plugin_outputs.ritrovo_notify`, keeping `plugin_output` as the joined string.
+
+### G-NO-PER-VIEWER-TILE: **[Medium, NEW]** no kernel tile can show something that differs by viewer, so "My Subscriptions" cannot be a tile
+
+Found at `a611404` (A12b). A `custom_html` tile's body is one stored string, and
+its template is given `tile`, `body` and `page_root` and no viewer
+(`crates/kernel/src/services/tile.rs:306-319`); every other template a tile
+renders through gets the same plus its own data, never the viewer
+(`render_tile_template`, `:355-372`). A `gather_query` tile does run as the
+viewer (`:221-277`), and a gather can filter on `current_user`
+(`crates/kernel/src/gather/gather_service.rs:2370`), but only on a column of its
+base table: a filter field is always qualified with the base table
+(`crates/kernel/src/gather/query_builder.rs:1116-1122`), so a relationship join
+to `user_subscriptions` cannot be filtered to the viewer's rows, and the table is
+not a gather base table (`crates/kernel/src/gather/types.rs:1092-1119`). There is
+no plugin tile type.
+
+**What Ritrovo does (STATUS D12).** The front page is an item, so
+`ritrovo_notify`'s `tap_item_view`, which runs as the viewer, renders the
+member's own subscriptions for that one item in the kernel's tile markup, and
+`page--front.html` places it at the head of the tile grid when
+`viewer.authenticated`. It is not a tile record: it cannot be moved, weighted or
+hidden at `/admin/structure/tiles`, and it exists on the front page only.
+
+**Blocks.** Nothing now; D12's My Subscriptions is a front page block rather
+than a tile.
+
+**Recommendation.** Give tile templates `viewer`, and let a plugin supply a tile
+type whose body it renders per request as the viewer (a `tap_tile_view`), or let a
+gather filter on a relationship's column.
+
+### G-PLUGIN-HAS-NO-SITE-URL: **[Low, NEW]** a plugin cannot read the site's own address, so a link in a plugin's mail cannot be absolute
+
+Found at `a611404` (A12b). The kernel knows its address (`SITE_URL`,
+`crates/kernel/src/config.rs:882`) and uses it for the unsubscribe link it adds
+to a plugin's member mail (`crates/kernel/src/host/mail.rs:401-405`, through
+`EmailService::site_url`, `crates/kernel/src/services/email.rs:328`). No host
+call hands it to a plugin, and a plugin's `variables.get` is namespaced to
+`plugin.<name>.<key>` (`crates/kernel/src/host/variables.rs:134`), so it cannot
+read a site-wide setting either.
+
+**What Ritrovo does.** `ritrovo_notify` reads its own `site_url` variable, which
+`demo/config/variable.plugin.ritrovo_notify.site_url.yml` sets to the demo's
+address, the same default `scripts/demo-bootstrap.sh` gives the kernel; a test
+in `demo/checks/tests/demo_wiring.rs` holds the two together. Unset, a mail
+carries site-relative paths. A site served anywhere else has to set it twice.
+
+**Blocks.** Nothing.
+
+**Recommendation.** Expose the site URL to plugins (a `site-url` host call, or
+make it readable through `variables.get`), or resolve site-relative links in a
+plugin's mail body against it as the kernel builds the message.
+

@@ -73,6 +73,16 @@ x-kernel-env: &kernel-env
   # (FRICTION.md, G-AI-REQUESTS-SENT-WITHOUT-A-KEY).
   RITROVO_ANTHROPIC_API_KEY:
   RITROVO_OPENAI_API_KEY:
+  # Mail goes to the demo's own mail catcher, Mailpit (the `mailpit` service
+  # below), and nowhere else: it accepts every message on port 1025 inside the
+  # demo network, delivers none, and shows them at http://localhost:8025. This
+  # is what lets the demo show the comment notices and the daily digest
+  # ritrovo_notify sends. Never point these at a real relay: the demo accounts'
+  # addresses are made up, and a real relay would try to deliver to them.
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_ENCRYPTION: none
+  SMTP_FROM_EMAIL: noreply@ritrovo.example
 
 services:
   postgres:
@@ -131,12 +141,36 @@ services:
         scripts/assemble-overlay.sh /overlay/plugins
         ls -la /overlay/plugins
 
+  # The demo's mail catcher. An SMTP server that keeps every message and
+  # delivers none, so the demo can show the mail it sends (ritrovo_notify's
+  # comment notices and daily digest, and the kernel's own account mail)
+  # without a real relay. SMTP (1025) is reachable on the demo network only;
+  # the web UI and its API (8025) are published on the host's loopback
+  # interface alone, at http://localhost:8025 (RITROVO_MAILPIT_PORT to move it).
+  # scripts/verify-demo.sh reads delivered mail from that API.
+  #
+  # Pinned by the digest of the multi-platform image index, so the demo runs
+  # the same Mailpit on an arm64 Mac and on an amd64 CI runner.
+  mailpit:
+    image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
+    environment:
+      MP_MAX_MESSAGES: "5000"
+    ports:
+      - "127.0.0.1:${RITROVO_MAILPIT_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   trovato:
     image: ghcr.io/jeremyandrews/trovato:nightly-a611404
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
       plugin-builder:
         condition: service_completed_successfully

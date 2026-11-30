@@ -560,33 +560,39 @@ depth class and the moderation queue, in `scripts/verify-demo.sh`.
 
 ## 6. Subscribe and unsubscribe
 
-**Where it comes from:** `ritrovo_notify`, at `/user/{uid}/subscriptions` and
-its two POST siblings. A `<form method="post">` with a `_token`, no JavaScript,
-gated on `manage own subscriptions` — the plugin's own permission, which the
-kernel checks before dispatch.
+**Where it comes from:** `ritrovo_notify`. On a conference page (A12b,
+STATUS P8), and at `/user/{uid}/subscriptions` with its POST siblings. A
+`<form method="post">` with a `_token`, no JavaScript, gated on `manage own
+subscriptions` — the plugin's own permission, which the kernel checks before
+dispatch.
 
-**It is not on the conference page, and cannot be.** That is the interesting
-part and it belongs in this document because it is a form-placement problem.
-Two gaps close the door together:
-
-- the item template's context carries no viewer, so a control rendered there
-  would be shown to the anonymous visitors the endpoint would refuse
-  (`G-ITEM-TEMPLATE-HAS-NO-VIEWER`);
-- `tap_item_view` does know the viewer, and its output is appended into
-  `children`, the string that also carries the kernel's raw field dump, which
-  this repository's conference template drops on purpose
-  (`G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT`).
-
-Either fix opens it. Until one lands, the control is on the member's own page,
-reached from the user menu — which the kernel filters per viewer, so an
-anonymous visitor is not shown the way in.
+**On the conference page, the form is in two halves.** That is the interesting
+part, and it belongs in this document because it is a form-placement problem.
+The toggle is `tap_item_view` output, which the conference template takes out
+of `plugin_output` (Trovato `c8d1883`) between ritrovo_notify's markers,
+because that string also carries the other plugins' output
+(`G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`). A view tap is given no
+CSRF token (`G-VIEW-TAP-HAS-NO-CSRF-TOKEN`), and the only template on the page
+that has one is `page.html`. So `page.html` renders a hidden
+`<form id="ritrovo-subscription-form">` with `_token` and `item_id` for a
+signed-in viewer on a conference page, and the toggle's button joins it with
+the HTML `form` attribute, naming subscribe or unsubscribe in `formaction`. A
+visitor is shown a sign in link instead, never a control that would refuse them.
 
 **Every response states the resulting state** in words ("You are now subscribed
-to X"), because a form post is all there is: a plugin route cannot set a header,
-so it cannot redirect, and there is no AJAX half
-(`G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS`).
+to X") with a link back to the conference, because a form post is all there is:
+a plugin route cannot set a header, so it cannot redirect
+(`G-PLUGIN-RESPONSE-CANNOT-REDIRECT`), and there is no AJAX half (STATUS 37.3).
 
-**Verified by:** `ritrovo_notify_host.rs::a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_kernels_table`,
+The subscriptions page also carries the **delivery preference**, two radio
+buttons posted to `/user/{uid}/subscriptions/preference`: each comment by mail
+as it is posted (the default), or one daily digest.
+
+**Verified by:** `ritrovo_notify_host.rs::a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscribe`,
+`::a_visitor_sees_a_sign_in_link_and_no_subscribe_control`,
+`::the_toggle_is_refused_off_live`,
+`::a_member_chooses_the_daily_digest_on_their_subscriptions_page`,
+`::a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_kernels_table`,
 `::the_list_is_the_members_own_and_another_members_is_refused`,
 `::an_anonymous_visitor_sees_no_control_and_cannot_post_to_the_endpoint`.
 
@@ -606,9 +612,8 @@ Named so that their absence is a decision on the record rather than an oversight
 | A validation error shown on save | `G-PRESAVE-CANNOT-REFUSE` |
 | Redirect to login for anonymous | `G-PLUGIN-ROUTE-NO-HEADERS` |
 | A submitted conference firing taps | `G-ITEM-API-BYPASSES-ITEM-SERVICE` |
-| A Subscribe toggle on the conference page | `G-ITEM-TEMPLATE-HAS-NO-VIEWER` + `G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT` |
 | An AJAX subscribe toggle | STATUS 37.3, not built |
-| A notification-preference field on the profile | `G-USER-PROFILE-NOT-EXTENSIBLE`, and nothing would read it |
+| A notification-preference field on the profile | `G-USER-PROFILE-NOT-EXTENSIBLE`; the preference is on the subscriptions page instead (section 6) |
 | An avatar beside a comment | `G-FILE-NO-HOST-API`; the profile A6 built has a bio and no avatar |
 
 ---

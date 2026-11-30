@@ -38,6 +38,7 @@ What it stands up, in order, because the order is the interesting part:
 | | |
 |---|---|
 | Postgres 16, Redis 7 | the kernel's two dependencies |
+| Mailpit | the demo's mail catcher: every message the site sends lands here and nowhere else (see "Mail on the demo" below) |
 | the six Ritrovo plugins | compiled to WebAssembly in a throwaway `rust:1-bookworm` container, staged into an overlay volume |
 | `ghcr.io/jeremyandrews/trovato` | the kernel image at the pinned revision (a release tag, or since A11 a `nightly-<sha>` image), unmodified, with the overlay appended to its three search paths |
 | the installer | completed over HTTP, so nobody has to fill in a form |
@@ -64,6 +65,32 @@ scripts/serve-demo.sh --down    # stop it and delete its volumes
 
 The full walkthrough, including installing Ritrovo onto a Trovato you built
 yourself, is [docs/INSTALL.md](docs/INSTALL.md).
+
+### Mail on the demo
+
+The demo sends real mail into a mail catcher and never out of it. Its
+`mailpit` service is [Mailpit](https://mailpit.axllent.org), pinned by image
+digest (`axllent/mailpit:v1.27@sha256:e22dce5b…`, the multi-platform index, so
+an arm64 Mac and an amd64 CI runner run the same build). The kernel is pointed
+at it with `SMTP_HOST=mailpit`, `SMTP_PORT=1025` and `SMTP_ENCRYPTION=none`
+(`docker-compose.demo.yml`). Its SMTP port is reachable on the demo network
+only; its web UI and API are published on the loopback interface alone:
+
+- <http://localhost:8025>, or `RITROVO_MAILPIT_PORT` to move it.
+
+What arrives there: `ritrovo_notify`'s comment notices and daily digests, and
+the kernel's own mail (an item author's comment notice, password resets). To
+see one, sign in as `editor_alice` (`docs/EDITORIAL.md`), press **Subscribe**
+on any conference page, sign in as `viewer_carol` in another browser and
+comment on it; within a minute (the cron poker's interval) Mailpit shows
+"New comment on …" to `editor_alice@ritrovo.example`. A member who chooses
+"one daily digest" on their subscriptions page instead gets one mail a day,
+at the first cron run after midnight UTC, listing the day before's comments.
+
+Never point the `SMTP_*` settings at a real relay: the demo accounts'
+addresses are made up. `scripts/verify-demo.sh` reads the delivered mail back
+from Mailpit's API (`MAILPIT_URL`, default `http://localhost:8025`) and deletes
+the messages its own run caused.
 
 The demo runs without any AI provider key, and every AI feature degrades cleanly.
 To turn AI on, set two environment variables; [docs/AI.md](docs/AI.md) says

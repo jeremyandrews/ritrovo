@@ -36,6 +36,7 @@ failures=0
 # same title, not another run's comments, which a second run against the same
 # demo would otherwise delete in the middle of its checks.
 RUN_TAG="$(date +%s)-$$"
+NO_UUID="00000000-0000-0000-0000-000000000000"
 submitted_id=""
 parent=""
 reply_id=""
@@ -1313,13 +1314,12 @@ fi
 
 head_ "subscriptions"
 
-# Story 37.3 as far as this kernel allows it. The toggle is NOT on the
-# conference page and cannot be: the item template's context carries no viewer,
-# so a control there would be shown to visitors it would refuse, and a
-# tap_item_view toggle renders into `children`, which this repository's
-# conference template drops to keep the raw field dump off the page. So the
-# control lives on the member's own page, reached from the user menu, which the
-# kernel filters per viewer. FRICTION.md, G-ITEM-TEMPLATE-HAS-NO-VIEWER.
+# Story 37.3, and STATUS P8 since A12b: the Subscribe toggle is on the
+# conference page itself. ritrovo_notify's tap_item_view renders it, Ritrovo's
+# conference template places it (from `plugin_output`, Trovato c8d1883), and
+# the button submits a hidden form page.html renders with the page's own CSRF
+# token, because a view tap is given none (FRICTION.md,
+# G-VIEW-TAP-HAS-NO-CSRF-TOKEN). A plain form post; no JavaScript.
 viewer_uid="$(sql "SELECT id FROM users WHERE name = 'viewer_carol'")"
 SUBS_PATH="/user/$viewer_uid/subscriptions"
 
@@ -1332,14 +1332,20 @@ fi
 
 conf_page="$(curl -s "$BASE/item/$COMMENT_CONF")"
 case "$conf_page" in
-    *'ritrovo-subscribe-form'*) bad "a subscribe control reached an anonymous conference page" ;;
-    *) ok "no subscribe control is offered to an anonymous visitor" ;;
+    *'ritrovo-subscribe__button'*|*'ritrovo-subscription-form'*) bad "a subscribe control reached an anonymous conference page" ;;
+    *'>Sign in to subscribe</a>'*) ok "an anonymous visitor is offered a sign in link on the conference page, and no subscribe control" ;;
+    *) bad "an anonymous visitor was offered neither a sign in link nor nothing on the conference page" ;;
 esac
 
 subs_page="$(curl -s -b "$viewer_jar" "$BASE$SUBS_PATH?conference=$COMMENT_CONF")"
 case "$subs_page" in
-    *'>Subscribe'*) ok "a signed-in member is offered the Subscribe control" ;;
+    *'>Subscribe'*) ok "a signed-in member is offered the Subscribe control on their own page too" ;;
     *) bad "a signed-in member was not offered the Subscribe control" ;;
+esac
+case "$subs_page" in
+    *'Nothing is emailed'*|*'no way to send mail'*) bad "the subscriptions page still says nothing is mailed" ;;
+    *'name="mode" value="each" checked'*|*'name="mode" value="daily" checked'*) ok "the subscriptions page offers the delivery preference (each comment or a daily digest)" ;;
+    *) bad "the subscriptions page offers no delivery preference" ;;
 esac
 
 curl -s -b "$viewer_jar" -o /dev/null -X POST "$BASE$SUBS_PATH/subscribe" \
@@ -1386,6 +1392,200 @@ if [ "$declared" = "ritrovo_notify" ]; then
     ok "tap_perm's declaration reached the kernel's plugin_permission table"
 else
     bad "'manage own subscriptions' is declared by '$declared', expected ritrovo_notify"
+fi
+
+head_ "the Subscribe toggle, comment notices and the daily digest (A12b)"
+
+# P8, D12, 37.6, P11 and P12 on the real demo, with the mail read back out of
+# the demo's mail catcher, Mailpit, through its API.
+#
+# editor_alice and viewer_carol subscribe from a Live conference's own page;
+# publisher_bob does too and chooses the daily digest on his subscriptions
+# page. viewer_carol comments. Then: alice is mailed the comment at once, carol
+# (the commenter) is not, and bob's notice is stored. bob's notice is then made
+# a day old, as tomorrow would make it, and two cron calls at once send him
+# exactly one digest that lists it.
+#
+# The conference is a Live one none of the three already follows, so the
+# cleanup's unsubscribes undo exactly what this run did.
+MAILPIT="${MAILPIT_URL:-http://localhost:${RITROVO_MAILPIT_PORT:-8025}}"
+CRON_KEY="${CRON_KEY:-ritrovo-demo-cron-key}"
+alice_uid="$(sql "SELECT id FROM users WHERE name = 'editor_alice'")"
+bob_uid="$(sql "SELECT id FROM users WHERE name = 'publisher_bob'")"
+carol_uid="$viewer_uid"
+NOTIFY_CONF="$(sql "SELECT id FROM item WHERE type = 'conference' AND status = 1 AND stage_id = '$LIVE_STAGE' AND id NOT IN (SELECT item_id FROM user_subscriptions WHERE user_id IN ('${alice_uid:-$NO_UUID}','${bob_uid:-$NO_UUID}','${carol_uid:-$NO_UUID}')) ORDER BY created LIMIT 1")"
+NOTIFY_TITLE="$(sql_text "SELECT title FROM item WHERE id = '${NOTIFY_CONF:-$NO_UUID}'")"
+bob_mode_before="$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '${bob_uid:-$NO_UUID}'")"
+NOTICE_BODY="Verify demo notice $RUN_TAG"
+notice_comment=""
+notify_subscribed=""
+
+# The Mailpit API: how many messages match a search, and the text of the first.
+mailpit_count() {
+    curl -s -G "$MAILPIT/api/v1/search" --data-urlencode "query=$1" \
+        | sed -n 's/.*"messages_count":\([0-9]*\).*/\1/p' | head -1
+}
+mailpit_first_text() {
+    local id
+    id="$(curl -s -G "$MAILPIT/api/v1/search" --data-urlencode "query=$1" \
+        | grep -o '"ID":"[^"]*"' | head -1 | sed 's/"ID":"//; s/"//')"
+    [ -n "$id" ] && curl -s "$MAILPIT/api/v1/message/$id" | sed -n 's/.*"Text":"\(.*\)","HTML".*/\1/p' | sed 's/\\n/\n/g; s/\\r//g; s/\\"/"/g'
+}
+# Poll until a search matches at least once, poking cron so the queue drains.
+wait_for_mail() {
+    for _ in $(seq 1 60); do
+        [ "$(mailpit_count "$1")" -ge 1 ] 2>/dev/null && return 0
+        curl -s -o /dev/null -X POST "$BASE/cron/$CRON_KEY"
+        sleep 3
+    done
+    return 1
+}
+# One field of the kernel's comment form on a page (as the comments section
+# reads it), defined here too so this section stands on its own.
+notice_comment_field() {
+    printf '%s' "$1" | awk '/id="comment-form"/ { found = 1 } found' \
+        | grep -o "name=\"$2\" value=\"[^\"]*\"" | head -1 \
+        | sed 's/.*value="\([^"]*\)"/\1/'
+}
+# The hidden form page.html renders for the toggle, and the toggle's button.
+page_form_token() { printf '%s' "$1" | awk '/id="ritrovo-subscription-form"/ { found = 1 } found' | grep -o 'name="_token" value="[^"]*"' | head -1 | sed 's/.*value="\([^"]*\)"/\1/'; }
+toggle_action() { printf '%s' "$1" | grep -o 'form="ritrovo-subscription-form" formaction="[^"]*"' | head -1 | sed 's/.*formaction="\([^"]*\)"/\1/; s|&#x2F;|/|g'; }
+toggle_label() { printf '%s' "$1" | grep -o 'class="ritrovo-subscribe__button">[A-Za-z]*</button>' | head -1 | sed 's/.*">\([A-Za-z]*\)<.*/\1/'; }
+
+mailpit_ready="$(curl -s -o /dev/null -w '%{http_code}' "$MAILPIT/api/v1/messages?limit=1")"
+if [ "$mailpit_ready" = "200" ]; then
+    ok "Mailpit's API answers at $MAILPIT"
+else
+    bad "Mailpit's API answered $mailpit_ready at $MAILPIT"
+fi
+
+if [ -z "$NOTIFY_CONF" ] || [ -z "$alice_uid" ] || [ -z "$bob_uid" ] || [ -z "$carol_uid" ]; then
+    bad "no Live conference and demo accounts to check notices with (conference '$NOTIFY_CONF')"
+else
+    # Subscribe each from the conference page, the way a browser does: the
+    # button's formaction, the hidden form's token and item_id.
+    notify_subscribed=1
+    for account in "alice:$editor_jar:$alice_uid" "bob:$publisher_jar:$bob_uid" "carol:$viewer_jar:$carol_uid"; do
+        who="${account%%:*}"; rest="${account#*:}"; jar="${rest%%:*}"; uid="${rest#*:}"
+        page="$(curl -s -b "$jar" "$BASE/item/$NOTIFY_CONF")"
+        before="$(toggle_label "$page")"
+        action="$(toggle_action "$page")"
+        curl -s -b "$jar" -o /dev/null -X POST "$BASE$action" \
+            --data-urlencode "_token=$(page_form_token "$page")" \
+            --data "item_id=$NOTIFY_CONF" --data "return=item"
+        after="$(toggle_label "$(curl -s -b "$jar" "$BASE/item/$NOTIFY_CONF")")"
+        rows="$(sql "SELECT COUNT(*) FROM user_subscriptions WHERE user_id = '$uid' AND item_id = '$NOTIFY_CONF'")"
+        if [ "$before" = "Subscribe" ] && [ "$after" = "Unsubscribe" ] && [ "$rows" = "1" ]; then
+            ok "$who subscribes from the conference page: the toggle read Subscribe, then Unsubscribe, and the row landed"
+        else
+            bad "$who's toggle read '$before' then '$after' with $rows row(s); expected Subscribe, Unsubscribe and 1"
+        fi
+    done
+
+    # D12: the front page lists the member's own subscriptions.
+    alice_front="$(curl -s -b "$editor_jar" "$BASE/" | tr '\n' ' ')"
+    alice_tile="$(printf '%s' "$alice_front" | grep -o 'tile--my_subscriptions.*' | sed 's#</div> </div>.*##')"
+    if [[ "$alice_tile" == *"href=\"/item/$NOTIFY_CONF\""* ]]; then
+        ok "the front page's My Subscriptions tile lists $NOTIFY_TITLE for editor_alice"
+    else
+        bad "editor_alice's My Subscriptions tile does not list $NOTIFY_CONF"
+    fi
+    carol_front="$(curl -s -b "$viewer_jar" "$BASE/" | tr '\n' ' ')"
+    carol_tile="$(printf '%s' "$carol_front" | grep -o 'tile--my_subscriptions.*' | sed 's#</div> </div>.*##')"
+    if [[ "$carol_tile" == *"/user/$carol_uid/subscriptions"* ]] && [[ "$carol_tile" != *"/user/$alice_uid/"* ]]; then
+        ok "each member's tile is their own (viewer_carol's links her list, not editor_alice's)"
+    else
+        bad "viewer_carol's My Subscriptions tile is not her own"
+    fi
+
+    # bob chooses the daily digest on his own page.
+    bob_page="$(curl -s -b "$publisher_jar" "$BASE/user/$bob_uid/subscriptions")"
+    curl -s -b "$publisher_jar" -o /dev/null -X POST "$BASE/user/$bob_uid/subscriptions/preference" \
+        --data-urlencode "_token=$(token_from "$bob_page")" --data "mode=daily"
+    if [ "$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '$bob_uid'")" = "daily" ]; then
+        ok "publisher_bob chooses the daily digest on his subscriptions page"
+    else
+        bad "publisher_bob's daily digest preference was not stored"
+    fi
+    # A digest already claimed for bob today, by an earlier run of these
+    # checks, would hold this run's back until tomorrow.
+    sql "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid'" >/dev/null
+
+    # 37.6: carol comments.
+    for _ in $(seq 1 40); do
+        page="$(curl -s -b "$viewer_jar" "$BASE/item/$NOTIFY_CONF")"
+        posted="$(curl -s -b "$viewer_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/api/item/$NOTIFY_CONF/comments" \
+            --data-urlencode "_token=$(notice_comment_field "$page" _token)" \
+            --data-urlencode "_form_build_id=$(notice_comment_field "$page" _form_build_id)" \
+            --data "parent_id=" --data-urlencode "body=$NOTICE_BODY")"
+        [ "$posted" = "429" ] || break
+        sleep 3
+    done
+    notice_comment="$(sql "SELECT id FROM comment WHERE item_id = '$NOTIFY_CONF' AND body LIKE '%$NOTICE_BODY%' LIMIT 1")"
+    queued="$(sql "SELECT COUNT(*) FROM plugin_queue WHERE plugin_name = 'ritrovo_notify' AND payload->>'comment_id' = '${notice_comment:-$NO_UUID}'")"
+    if [ -n "$notice_comment" ]; then
+        ok "viewer_carol's comment on $NOTIFY_TITLE is stored ($queued notice job(s) queued before the first drain)"
+    else
+        bad "viewer_carol's comment on $NOTIFY_CONF was not stored"
+    fi
+
+    # P11, "each comment": alice's mail, read back from Mailpit.
+    alice_mail="$(sql_text "SELECT mail FROM users WHERE id = '$alice_uid'")"
+    carol_mail="$(sql_text "SELECT mail FROM users WHERE id = '$carol_uid'")"
+    bob_mail="$(sql_text "SELECT mail FROM users WHERE id = '$bob_uid'")"
+    if wait_for_mail "to:$alice_mail \"$RUN_TAG\""; then
+        text="$(mailpit_first_text "to:$alice_mail \"$RUN_TAG\"")"
+        subject_ok="$(mailpit_count "to:$alice_mail subject:\"New comment on\" \"$RUN_TAG\"")"
+        if [[ "$text" == *"commented on $NOTIFY_TITLE"* ]] && [[ "$text" == *"$NOTICE_BODY"* ]] \
+            && [[ "$text" == *"/item/$NOTIFY_CONF#comment-$notice_comment"* ]] && [ "$subject_ok" = "1" ]; then
+            ok "editor_alice is mailed the comment at once: Mailpit shows 'New comment on $NOTIFY_TITLE' quoting it, with its link"
+        else
+            bad "editor_alice's notice does not name the conference and the comment: $(printf '%s' "$text" | head -c 300)"
+        fi
+    else
+        bad "no comment notice reached editor_alice in Mailpit within 180 s"
+    fi
+    if [ "$(mailpit_count "to:$carol_mail \"$RUN_TAG\"")" = "0" ]; then
+        ok "viewer_carol, who wrote the comment, is not mailed about it"
+    else
+        bad "viewer_carol was mailed about her own comment"
+    fi
+
+    # P11, "daily digest": bob's notice is stored, not mailed.
+    stored="$(sql "SELECT COUNT(*) FROM pending_notifications WHERE user_id = '$bob_uid' AND payload->>'comment_id' = '${notice_comment:-$NO_UUID}'")"
+    if [ "$stored" = "1" ] && [ "$(mailpit_count "to:$bob_mail \"$RUN_TAG\"")" = "0" ]; then
+        ok "publisher_bob's notice is stored for his digest and not mailed"
+    else
+        bad "publisher_bob's notice: $stored stored, expected 1 and no mail"
+    fi
+
+    # P12: made a day old, then two cron calls at once.
+    sql "UPDATE pending_notifications SET created = created - 86400 WHERE user_id = '$bob_uid' AND payload->>'comment_id' = '${notice_comment:-$NO_UUID}'" >/dev/null
+    curl -s -o /dev/null -X POST "$BASE/cron/$CRON_KEY" &
+    curl -s -o /dev/null -X POST "$BASE/cron/$CRON_KEY" &
+    wait
+    if wait_for_mail "to:$bob_mail subject:\"Your Ritrovo digest\" \"$RUN_TAG\""; then
+        text="$(mailpit_first_text "to:$bob_mail subject:\"Your Ritrovo digest\" \"$RUN_TAG\"")"
+        if [[ "$text" == *"commented on $NOTIFY_TITLE"* ]] && [[ "$text" == *"$NOTICE_BODY"* ]]; then
+            ok "publisher_bob's daily digest arrives in Mailpit and lists the comment on $NOTIFY_TITLE"
+        else
+            bad "publisher_bob's digest does not list the comment: $(printf '%s' "$text" | head -c 300)"
+        fi
+    else
+        bad "no digest reached publisher_bob in Mailpit within 180 s"
+    fi
+    # Two more calls, and a wait past the mail worker's poll: still one.
+    curl -s -o /dev/null -X POST "$BASE/cron/$CRON_KEY"
+    curl -s -o /dev/null -X POST "$BASE/cron/$CRON_KEY"
+    sleep 8
+    digests="$(mailpit_count "to:$bob_mail subject:\"Your Ritrovo digest\" \"$RUN_TAG\"")"
+    cleared="$(sql "SELECT COUNT(*) FROM pending_notifications WHERE user_id = '$bob_uid' AND payload->>'comment_id' = '${notice_comment:-$NO_UUID}'")"
+    marked="$(sql "SELECT COUNT(*) FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid' AND day = (now() AT TIME ZONE 'UTC')::date")"
+    if [ "$digests" = "1" ] && [ "$cleared" = "0" ] && [ "$marked" = "1" ]; then
+        ok "four cron calls, two of them at once, sent one digest, cleared the notice and marked the day sent"
+    else
+        bad "the digest is not once a day: $digests digest(s), $cleared notice(s) left, $marked marker(s)"
+    fi
 fi
 
 head_ "translations"
@@ -2030,7 +2230,7 @@ head_ "cleanup"
 # made.
 NO_ID="00000000-0000-0000-0000-000000000000"
 run_items="'${submitted_id:-$NO_ID}'"
-run_comments="'${reply_id:-$NO_ID}','${parent:-$NO_ID}'"
+run_comments="'${reply_id:-$NO_ID}','${parent:-$NO_ID}','${notice_comment:-$NO_ID}'"
 lookalikes() {
     sql "select (select count(*) from item where type='conference' and title like 'Verify Demo Conference%' and id not in ($run_items)) + (select count(*) from comment where body like '%Verify demo %' and id not in ($run_comments))"
 }
@@ -2047,7 +2247,7 @@ admin_delete() {
     done
 }
 # The reply before its parent.
-for id in $reply_id $parent; do
+for id in $reply_id $parent $notice_comment; do
     admin_delete DELETE "/api/v1/comment/$id"
 done
 if [ -n "$submitted_id" ]; then
@@ -2061,6 +2261,32 @@ elif [ "$left" = "0" ]; then
 else
     bad "$left of this run's conferences and comments are still in the demo after cleanup"
 fi
+# What the notice checks wrote: the three subscriptions, publisher_bob's
+# preference put back as it was, the digest claimed for him today, any notice
+# or queued job about this run's comment, and the mail it caused in Mailpit.
+if [ -n "$notify_subscribed" ]; then
+    sql "DELETE FROM user_subscriptions WHERE item_id = '$NOTIFY_CONF' AND user_id IN ('$alice_uid','$bob_uid','$carol_uid')" >/dev/null
+    if [ -n "$bob_mode_before" ]; then
+        sql "UPDATE ritrovo_notify_preference SET mode = '$bob_mode_before' WHERE user_id = '$bob_uid'" >/dev/null
+    else
+        sql "DELETE FROM ritrovo_notify_preference WHERE user_id = '$bob_uid'" >/dev/null
+    fi
+    sql "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid'" >/dev/null
+fi
+sql "DELETE FROM pending_notifications WHERE payload->>'comment_id' = '${notice_comment:-$NO_ID}'" >/dev/null
+sql "DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_notify' AND payload->>'comment_id' = '${notice_comment:-$NO_ID}'" >/dev/null
+if [ -n "${MAILPIT:-}" ]; then
+    curl -s -o /dev/null -X DELETE -G "$MAILPIT/api/v1/search" --data-urlencode "query=\"$RUN_TAG\""
+fi
+notify_left="$(sql "select (select count(*) from user_subscriptions where item_id = '${NOTIFY_CONF:-$NO_ID}' and user_id in ('${alice_uid:-$NO_ID}','${bob_uid:-$NO_ID}','${carol_uid:-$NO_ID}')) + (select count(*) from ritrovo_notify_digest_sent where user_id = '${bob_uid:-$NO_ID}') + (select count(*) from pending_notifications where payload->>'comment_id' = '${notice_comment:-$NO_ID}') + (select count(*) from plugin_queue where plugin_name = 'ritrovo_notify' and payload->>'comment_id' = '${notice_comment:-$NO_ID}')")"
+bob_mode_after="$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '${bob_uid:-$NO_ID}'")"
+mail_left="$(mailpit_count "\"$RUN_TAG\"" 2>/dev/null)"
+if [ "$notify_left" = "0" ] && [ "$bob_mode_after" = "${bob_mode_before:-}" ] && [ "${mail_left:-0}" = "0" ]; then
+    ok "the subscriptions, the preference, the digest marker, the stored notices and this run's mail in Mailpit are gone again"
+else
+    bad "the notice checks left $notify_left row(s), bob's preference '$bob_mode_after' (was '${bob_mode_before:-}'), and ${mail_left:-?} message(s) in Mailpit"
+fi
+
 lookalikes_after="$(lookalikes)"
 if [ -n "$lookalikes_before" ] && [ "$lookalikes_after" != "$lookalikes_before" ]; then
     bad "the cleanup deleted conferences or comments this run did not make ($lookalikes_before before, $lookalikes_after after)"
