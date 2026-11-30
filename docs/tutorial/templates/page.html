@@ -162,6 +162,21 @@
 {% endblock %}
 
 {% block footer %}
+{# The form ritrovo_notify's Subscribe toggle submits (STATUS P8). The toggle
+   is a view tap's output, and a view tap is given no CSRF token; this page is
+   the only template on an item page that has one, `csrf_token`, added for a
+   signed-in viewer (crates/kernel/src/routes/helpers.rs:429-431), the same one
+   the Log out form above posts. So the token and the conference travel in this
+   hidden form, and the toggle's button joins it through its `form` attribute
+   and names subscribe or unsubscribe in `formaction`. No JavaScript. Rendered
+   only for a signed-in viewer on a conference page; the plugin route checks the
+   rest (the member's own uid, the conference on Live). #}
+{% if viewer is defined and viewer.authenticated and csrf_token is defined and item is defined and item.type is defined and item.type == "conference" %}
+<form id="ritrovo-subscription-form" method="post" action="/user/{{ viewer.id }}/subscriptions/subscribe" hidden>
+    <input type="hidden" name="_token" value="{{ csrf_token }}">
+    <input type="hidden" name="item_id" value="{{ item.id }}">
+</form>
+{% endif %}
 <div class="site-footer">
     {% if footer_menu is defined and footer_menu %}
     <nav class="footer-nav" aria-label="Footer">

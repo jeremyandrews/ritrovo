@@ -100,8 +100,11 @@ fn the_kernel_installs_enables_and_loads_the_module() {
         // The module loaded at all, which is the check that the manifest's
         // `host_interfaces` covers what the compiled module imports: the kernel
         // builds this plugin's linker from that list and refuses a module that
-        // imports anything else. The list is `db` and `logging`, derived from
-        // the import section rather than from reading the source.
+        // imports anything else. The list is derived from the import section
+        // rather than from reading the source: `db` and `logging` as before,
+        // and since A12b `user-api` (the view tap's viewer, a commenter's
+        // name), `queue` (a notice per subscriber), `mail` (the notices) and
+        // `variables` (the site URL links in a mail start with).
         assert_eq!(
             compiled
                 .info
@@ -109,7 +112,7 @@ fn the_kernel_installs_enables_and_loads_the_module() {
                 .as_ref()
                 .map(|c| c.host_interfaces.clone())
                 .unwrap_or_default(),
-            ["db", "logging"]
+            ["db", "logging", "user-api", "queue", "mail", "variables"]
         );
     });
 }
@@ -125,7 +128,13 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
             .unwrap();
 
         let first = host::run_migrations(&pool, PLUGIN).await;
-        assert_eq!(first, ["migrations/001_create_pending_notifications.sql"]);
+        assert_eq!(
+            first,
+            [
+                "migrations/001_create_pending_notifications.sql",
+                "migrations/002_create_preference_and_digest_marker.sql",
+            ]
+        );
         assert_eq!(host::applied_migrations(&pool, PLUGIN).await, first);
 
         assert!(
@@ -853,5 +862,973 @@ fn an_anonymous_visitor_cannot_comment() {
             .execute(&pool)
             .await
             .unwrap();
+    });
+}
+
+// ===========================================================================
+// A12b: the toggle on the conference page (P8), the My Subscriptions tile
+// (D12), comment notices (37.6), the queue worker (P11) and the digest (P12).
+//
+// Every test below removes what it made before it returns: the accounts, the
+// subscriptions, the comments, the queued jobs, the stored notices, the digest
+// markers, the preference rows and the queued mail. `leftovers` is the check.
+// ===========================================================================
+
+use std::sync::Arc;
+
+use trovato_kernel::services::email::EmailService;
+use trovato_kernel::tap::{RequestState, UserContext};
+
+/// The front page item, as `demo/config/variable.site_front_page.yml` names it.
+const FRONT_PAGE: &str = "7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06";
+
+/// An email service whose transport is never used: nothing here drains the
+/// outbox, so every message a plugin sends stays a queued `mail_outbox` row
+/// the test can read, and the transport points at a port nothing listens on.
+fn outbox(pool: &sqlx::PgPool) -> Arc<EmailService> {
+    let transport = trovato_kernel::services::mail_transport::SmtpTransport::new(
+        "127.0.0.1",
+        9,
+        None,
+        None,
+        "none",
+    )
+    .expect("transport");
+    Arc::new(EmailService::new(
+        pool.clone(),
+        Arc::new(transport),
+        "ritrovo@example.test".to_string(),
+        "http://localhost:3000".to_string(),
+        trovato_kernel::config::MailConfig::default(),
+    ))
+}
+
+/// Dispatch one of this plugin's taps the way the kernel's background paths
+/// do: services with the email service attached.
+async fn dispatch_with_mail(
+    pool: &sqlx::PgPool,
+    email: &Arc<EmailService>,
+    tap: &str,
+    input: &str,
+) -> String {
+    let disp = host::dispatcher(PLUGIN);
+    let services =
+        host::services(pool, &disp, host::offline_client()).with_email(Arc::clone(email));
+    disp.dispatch_to_plugin(
+        tap,
+        input,
+        PLUGIN,
+        RequestState::new(UserContext::background(), services),
+    )
+    .await
+    .unwrap_or_else(|| panic!("{PLUGIN} did not answer {tap}"))
+    .output
+}
+
+/// The address the harness gave a member it created.
+async fn address_of(pool: &sqlx::PgPool, uid: Uuid) -> String {
+    sqlx::query_scalar("SELECT mail FROM users WHERE id = $1")
+        .bind(uid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The mail this plugin queued for one address: (subject, text body).
+async fn mail_to(pool: &sqlx::PgPool, address: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT subject, coalesce(text_body, '') FROM mail_outbox \
+         WHERE recipient = $1 AND category = 'plugin:ritrovo_notify' ORDER BY id",
+    )
+    .bind(address)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// This plugin's queued jobs for one conference, as payloads.
+async fn queued_for(pool: &sqlx::PgPool, item_id: Uuid) -> Vec<serde_json::Value> {
+    sqlx::query_scalar(
+        "SELECT payload FROM plugin_queue WHERE plugin_name = $1 \
+         AND payload->>'item_id' = $2 ORDER BY id",
+    )
+    .bind(PLUGIN)
+    .bind(item_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Subscribe a member directly, for a test that is not about the toggle.
+async fn subscribe(pool: &sqlx::PgPool, uid: Uuid, item_id: Uuid) {
+    sqlx::query("INSERT INTO user_subscriptions (user_id, item_id) VALUES ($1, $2)")
+        .bind(uid)
+        .bind(item_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn prefer_daily(pool: &sqlx::PgPool, uid: Uuid) {
+    sqlx::query("INSERT INTO ritrovo_notify_preference (user_id, mode) VALUES ($1, 'daily')")
+        .bind(uid)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A published comment, through the kernel's own model.
+async fn comment(
+    pool: &sqlx::PgPool,
+    item_id: Uuid,
+    author: Uuid,
+    body: &str,
+    status: i16,
+) -> serde_json::Value {
+    let comment = trovato_kernel::models::Comment::create(
+        pool,
+        trovato_kernel::models::CreateComment {
+            item_id,
+            parent_id: None,
+            author_id: author,
+            subject: None,
+            body: body.to_string(),
+            body_format: Some("plain_text".to_string()),
+            status: Some(status),
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::to_value(&comment).unwrap()
+}
+
+/// Remove everything a test made: its accounts and everything that hangs off
+/// them, its conferences and their comments, this plugin's queued jobs for
+/// them, and the mail queued for the accounts.
+async fn clean_up(pool: &sqlx::PgPool, users: &[Uuid], items: &[Uuid]) {
+    for item in items {
+        sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = $1 AND payload->>'item_id' = $2")
+            .bind(PLUGIN)
+            .bind(item.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM pending_notifications WHERE item_id = $1")
+            .bind(item)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM comment WHERE item_id = $1")
+            .bind(item)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM item WHERE id = $1")
+            .bind(item)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    for user in users {
+        let address = address_of(pool, *user).await;
+        sqlx::query("DELETE FROM mail_outbox WHERE recipient = $1")
+            .bind(&address)
+            .execute(pool)
+            .await
+            .unwrap();
+        for statement in [
+            "DELETE FROM pending_notifications WHERE user_id = $1",
+            "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = $1",
+            "DELETE FROM ritrovo_notify_preference WHERE user_id = $1",
+            "DELETE FROM user_subscriptions WHERE user_id = $1",
+            "DELETE FROM user_mail_preference WHERE user_id = $1",
+            "DELETE FROM comment WHERE author_id = $1",
+        ] {
+            sqlx::query(statement)
+                .bind(user)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    let left = leftovers(pool, users, items).await;
+    assert_eq!(left, 0, "the test left {left} row(s) behind");
+}
+
+/// Rows anywhere this suite writes that still name a test's accounts or
+/// conferences.
+async fn leftovers(pool: &sqlx::PgPool, users: &[Uuid], items: &[Uuid]) -> i64 {
+    let users: Vec<Uuid> = users.to_vec();
+    let items: Vec<Uuid> = items.to_vec();
+    let item_text: Vec<String> = items.iter().map(Uuid::to_string).collect();
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM users WHERE id = ANY($1)) \
+              + (SELECT count(*) FROM user_subscriptions WHERE user_id = ANY($1) OR item_id = ANY($2)) \
+              + (SELECT count(*) FROM pending_notifications WHERE user_id = ANY($1) OR item_id = ANY($2)) \
+              + (SELECT count(*) FROM ritrovo_notify_digest_sent WHERE user_id = ANY($1)) \
+              + (SELECT count(*) FROM ritrovo_notify_preference WHERE user_id = ANY($1)) \
+              + (SELECT count(*) FROM comment WHERE item_id = ANY($2) OR author_id = ANY($1)) \
+              + (SELECT count(*) FROM item WHERE id = ANY($2)) \
+              + (SELECT count(*) FROM plugin_queue WHERE plugin_name = 'ritrovo_notify' \
+                   AND payload->>'item_id' = ANY($3))",
+    )
+    .bind(&users)
+    .bind(&items)
+    .bind(&item_text)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The hidden form Ritrovo's `page.html` renders for the toggle, from a page.
+fn subscription_form(html: &str) -> &str {
+    let start = html
+        .find(r#"id="ritrovo-subscription-form""#)
+        .unwrap_or_else(|| panic!("no subscription form on the page: {html}"));
+    &html[start..]
+}
+
+/// P8. A member sees Subscribe on a Live conference's own page, presses it,
+/// and the page then offers Unsubscribe. The button is the view tap's, the
+/// token is the page's: the post goes exactly where a browser would send it.
+#[test]
+fn a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscribe() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference = host::create_conference(
+            &pool,
+            &items,
+            "Toggle Conf",
+            None,
+            serde_json::json!({ "field_start_date": "2027-09-01" }),
+        )
+        .await;
+        let (cookies, uid) = app.login_as_new_member(&[]).await;
+
+        let page = app.get(&format!("/item/{}", conference.id), &cookies).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(page.body.contains(">Subscribe</button>"), "{}", page.body);
+        assert!(
+            page.body
+                .contains(r#"form="ritrovo-subscription-form" formaction="/user/"#),
+            "the button does not submit the page's form: {}",
+            page.body
+        );
+        let form = subscription_form(&page.body);
+        assert!(
+            form.contains(&format!(r#"name="item_id" value="{}""#, conference.id)),
+            "{form}"
+        );
+        let token = hidden(form, "_token");
+
+        // The browser submits the hidden form to the button's formaction, with
+        // the button's own name and value.
+        let posted = app
+            .post_form(
+                &subscribe_path(uid),
+                &format!("_token={token}&item_id={}&return=item", conference.id),
+                &cookies,
+            )
+            .await;
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        assert!(
+            posted.body.contains("now subscribed to Toggle Conf"),
+            "{}",
+            posted.body
+        );
+        assert!(
+            posted.body.contains(&format!(
+                r#"<a href="/item/{}" class="ritrovo-back">Back to Toggle Conf</a>"#,
+                conference.id
+            )),
+            "{}",
+            posted.body
+        );
+        assert_eq!(rows(&pool, uid, conference.id).await, 1);
+
+        let page = app.get(&format!("/item/{}", conference.id), &cookies).await;
+        assert!(page.body.contains(">Unsubscribe</button>"), "{}", page.body);
+        assert!(
+            page.body.contains("You follow this conference."),
+            "{}",
+            page.body
+        );
+        assert!(!page.body.contains(">Subscribe</button>"), "{}", page.body);
+
+        // And back again, from the same place.
+        let token = hidden(subscription_form(&page.body), "_token");
+        let posted = app
+            .post_form(
+                &unsubscribe_path(uid),
+                &format!("_token={token}&item_id={}&return=item", conference.id),
+                &cookies,
+            )
+            .await;
+        assert!(
+            posted.body.contains("no longer subscribed"),
+            "{}",
+            posted.body
+        );
+        assert_eq!(rows(&pool, uid, conference.id).await, 0);
+
+        clean_up(&pool, &[uid], &[conference.id]).await;
+    });
+}
+
+/// P8. A visitor is offered a sign in link and nothing that would refuse them:
+/// no button, and no form carrying a token.
+#[test]
+fn a_visitor_sees_a_sign_in_link_and_no_subscribe_control() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference = host::create_conference(
+            &pool,
+            &items,
+            "Visitor Conf",
+            None,
+            serde_json::json!({ "field_start_date": "2027-09-02" }),
+        )
+        .await;
+
+        let page = app.get(&format!("/item/{}", conference.id), "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            page.body.contains(&format!(
+                r#"href="/user/login?destination=/item/{}">Sign in to subscribe"#,
+                conference.id
+            )),
+            "{}",
+            page.body
+        );
+        assert!(
+            !page.body.contains("ritrovo-subscribe__button"),
+            "{}",
+            page.body
+        );
+        assert!(
+            !page.body.contains("ritrovo-subscription-form"),
+            "{}",
+            page.body
+        );
+
+        clean_up(&pool, &[], &[conference.id]).await;
+    });
+}
+
+/// P8. A conference off Live shows no toggle, even to someone who may read
+/// it, and a post naming it writes nothing.
+#[test]
+fn the_toggle_is_refused_off_live() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let curated = host::create_conference(
+            &pool,
+            &items,
+            "Curated Toggle Conf",
+            Some(host::CURATED_STAGE),
+            serde_json::json!({ "field_start_date": "2027-09-03" }),
+        )
+        .await;
+        let (cookies, uid) = app.login_as_new_member(&[]).await;
+        let admin = app.login_as_new_admin().await;
+        let admin_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM users WHERE is_admin AND name LIKE 'ritrovo-test-admin-%' ORDER BY created DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // An administrator may read it; the view tap still offers nothing.
+        let page = app.get(&format!("/item/{}", curated.id), &admin).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(page.body.contains("Curated Toggle Conf"), "{}", page.body);
+        assert!(!page.body.contains("ritrovo-subscribe"), "{}", page.body);
+
+        // A member posting to subscribe anyway is refused and nothing is written.
+        let list = app.get(&list_path(uid), &cookies).await;
+        let token = token_from(&list.body);
+        let posted = app
+            .post_form(
+                &subscribe_path(uid),
+                &format!("_token={token}&item_id={}&return=item", curated.id),
+                &cookies,
+            )
+            .await;
+        assert_eq!(posted.status, 404, "{}", posted.body);
+        assert!(
+            posted.body.contains("could not be found"),
+            "{}",
+            posted.body
+        );
+        assert_eq!(rows(&pool, uid, curated.id).await, 0);
+
+        clean_up(&pool, &[uid, admin_id], &[curated.id]).await;
+    });
+}
+
+/// D12. The front page lists the viewing member's own subscriptions, and only
+/// theirs; a visitor sees no tile at all.
+#[test]
+fn the_front_page_tile_lists_the_viewing_members_own_subscriptions() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        // The front page item is seed content, outside the config set. It is
+        // imported from its own file through the kernel's config importer,
+        // and removed again only if this test is what put it there.
+        let front: Uuid = FRONT_PAGE.parse().unwrap();
+        let existed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM item WHERE id = $1)")
+            .bind(front)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if !existed {
+            let dir =
+                std::env::temp_dir().join(format!("ritrovo-front-{}", Uuid::now_v7().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let name = format!("item.{FRONT_PAGE}.yml");
+            std::fs::copy(
+                host::repo_root()
+                    .join("demo/config/seed-content")
+                    .join(&name),
+                dir.join(&name),
+            )
+            .unwrap();
+            let storage = trovato_kernel::config_storage::DirectConfigStorage::new(pool.clone());
+            trovato_kernel::config_storage::yaml::import_config(&storage, &pool, &dir, false)
+                .await
+                .unwrap_or_else(|e| panic!("import the front page item: {e:#}"));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let mine = host::create_conference(
+            &pool,
+            &items,
+            "Followed Tile Conf",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let theirs = host::create_conference(
+            &pool,
+            &items,
+            "Someone Elses Tile Conf",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let (cookies, uid) = app.login_as_new_member(&[]).await;
+        let (other_cookies, other) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, uid, mine.id).await;
+        subscribe(&pool, other, theirs.id).await;
+
+        let page = app.get(&format!("/item/{FRONT_PAGE}"), &cookies).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let start = page
+            .body
+            .find("tile--my_subscriptions")
+            .unwrap_or_else(|| panic!("no My Subscriptions tile for a member: {}", page.body));
+        let tile = &page.body[start..];
+        let tile = &tile[..tile.find("</div>\n</div>").unwrap_or(tile.len())];
+        assert!(
+            tile.contains(&format!(
+                r#"<a href="/item/{}">Followed Tile Conf</a>"#,
+                mine.id
+            )),
+            "{tile}"
+        );
+        assert!(!tile.contains("Someone Elses Tile Conf"), "{tile}");
+        assert!(
+            tile.contains(&format!(r#"href="/user/{uid}/subscriptions""#)),
+            "{tile}"
+        );
+
+        let page = app
+            .get(&format!("/item/{FRONT_PAGE}"), &other_cookies)
+            .await;
+        assert!(
+            page.body.contains("Someone Elses Tile Conf"),
+            "{}",
+            page.body
+        );
+        assert!(!page.body.contains("Followed Tile Conf"), "{}", page.body);
+
+        let page = app.get(&format!("/item/{FRONT_PAGE}"), "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            !page.body.contains("tile--my_subscriptions"),
+            "{}",
+            page.body
+        );
+
+        clean_up(&pool, &[uid, other], &[mine.id, theirs.id]).await;
+        if !existed {
+            sqlx::query("DELETE FROM item WHERE id = $1")
+                .bind(front)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    });
+}
+
+/// 37.6. A comment posted through the kernel's own route queues one notice per
+/// subscriber, and none for the commenter or for anyone not subscribed.
+#[test]
+fn a_comment_queues_one_notice_per_subscriber_and_none_for_the_commenter() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::enable_comments(&app.state, &pool).await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference =
+            host::create_conference(&pool, &items, "Noticed Conf", None, serde_json::json!({}))
+                .await;
+        let (commenter_cookies, commenter) = app.login_as_new_member(&[]).await;
+        let (_, first) = app.login_as_new_member(&[]).await;
+        let (_, second) = app.login_as_new_member(&[]).await;
+        let (_, bystander) = app.login_as_new_member(&[]).await;
+        for uid in [commenter, first, second] {
+            subscribe(&pool, uid, conference.id).await;
+        }
+
+        let page = app
+            .get(&format!("/item/{}", conference.id), &commenter_cookies)
+            .await;
+        let start = page
+            .body
+            .find(r#"id="comment-form""#)
+            .expect("a comment form");
+        let html = &page.body[start..];
+        let posted = app
+            .post_form(
+                &format!("/api/item/{}/comments", conference.id),
+                &format!(
+                    "_token={}&_form_build_id={}&parent_id=&body=Is+there+a+student+discount%3F",
+                    hidden(html, "_token"),
+                    hidden(html, "_form_build_id")
+                ),
+                &commenter_cookies,
+            )
+            .await;
+        assert!(
+            posted.location.contains("comment=posted"),
+            "{} {}",
+            posted.status,
+            posted.location
+        );
+
+        let jobs = queued_for(&pool, conference.id).await;
+        let mut recipients: Vec<String> = jobs
+            .iter()
+            .map(|job| job["user_id"].as_str().unwrap().to_string())
+            .collect();
+        recipients.sort();
+        let mut expected = vec![first.to_string(), second.to_string()];
+        expected.sort();
+        assert_eq!(recipients, expected, "{jobs:?}");
+        let comment_id: Uuid = sqlx::query_scalar("SELECT id FROM comment WHERE item_id = $1")
+            .bind(conference.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for job in &jobs {
+            assert_eq!(job["comment_id"], comment_id.to_string(), "{job}");
+            assert_eq!(job["kind"], "comment", "{job}");
+        }
+
+        clean_up(
+            &pool,
+            &[commenter, first, second, bystander],
+            &[conference.id],
+        )
+        .await;
+    });
+}
+
+/// 37.6. A comment held for moderation, or one on a conference off Live,
+/// queues nothing: a notice never reveals what a member could not read.
+#[test]
+fn an_unpublished_comment_or_a_conference_off_live_queues_nothing() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let live = host::create_conference(
+            &pool,
+            &items,
+            "Held Comment Conf",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let incoming = host::create_conference(
+            &pool,
+            &items,
+            "Incoming Comment Conf",
+            Some(host::INCOMING_STAGE),
+            serde_json::json!({}),
+        )
+        .await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, reader) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, reader, live.id).await;
+        subscribe(&pool, reader, incoming.id).await;
+
+        let email = outbox(&pool);
+        let held = comment(&pool, live.id, author, "awaiting moderation", 0).await;
+        let output =
+            dispatch_with_mail(&pool, &email, "tap_comment_insert", &held.to_string()).await;
+        assert!(output.contains(r#""queued":0"#), "{output}");
+        let hidden_stage = comment(&pool, incoming.id, author, "on an internal stage", 1).await;
+        let output = dispatch_with_mail(
+            &pool,
+            &email,
+            "tap_comment_insert",
+            &hidden_stage.to_string(),
+        )
+        .await;
+        assert!(output.contains(r#""queued":0"#), "{output}");
+        assert!(queued_for(&pool, live.id).await.is_empty());
+        assert!(queued_for(&pool, incoming.id).await.is_empty());
+
+        clean_up(&pool, &[author, reader], &[live.id, incoming.id]).await;
+    });
+}
+
+/// P11. The worker mails an "each comment" member at once, naming the
+/// conference and the comment, and stores the notice for a "daily digest"
+/// member without mailing them.
+#[test]
+fn the_worker_mails_each_comment_members_now_and_stores_the_digest_members_notice() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference =
+            host::create_conference(&pool, &items, "Worker Conf", None, serde_json::json!({}))
+                .await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, now_member) = app.login_as_new_member(&[]).await;
+        let (_, daily_member) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, now_member, conference.id).await;
+        subscribe(&pool, daily_member, conference.id).await;
+        prefer_daily(&pool, daily_member).await;
+
+        let email = outbox(&pool);
+        let posted = comment(&pool, conference.id, author, "Is the venue step free?", 1).await;
+        dispatch_with_mail(&pool, &email, "tap_comment_insert", &posted.to_string()).await;
+        let jobs = queued_for(&pool, conference.id).await;
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        for job in &jobs {
+            let output =
+                dispatch_with_mail(&pool, &email, "tap_queue_worker", &job.to_string()).await;
+            let expected = if job["user_id"] == now_member.to_string() {
+                "mailed"
+            } else {
+                "stored"
+            };
+            assert!(output.contains(expected), "{job} -> {output}");
+        }
+
+        let mail = mail_to(&pool, &address_of(&pool, now_member).await).await;
+        assert_eq!(mail.len(), 1, "{mail:?}");
+        assert_eq!(mail[0].0, "New comment on Worker Conf");
+        assert!(
+            mail[0].1.contains("commented on Worker Conf"),
+            "{}",
+            mail[0].1
+        );
+        assert!(
+            mail[0].1.contains("Is the venue step free?"),
+            "{}",
+            mail[0].1
+        );
+        assert!(
+            mail[0].1.contains(&format!(
+                "/item/{}#comment-{}",
+                conference.id,
+                posted["id"].as_str().unwrap()
+            )),
+            "{}",
+            mail[0].1
+        );
+        assert!(
+            mail_to(&pool, &address_of(&pool, daily_member).await)
+                .await
+                .is_empty()
+        );
+        assert!(
+            mail_to(&pool, &address_of(&pool, author).await)
+                .await
+                .is_empty()
+        );
+
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pending_notifications WHERE user_id = $1 AND item_id = $2 AND NOT sent",
+        )
+        .bind(daily_member)
+        .bind(conference.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, 1);
+
+        // A job whose comment has since been unpublished says nothing.
+        sqlx::query("UPDATE comment SET status = 0 WHERE item_id = $1")
+            .bind(conference.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let output =
+            dispatch_with_mail(&pool, &email, "tap_queue_worker", &jobs[0].to_string()).await;
+        assert!(output.contains("dropped"), "{output}");
+
+        clean_up(&pool, &[author, now_member, daily_member], &[conference.id]).await;
+    });
+}
+
+/// P12. Stored notices from before today go out as one digest a day, listing
+/// each, and are cleared; two cron runs at once send one mail; a run that
+/// finds nothing sends nothing; a notice whose conference left Live is
+/// dropped, never mailed.
+#[test]
+fn the_digest_batches_clears_and_is_sent_once_under_overlapping_cron_runs() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let first = host::create_conference(
+            &pool,
+            &items,
+            "Digest Conf One",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let second = host::create_conference(
+            &pool,
+            &items,
+            "Digest Conf Two",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let pulled = host::create_conference(
+            &pool,
+            &items,
+            "Digest Conf Pulled",
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, reader) = app.login_as_new_member(&[]).await;
+        let (_, idle) = app.login_as_new_member(&[]).await;
+        for conference in [&first, &second, &pulled] {
+            subscribe(&pool, reader, conference.id).await;
+        }
+        prefer_daily(&pool, reader).await;
+        prefer_daily(&pool, idle).await;
+
+        let email = outbox(&pool);
+        for (conference, body) in [
+            (&first, "First digest comment"),
+            (&second, "Second digest comment"),
+            (&pulled, "Comment on a pulled conference"),
+        ] {
+            let posted = comment(&pool, conference.id, author, body, 1).await;
+            dispatch_with_mail(&pool, &email, "tap_comment_insert", &posted.to_string()).await;
+            for job in queued_for(&pool, conference.id).await {
+                let output =
+                    dispatch_with_mail(&pool, &email, "tap_queue_worker", &job.to_string()).await;
+                assert!(output.contains("stored"), "{output}");
+            }
+        }
+        let reader_address = address_of(&pool, reader).await;
+
+        // Stored today: not yet. The digest is the day before's notices.
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        assert!(mail_to(&pool, &reader_address).await.is_empty());
+
+        // Yesterday's, now, and one conference has left Live since.
+        sqlx::query(
+            "UPDATE pending_notifications SET created = created - 86400 WHERE user_id = $1",
+        )
+        .bind(reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE item SET stage_id = $1::uuid WHERE id = $2")
+            .bind(host::INCOMING_STAGE)
+            .bind(pulled.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Two runs at once, as the kernel's timer and /cron/{key} could be.
+        let (a, b) = tokio::join!(
+            dispatch_with_mail(&pool, &email, "tap_cron", "{}"),
+            dispatch_with_mail(&pool, &email, "tap_cron", "{}"),
+        );
+        let mail = mail_to(&pool, &reader_address).await;
+        assert_eq!(
+            mail.len(),
+            1,
+            "one digest, not one per run: {a} {b} {mail:?}"
+        );
+        assert_eq!(mail[0].0, "Your Ritrovo digest: 2 new comments");
+        let body = &mail[0].1;
+        assert!(
+            body.contains("Digest Conf One") && body.contains("First digest comment"),
+            "{body}"
+        );
+        assert!(
+            body.contains("Digest Conf Two") && body.contains("Second digest comment"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("Digest Conf Pulled"),
+            "a conference off Live reached a digest: {body}"
+        );
+        assert!(!body.contains("pulled conference"), "{body}");
+
+        // Cleared, the pulled one included, and marked sent for today.
+        let stored: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pending_notifications WHERE user_id = $1")
+                .bind(reader)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 0);
+        let marked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ritrovo_notify_digest_sent WHERE user_id = $1",
+        )
+        .bind(reader)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marked, 1);
+
+        // A third run, and a member with nothing stored: nothing more is sent.
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        assert_eq!(mail_to(&pool, &reader_address).await.len(), 1);
+        assert!(
+            mail_to(&pool, &address_of(&pool, idle).await)
+                .await
+                .is_empty()
+        );
+
+        clean_up(
+            &pool,
+            &[author, reader, idle],
+            &[first.id, second.id, pulled.id],
+        )
+        .await;
+    });
+}
+
+/// P11. The preference is the member's to set, from their own page, and the
+/// page states it.
+#[test]
+fn a_member_chooses_the_daily_digest_on_their_subscriptions_page() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        let (cookies, uid) = app.login_as_new_member(&[]).await;
+
+        let page = app.get(&list_path(uid), &cookies).await;
+        assert!(
+            page.body.contains(r#"value="each" checked"#),
+            "each comment is the default: {}",
+            page.body
+        );
+        assert!(!page.body.contains("Nothing is emailed"), "{}", page.body);
+
+        let start = page.body.find("ritrovo-preference-form").unwrap();
+        let token = hidden(&page.body[start..], "_token");
+        let posted = app
+            .post_form(
+                &format!("/user/{uid}/subscriptions/preference"),
+                &format!("_token={token}&mode=daily"),
+                &cookies,
+            )
+            .await;
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        assert!(posted.body.contains("one mail a day"), "{}", posted.body);
+        assert!(
+            posted.body.contains(r#"value="daily" checked"#),
+            "{}",
+            posted.body
+        );
+        let mode: String =
+            sqlx::query_scalar("SELECT mode FROM ritrovo_notify_preference WHERE user_id = $1")
+                .bind(uid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(mode, "daily");
+
+        // Anything but the two choices is refused and changes nothing.
+        let token = hidden(
+            &posted.body[posted.body.find("ritrovo-preference-form").unwrap()..],
+            "_token",
+        );
+        let refused = app
+            .post_form(
+                &format!("/user/{uid}/subscriptions/preference"),
+                &format!("_token={token}&mode=hourly"),
+                &cookies,
+            )
+            .await;
+        assert_eq!(refused.status, 422, "{}", refused.body);
+
+        clean_up(&pool, &[uid], &[]).await;
     });
 }

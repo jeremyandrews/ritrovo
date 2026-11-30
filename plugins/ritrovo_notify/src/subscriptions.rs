@@ -31,37 +31,26 @@
 //! while `raw_sql = true`. It is still the right declaration, because it is the
 //! one an auditor reads. `FRICTION.md`, `G-PLUGIN-CANNOT-READ-BACK-AN-INSERT`.
 //!
-//! # Why the toggle is not on the conference page
+//! # Where the toggle is
 //!
-//! It cannot be, on this kernel, and it takes two gaps together to make that
-//! true. Each is survivable alone.
+//! On the conference page, as of A12b: `tap_item_view` renders it and the
+//! conference template places it (`crate::view`). Every Subscribe and
+//! Unsubscribe button posts here, the conference page's included, and this
+//! page answers with the outcome in words and a link back to the conference,
+//! since a plugin route cannot redirect (FRICTION.md,
+//! `G-PLUGIN-RESPONSE-CANNOT-REDIRECT`). `?conference={uuid}` still renders the
+//! toggle for one conference on this page.
 //!
-//! - The item template's context does not carry the viewer. The kernel builds
-//!   a fresh context with seven keys — `item`, `children`, `referenced_items`,
-//!   `reverse_references`, `safe_urls`, `active_language`, `text_direction` —
-//!   and renders `elements/item--conference.html` from it. The viewer is loaded
-//!   for that request and used for access control, and is never put in the
-//!   context. So a template cannot tell a signed-in visitor from an anonymous
-//!   one, and a Subscribe control rendered there would be shown to everyone
-//!   including the visitors it would refuse. `G-ITEM-TEMPLATE-HAS-NO-VIEWER`.
-//! - `tap_item_view` *does* know the viewer, through `current-user-id` on the
-//!   user host interface. But its output is appended into `children`, the same
-//!   string the kernel fills with a generic dump of every scalar field, and
-//!   Ritrovo's conference template does not render `children` for exactly that
-//!   reason. There is no handle on the plugin half alone, so a view tap's
-//!   output is invisible on the page it would be for.
-//!   `G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT`.
+//! # The delivery preference
 //!
-//! So the control lives on this plugin's own page, which is authenticated, and
-//! every response states the resulting state in words. The way a member reaches
-//! it is the user menu: `tap_menu`'s entry is gated on a permission no
-//! anonymous visitor holds, and the kernel filters the menu it renders to what
-//! the viewer may open. An anonymous visitor is therefore never shown a control
-//! that would refuse them, which is the rule this design exists to keep.
+//! The page also holds how the member hears about new comments on what they
+//! follow: each comment as it is posted (the default) or one daily digest.
+//! `PATH_PREFERENCE` stores it; `crate::notices` reads it.
 
 use trovato_sdk::host;
 use trovato_sdk::types::{ApiRequest, ApiResponse, LIVE_STAGE_UUID};
 
+use crate::notices::{self, Mode};
 use crate::web;
 
 /// The member's own list. `{uid}` is a path parameter the kernel extracts.
@@ -73,10 +62,13 @@ pub const PATH_SUBSCRIBE: &str = "/user/{uid}/subscriptions/subscribe";
 /// Where the Unsubscribe form posts.
 pub const PATH_UNSUBSCRIBE: &str = "/user/{uid}/subscriptions/unsubscribe";
 
+/// Where the delivery preference form posts.
+pub const PATH_PREFERENCE: &str = "/user/{uid}/subscriptions/preference";
+
 /// One row of the member's list.
-struct Row {
-    item_id: String,
-    title: String,
+pub struct Row {
+    pub item_id: String,
+    pub title: String,
 }
 
 /// What a write did, so the page can say it.
@@ -86,6 +78,8 @@ enum Outcome {
     AlreadySubscribed(String),
     NotSubscribed(String),
     NoSuchConference,
+    PreferenceSaved(Mode),
+    NoSuchPreference,
     Failed,
 }
 
@@ -108,6 +102,13 @@ impl Outcome {
             Self::NoSuchConference => {
                 "That conference could not be found. It may have been removed.".to_string()
             }
+            Self::PreferenceSaved(Mode::Each) => {
+                "Saved. You will get a mail for each new comment.".to_string()
+            }
+            Self::PreferenceSaved(Mode::Daily) => {
+                "Saved. You will get one mail a day listing new comments.".to_string()
+            }
+            Self::NoSuchPreference => "Choose one of the two options.".to_string(),
             Self::Failed => {
                 "Your subscriptions could not be changed. Please try again.".to_string()
             }
@@ -117,7 +118,7 @@ impl Outcome {
     /// The CSS class, so a failure does not read like a success.
     fn class(&self) -> &'static str {
         match self {
-            Self::NoSuchConference | Self::Failed => "ritrovo-errors",
+            Self::NoSuchConference | Self::NoSuchPreference | Self::Failed => "ritrovo-errors",
             _ => "ritrovo-saved",
         }
     }
@@ -126,6 +127,7 @@ impl Outcome {
     fn status(&self) -> u16 {
         match self {
             Self::NoSuchConference => 404,
+            Self::NoSuchPreference => 422,
             Self::Failed => 500,
             _ => 200,
         }
@@ -160,6 +162,19 @@ pub fn subscribe(request: &ApiRequest) -> ApiResponse {
 /// Unsubscribe the signed-in member from one conference.
 pub fn unsubscribe(request: &ApiRequest) -> ApiResponse {
     write(request, false)
+}
+
+/// Store how the member hears about new comments.
+pub fn set_preference(request: &ApiRequest) -> ApiResponse {
+    let Some(uid) = own_uid(request) else {
+        return refused();
+    };
+    let outcome = match Mode::parse(&web::field(&request.body, "mode")) {
+        None => Outcome::NoSuchPreference,
+        Some(mode) if notices::set_preference(&uid, mode) => Outcome::PreferenceSaved(mode),
+        Some(_) => Outcome::Failed,
+    };
+    rendered(&uid, request, None, outcome)
 }
 
 /// The body both writes share.
@@ -256,7 +271,7 @@ fn refused() -> ApiResponse {
 /// a conference the member may not see. The row stays in the table: the
 /// kernel's cascade is what removes it when the item is really deleted, and a
 /// conference pulled back to an internal stage may well come back.
-fn list(user_id: &str) -> Vec<Row> {
+pub fn list(user_id: &str) -> Vec<Row> {
     let raw = match host::query_raw(
         "SELECT s.item_id::text AS item_id, i.title \
          FROM user_subscriptions s \
@@ -317,7 +332,7 @@ fn conference_title(item_id: &str) -> Option<String> {
 }
 
 /// Whether this member already subscribes to this conference.
-fn is_subscribed(user_id: &str, item_id: &str) -> bool {
+pub fn is_subscribed(user_id: &str, item_id: &str) -> bool {
     let Ok(raw) = host::query_raw(
         "SELECT 1 AS present FROM user_subscriptions \
          WHERE user_id = $1::uuid AND item_id = $2::uuid",
@@ -379,8 +394,9 @@ fn page(uid: &str, token: &str, focus: Option<&str>, outcome: Option<&Outcome>) 
     {
         let subscribed = rows.iter().any(|row| row.item_id == item_id);
         html.push_str(&format!(
-            r#"<div class="ritrovo-subscription-toggle"><h2>{title}</h2>{form}</div>"#,
+            r#"<div class="ritrovo-subscription-toggle"><h2>{title}</h2>{form}<p><a href="/item/{id}" class="ritrovo-back">Back to {title}</a></p></div>"#,
             title = web::escape(&title),
+            id = web::escape(item_id),
             form = toggle_form(uid, token, item_id, subscribed, "this conference"),
         ));
     }
@@ -402,14 +418,32 @@ fn page(uid: &str, token: &str, focus: Option<&str>, outcome: Option<&Outcome>) 
         html.push_str("</ul>");
     }
 
-    html.push_str(
-        r#"<p class="form-help">You will be told here when a conference you follow changes its
-dates, its venue or its call for papers. Nothing is emailed: a plugin on this
-release has no way to send mail to a site's own member, so the notification
-list is the deliverable and the digest is not built.</p>"#,
-    );
+    html.push_str(&preference_form(uid, token, notices::preference(uid)));
 
     html
+}
+
+/// How the member hears about new comments on the conferences they follow.
+///
+/// Two radio buttons and a Save button, posted as a plain form. The current
+/// choice is checked, so the form states it.
+fn preference_form(uid: &str, token: &str, current: Mode) -> String {
+    let checked = |mode: Mode| if mode == current { " checked" } else { "" };
+    format!(
+        r#"<form method="post" action="{action}" class="ritrovo-preference-form" id="notification-preference">
+<input type="hidden" name="_token" value="{token}">
+<fieldset>
+<legend>When someone comments on a conference you follow</legend>
+<p><label><input type="radio" name="mode" value="each"{each}> Mail me each comment as it is posted</label></p>
+<p><label><input type="radio" name="mode" value="daily"{daily}> Mail me one daily digest instead</label></p>
+</fieldset>
+<button type="submit">Save</button>
+</form>"#,
+        action = web::escape(&PATH_PREFERENCE.replace("{uid}", uid)),
+        token = web::escape(token),
+        each = checked(Mode::Each),
+        daily = checked(Mode::Daily),
+    )
 }
 
 /// One Subscribe or Unsubscribe button, as a form that needs no JavaScript.

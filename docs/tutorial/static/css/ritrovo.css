@@ -752,3 +752,22 @@ a:hover { color: var(--rt-accent); text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* The Subscribe toggle on a conference page (ritrovo_notify, STATUS P8): the
+   state in words, then the button, then the member's own list. */
+.conf-detail__subscribe { margin: var(--rt-space-4) 0; }
+.ritrovo-subscribe {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--rt-space-3);
+    padding: var(--rt-space-3) var(--rt-space-4);
+    background: var(--rt-accent-soft); border: 1px solid var(--rt-border);
+    border-radius: var(--rt-radius);
+}
+.ritrovo-subscribe p { margin: 0; }
+.ritrovo-subscribe__button {
+    padding: var(--rt-space-2) var(--rt-space-4); border: 0;
+    border-radius: var(--rt-radius-pill); background: var(--rt-accent);
+    color: var(--rt-accent-text); font-weight: 600; cursor: pointer;
+}
+.ritrovo-subscribe__button:focus-visible { outline: 3px solid var(--rt-text-strong); outline-offset: 2px; }
+.ritrovo-subscribe__manage { font-size: var(--rt-font-small); }
+.ritrovo-preference-form fieldset { border: 1px solid var(--rt-border); border-radius: var(--rt-radius); padding: var(--rt-space-4); }

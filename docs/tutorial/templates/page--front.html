@@ -19,10 +19,17 @@
      card on /it/ links the Italian page. It is drawn here, as the page's main
      listing, instead of under the header;
    - the SIDEBAR region's tiles (CFPs closing soon, this month, the topic cloud,
-     recent comments, and My Subscriptions for a signed-in member) are laid out
-     as a grid under it rather than as a column beside it. Their bodies are
-     ritrovo_importer's cron output (plugins/ritrovo_importer/src/tiles.rs),
-     built when a gather_query tile rendered nothing; STATUS row D12 moves them.
+     recent comments) are laid out as a grid under it rather than as a column
+     beside it. Their bodies are ritrovo_importer's cron output
+     (plugins/ritrovo_importer/src/tiles.rs);
+   - My Subscriptions leads that grid for a signed-in member (STATUS D12): the
+     member's own conferences. A kernel tile cannot hold one member's list (a
+     custom_html body is one string for everybody, and a tile template is given
+     no viewer, crates/kernel/src/services/tile.rs:316-319), so it is
+     ritrovo_notify's tap_item_view output for this page's item, which runs as
+     the viewer, taken out of `plugin_output` between its
+     `<!--ritrovo-my-subscriptions-->` markers and shown only when `viewer`
+     says the reader is signed in.
 
    The section headings are the only interface text this file carries, in both
    of the site's languages, because a UI string in a language other than the
@@ -52,9 +59,15 @@
     </section>
     {% endif %}
 
-    {% if sidebar_tiles is defined and sidebar_tiles %}
+    {% set my_subscriptions = "" %}
+    {% if viewer is defined and viewer.authenticated %}
+    {% set subscription_parts = plugin_output | default(value="") | split(pat="<!--ritrovo-my-subscriptions-->") %}
+    {% if subscription_parts | length == 3 %}{% set my_subscriptions = subscription_parts[1] %}{% endif %}
+    {% endif %}
+    {% if my_subscriptions or (sidebar_tiles is defined and sidebar_tiles) %}
     <section class="front__tiles" aria-label="{% if italian %}In evidenza{% else %}At a glance{% endif %}">
-        {{ sidebar_tiles | safe }} {# SAFE: kernel tile render pipeline output #}
+        {{ my_subscriptions | safe }} {# SAFE: ritrovo_notify's own markup, every value escaped by the plugin #}
+        {% if sidebar_tiles is defined %}{{ sidebar_tiles | safe }}{% endif %} {# SAFE: kernel tile render pipeline output #}
     </section>
     {% endif %}
 </div>
