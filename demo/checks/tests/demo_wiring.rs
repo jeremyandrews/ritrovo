@@ -45,6 +45,7 @@ const TUTORIAL_TEMPLATES: &[&str] = &[
     "elements/item--page.html",
     "elements/item--speaker.html",
     "elements/tile--gather_query--front_upcoming.html",
+    "form/container.html",
     "includes/topics.html",
     "gather/includes/conf-card.html",
     "gather/query--ritrovo.all_speakers.html",
@@ -424,6 +425,7 @@ fn the_conference_type_declares_the_fields_the_templates_and_importer_use() {
         "field_city",
         "field_country",
         "field_online",
+        "field_has_cfp",
         "field_cfp_url",
         "field_cfp_end_date",
         "field_description",
@@ -431,21 +433,25 @@ fn the_conference_type_declares_the_fields_the_templates_and_importer_use() {
         "field_venue_photos",
         "field_schedule_pdf",
         "field_speakers",
+        "field_topics",
         "field_language",
         "field_source_id",
         "field_editor_notes",
     ] {
         assert!(
-            conference.contains(field),
+            conference.contains(&format!("field_name: {field}")),
             "the conference type does not declare {field}"
         );
     }
-    // Deliberately absent: the kernel has no category-reference field kind, and
-    // declaring topics as anything else puts a widget on the edit form that
-    // replaces the uuid array with a string on save.
+    // Topics are a reference to the `topics` category (STATUS 29.1), the kind
+    // whose value is the uuid array the importer, the seeds and the gathers
+    // already use. Declared as anything else, a form save would write a
+    // string over the array.
     assert!(
-        !conference.contains("field_name: field_topics"),
-        "field_topics must not be declared; see the comment in the type file"
+        conference.contains(
+            "field_name: field_topics\n      field_type:\n        CategoryReference: topics\n"
+        ),
+        "field_topics must be a CategoryReference to the topics category"
     );
 
     let speaker = read("demo/config/item_type.speaker.yml");

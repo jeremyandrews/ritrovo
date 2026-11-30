@@ -170,6 +170,17 @@ the AI configuration: `G-ITEM-REFERENCES-CARRY-NO-URL` and
 (`crates/plugin-sdk/src/types.rs:1049-1160`), so the item links on
 `ritrovo_notify`'s subscriptions page keep `/item/{id}` in every language.
 
+**A12a, 2026-11-30, same revision.** Building STATUS 29.1, 34.2, D1, 36.3 and
+D23 exercised four entries, now shown by a test or a `verify-demo.sh` check:
+`G-NO-CATEGORY-REFERENCE-FIELD-KIND` (exercised: `field_topics` is declared
+with it), `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS`, `G-NO-FILE-CONFIG-ENTITY`
+and `G-CONFIG-IMPORT-NEVER-PROMOTES-A-FILE` are **FIXED at main a611404**, and
+`G-ITEM-ROUTE-DOES-NOT-RESOLVE-CATEGORY-TAGS` is **FIXED for category reference
+fields**. Three new entries, found doing the work, all Low:
+`G-VISIBLE-WHEN-HAS-NO-NOT-EMPTY`, `G-ADD-ANOTHER-LABEL-IS-ONE-STRING`,
+`G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT` and
+`G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT`, at the end of the findings.
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -229,6 +240,16 @@ interval shorter than the TTL, or entries with no TTL that the refill replaces),
 or `list()` falls back to the database when the cache is cold, as `get_or_load`
 does. Ritrovo has no workaround and adds none: the host test is unchanged, and it
 can flake on a CI runner whose access suite outlives the TTL.
+
+Seen twice more on CI at `a611404` (A12a), on two different tests, each about a
+minute into the access suite. Run 46424473510:
+`trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`,
+whose `list_content_types` came back empty. Run 46429301033:
+`the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor`,
+where `/item/{id}/edit` answered 404 `{"code":"not_found","message":"content type
+not found"}`, the cache-only `get()` (`type_registry.rs:422`) on the same window.
+So it is not one test's problem: whichever test runs in the window fails. Neither
+test was changed.
 
 ### G-ITEM-INSERT-OUTPUT-DISCARDED: **[Medium, NEW]** the kernel runs `tap_item_insert` after the insert and throws away whatever it returns, including an error
 
@@ -972,7 +993,20 @@ tracking via Redis polling").
 **Recommendation.** An executor for named operations (stage publish, reindex, alias
 regeneration) that reports through the existing progress record.
 
-### G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS: **[Low, NEW]** form AJAX is for administrators, and conditional fields do not exist
+### G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS: **[FIXED at main a611404]** form AJAX is for administrators, and conditional fields do not exist
+
+**Fixed by Trovato `65cf830` (B71.4), exercised in A12a.** `/system/ajax` takes
+any user who may open the form, with a rotating CSRF header
+(`crates/kernel/src/routes/item_form.rs:593`, "Add another" built by `add_another`
+at `:676`), and a field may carry `settings.visible_when`
+(`crates/plugin-sdk/src/types.rs:319`, rendered by `visible_when_wrapper`,
+`crates/kernel/src/content/form.rs:554`, applied on save by `is_visible`,
+`crates/kernel/src/content/submission.rs:129`). As an editor:
+`the_cfp_fields_show_only_while_the_cfp_switch_is_ticked` and
+`an_editor_adds_another_speaker_and_gets_topic_suggestions`
+(`plugins/ritrovo_access/tests/ritrovo_access_host.rs`), and `verify-demo.sh`
+(STATUS 36.3). What follows is the entry as written.
+
 
 `POST /system/ajax` requires `require_admin` and runs with
 `RequestState::without_services`, so a `tap_form_ajax` handler has no database
@@ -1029,9 +1063,11 @@ Otherwise correct the three files in the kernel.
 a tag picker on the item forms (`crates/kernel/src/content/form.rs:466`) backed by
 an autocomplete endpoint (`crates/kernel/src/routes/api_v1.rs:394`), and resolved
 tags in an item template's context (`crates/kernel/src/routes/item.rs:625-656`).
-Ritrovo's `conference` type still does not declare `field_topics`; declaring it
-with this kind is STATUS 29.1, buildable and not built. What follows is the entry
-as written.
+**Exercised in A12a.** `field_topics` is declared as `CategoryReference: topics`
+(`demo/config/item_type.conference.yml`); its tag picker, autocomplete, save and
+`referenced_tags` are asserted by
+`the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor`
+and `verify-demo.sh` (STATUS 29.1). What follows is the entry as written.
 
 
 `FieldType` has twelve variants and none of them is taxonomic: `Text`, `TextLong`,
@@ -1121,7 +1157,15 @@ and saving through it collapses the array (`G-FORM-SAVE-DROPS-...`, above).
 add-another the AJAX layer already has, collect indexed inputs into an array, and
 validate the count on save.
 
-### G-NO-FILE-CONFIG-ENTITY: **[Medium, NEW]** a configuration set cannot ship a file, so a demo cannot show an image without a human uploading one
+### G-NO-FILE-CONFIG-ENTITY: **[FIXED at main a611404]** a configuration set cannot ship a file, so a demo cannot show an image without a human uploading one
+
+**Fixed by Trovato `ecb1eca` (B72.2), exercised in A12a.** `file.<uuid>.yml`
+(`ConfigFile`, `crates/kernel/src/config_storage/mod.rs:175`), validated as an
+upload is (`crates/kernel/src/config_storage/yaml.rs:2080`). Ritrovo ships four
+(`demo/config/seed-content/file.0193a5a0-0007-*.yml`); `verify-demo.sh` finds
+them imported, Permanent and served byte for byte on their item pages
+(STATUS 34.2). What follows is the entry as written.
+
 
 Config import handles thirteen entity types in dependency order
 (`crates/kernel/src/config_storage/yaml.rs:51-65`) and none of them is a file. An
@@ -1136,7 +1180,14 @@ header (`routes/file.rs:60-80`).
 **Recommendation.** A `file` config entity that carries its bytes, or a CLI
 `file import` that takes a path and a uuid.
 
-### G-CONFIG-IMPORT-NEVER-PROMOTES-A-FILE: **[Medium, NEW]** a file referenced by imported configuration stays temporary and is deleted six hours later
+### G-CONFIG-IMPORT-NEVER-PROMOTES-A-FILE: **[FIXED at main a611404]** a file referenced by imported configuration stays temporary and is deleted six hours later
+
+**Fixed by Trovato `c578da4` (B72.1) and `ecb1eca` (B72.2), exercised in A12a
+for shipped files.** A file config entity is stored `Permanent`, and
+`verify-demo.sh` reads `status = 1` for all four Ritrovo ships after the
+bootstrap's import. Not exercised: promotion of an uploaded temporary file that
+an imported item names. What follows is the entry as written.
+
 
 Uploads land as `FileStatus::Temporary` and are promoted only by
 `promote_file_ids`, called from the admin content routes and nowhere else
@@ -1154,7 +1205,17 @@ Trovato site only by a human using the admin form.
 **Recommendation.** Promote files referenced by imported items, the way the admin
 routes do.
 
-### G-ITEM-ROUTE-DOES-NOT-RESOLVE-CATEGORY-TAGS: **[Medium, NEW]** an item template can print a topic's uuid and nothing else
+### G-ITEM-ROUTE-DOES-NOT-RESOLVE-CATEGORY-TAGS: **[FIXED for category reference fields at main a611404]** an item template can print a topic's uuid and nothing else
+
+**Fixed by Trovato `8e810b0` (B72.3), exercised in A12a.** A `CategoryReference`
+field's tags reach the item template as `referenced_tags`
+(`crates/kernel/src/routes/item.rs:625`), and the conference page's topic pills
+are drawn from it (`docs/tutorial/templates/elements/item--conference.html`),
+checked by `verify-demo.sh`. The tag's `url` is null for Ritrovo's topics, so the
+pill falls back to `/topics/{slug}`. The topic breadcrumb still uses the
+generated `includes/topics.html`, so that file stays. What follows is the entry
+as written.
+
 
 The item route resolves forward `RecordReference` targets into `referenced_items`
 and computes `reverse_references` for every referring type
@@ -3169,6 +3230,97 @@ the kernel stops queuing.
 **Recommendation.** Queue the job only when `embedding_model()` resolves, as the
 backfill does; the backfill picks up anything saved before a provider was
 switched on.
+
+### G-VISIBLE-WHEN-HAS-NO-NOT-EMPTY: **[Low, NEW]** a conditional field can only compare another field with one value
+
+`VisibleWhen` is `{field, equals}` and nothing else
+(`crates/plugin-sdk/src/types.rs:319-326`), compared by equality in
+`is_visible` (`crates/kernel/src/content/submission.rs:137`) and in
+`static/js/form-states.js` (`update`, the `===` against
+`data-visible-when-equals`). There is no "not empty", "not equals" or "any of".
+
+**Impact for Ritrovo.** Story 36.3 asks that the CFP fields appear once an editor
+starts entering CFP information, which is a condition on a field being filled in.
+It cannot be said, so the type carries a Boolean the brief does not have,
+`field_has_cfp`, that the importer sets, a migration backfilled
+(`plugins/ritrovo_importer/migrations/005_backfill_has_cfp.sql`) and an editor
+ticks.
+
+**Blocks.** Nothing now; 36.3 is done with the extra field.
+
+**Recommendation.** An operator on `visible_when`, at least `filled` and
+`not_equals`, applied the same way on render and on save.
+
+### G-ADD-ANOTHER-LABEL-IS-ONE-STRING: **[Low, NEW]** "Add another" says the same thing on every multi-value field
+
+The button is written by `templates/form/container.html:22` as
+`{{ t(s="Add another") }}`, and the form element carries no label of its own for
+it. A container element is rendered through `form/container.html` and no
+narrower template (`crates/kernel/src/theme/engine.rs:1553`), so a theme cannot
+override one field's container either.
+
+**Impact for Ritrovo.** The brief's "Add another speaker" needs a copy of the
+kernel's whole `form/container.html`
+(`docs/tutorial/templates/form/container.html`) that branches on the field name.
+`the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label`
+fails the day the kernel's copy changes.
+
+**Blocks.** Nothing; 36.3 is done with the override.
+
+**Recommendation.** A per-field label in the field's `settings` (for example
+`add_another_label`), or a template suggestion per field name
+(`form/container--{name}.html`).
+
+### G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT: **[Low, NEW]** without JavaScript, a field hidden by `visible_when` cannot be shown until the form is saved
+
+`visible_when_wrapper` renders the wrapper with the HTML `hidden` attribute when
+the stored values make the condition false
+(`crates/kernel/src/content/form.rs:564-566`). Only `form-states.js` ever removes
+it. A browser without JavaScript honours `hidden`, so an editor who ticks the
+controlling checkbox sees nothing appear; the field shows only after a save and
+reopen, which is two round trips for one edit. The server side is right: the save
+applies the rule to what was posted.
+
+**Impact for Ritrovo.** The conference edit form works without JavaScript, in two
+saves when a CFP is first added. Ritrovo's own submission form, which it renders
+itself, leaves its CFP wrapper visible and lets `form-states.js` hide it.
+
+**Blocks.** Nothing; recorded so the no-JavaScript claim in `docs/FORMS.md` is
+exact.
+
+**Recommendation.** Render the wrapper visible and let the script hide it, or
+add a `<noscript>` style that shows every `[data-visible-when-field]`.
+
+The same kernel behaviour has a second edge. A save with the controlling box
+unticked keeps the stored values of the fields it hides, whatever was posted for
+them (`crates/kernel/src/content/submission.rs:129-137`). That is right for a
+field typed into while hidden. It is wrong for a value that should stop
+counting: an editor who unticks "This conference has a call for papers" would
+leave the old CFP stored and advertised. `ritrovo_cfp`'s presave tap empties
+both CFP fields when `field_has_cfp` is false; the kernel offers no setting for
+"clear when hidden".
+
+### G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT: **[Low, NEW]** without JavaScript, a reference or tag field's value cannot be chosen or changed
+
+The record reference widget, which the kernel also uses for `CategoryReference`
+fields, posts its value from a hidden input
+(`templates/form/widget--record_reference.html:5`). The text box the editor sees
+has an `id` and no `name` (`:6-18`), so nothing typed into it is posted;
+`static/js/record-ref.js` is what copies a chosen suggestion's id into the
+hidden input. Without JavaScript the form still saves and keeps every value it
+already holds, and an editor cannot add a topic or a speaker, or change one.
+"Add another" adds its empty slot on the server, but the slot cannot be filled.
+
+**Impact for Ritrovo.** The conference edit form saves without JavaScript, but
+choosing a new topic or speaker on it needs the script. Ritrovo's own submission
+form lists topics as checkboxes, which need none.
+
+**Blocks.** Nothing on the brief's list; recorded so the no-JavaScript claims in
+`docs/FORMS.md` are exact.
+
+**Recommendation.** Give the text box a name and resolve a typed label on the
+server when the hidden input is empty (one exact match, else a field error), or
+render a `<select>` inside `<noscript>` for small targets such as a category.
 
 ## No-friction findings (surfaces that just worked)
 

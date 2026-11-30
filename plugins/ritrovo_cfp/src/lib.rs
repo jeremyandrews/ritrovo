@@ -136,6 +136,17 @@ pub fn date_complaint(cfp_end_date: Option<&str>, end_date: Option<&str>) -> Opt
 ///
 /// It logs, naming the conference and both dates, and changes nothing.
 ///
+/// # The one thing it does change
+///
+/// A conference saved with "This conference has a call for papers" unticked
+/// (`field_has_cfp` false) keeps no CFP. The kernel's edit form does not save
+/// a field `visible_when` hides, so unticking the box leaves the old address
+/// and deadline stored, and the page, the badge and the open CFP listings would
+/// go on advertising a call the editor just said there is none of. This tap
+/// empties both. Only an explicit "no" does it: a conference that never had
+/// the switch (one written before it existed, or through the API without it)
+/// keeps its CFP.
+///
 /// Clamping the CFP date to the end date was the other candidate and is worse:
 /// the dates are each individually usable, so the plugin does not know which of
 /// the two the editor mistyped, and silently rewriting one of them would turn a
@@ -163,6 +174,16 @@ pub fn tap_item_presave(input: serde_json::Value) -> serde_json::Value {
             .map(str::to_string)
     };
 
+    if cfp_switched_off(fields) {
+        let held = |key: &str| read(key).is_some_and(|v| !v.is_empty());
+        if held("field_cfp_url") || held("field_cfp_end_date") {
+            return serde_json::json!({
+                "fields": {"field_cfp_url": "", "field_cfp_end_date": ""}
+            });
+        }
+        return serde_json::json!({});
+    }
+
     if let Some(complaint) = date_complaint(
         read("field_cfp_end_date").as_deref(),
         read("field_end_date").as_deref(),
@@ -181,6 +202,20 @@ pub fn tap_item_presave(input: serde_json::Value) -> serde_json::Value {
     // Nothing modified. An empty object is the "no changes" answer: the kernel
     // merges the `fields` it finds, and there are none.
     serde_json::json!({})
+}
+
+/// Whether the item says, in so many words, that it has no call for papers.
+/// Absent is not "no".
+fn cfp_switched_off(fields: Option<&serde_json::Value>) -> bool {
+    let Some(value) = fields.and_then(|f| f.get("field_has_cfp")) else {
+        return false;
+    };
+    match value.get("value").unwrap_or(value) {
+        serde_json::Value::Bool(on) => !on,
+        serde_json::Value::String(s) => matches!(s.as_str(), "0" | "false"),
+        serde_json::Value::Number(n) => n.as_i64() == Some(0),
+        _ => false,
+    }
 }
 
 // ─── The conference assistant ────────────────────────────────────────
@@ -505,6 +540,44 @@ mod tests {
             },
         }));
         assert_eq!(wrapped, serde_json::json!({}));
+    }
+
+    #[test]
+    fn with_the_switch_off_the_presave_tap_empties_the_cfp() {
+        for off in [
+            serde_json::json!(false),
+            serde_json::json!("0"),
+            serde_json::json!({"value": false}),
+        ] {
+            let out = __inner_tap_item_presave(serde_json::json!({
+                "item_type": "conference",
+                "fields": {
+                    "field_has_cfp": off,
+                    "field_cfp_url": "https://example.test/cfp",
+                    "field_cfp_end_date": "2027-03-01",
+                },
+            }));
+            assert_eq!(
+                out,
+                serde_json::json!({"fields": {"field_cfp_url": "", "field_cfp_end_date": ""}}),
+                "switch {off}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_switch_on_or_absent_the_presave_tap_keeps_the_cfp() {
+        for fields in [
+            serde_json::json!({"field_has_cfp": true, "field_cfp_url": "https://example.test/cfp"}),
+            serde_json::json!({"field_cfp_url": "https://example.test/cfp"}),
+            serde_json::json!({"field_has_cfp": false}),
+        ] {
+            let out = __inner_tap_item_presave(serde_json::json!({
+                "item_type": "conference",
+                "fields": fields,
+            }));
+            assert_eq!(out, serde_json::json!({}), "{fields}");
+        }
     }
 
     #[test]

@@ -35,6 +35,14 @@
 
 {% block head %}
 <link rel="stylesheet" href="/static/css/ritrovo.css">
+{# The kernel's conditional-field script, for ritrovo_forms' submission form
+   (STATUS 36.3): its CFP inputs carry the kernel's data-visible-when-*
+   attributes, and a plugin-served page has no way to ask for a script, so the
+   page that wraps it loads it on that path. Without JavaScript the inputs are
+   simply shown. The kernel's own forms load it themselves. #}
+{% if current_path is defined and current_path is containing("/conferences/submit") %}
+<script src="/static/js/form-states.js" defer></script>
+{% endif %}
 {% endblock %}
 
 {% block header %}

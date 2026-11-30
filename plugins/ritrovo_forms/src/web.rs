@@ -22,6 +22,17 @@ pub fn field(body: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Every value posted under `name`, percent-decoded, in the order posted.
+///
+/// For the one control that posts a name more than once on purpose: a group of
+/// checkboxes sharing a name, one pair per ticked box.
+pub fn fields(body: &str, name: &str) -> Vec<String> {
+    pairs(body)
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value)
+        .collect()
+}
+
 /// Whether `name` was posted at all, whatever its value.
 ///
 /// An unchecked checkbox posts nothing, so presence is the answer rather than
@@ -166,6 +177,12 @@ mod tests {
     #[test]
     fn field_decodes_the_key_too() {
         assert_eq!(field("a%5Fb=yes", "a_b"), "yes");
+    }
+
+    #[test]
+    fn fields_reads_every_value_of_a_repeated_name_in_order() {
+        assert_eq!(fields("t=a&x=1&t=b%20c&t=", "t"), vec!["a", "b c", ""]);
+        assert!(fields("x=1", "t").is_empty());
     }
 
     #[test]

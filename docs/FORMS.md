@@ -78,26 +78,80 @@ input for `field_logo`, and a CSRF token in a hidden `_token` field. The form
 posts `application/x-www-form-urlencoded` to its own URL and works with
 JavaScript switched off.
 
-### What it cannot do, and what that costs
+### Topics, the CFP switch and "Add another speaker" (A12a)
 
-Three of the brief's fields do not survive this form, and it is worth being
-precise about why, because they fail for three different reasons.
+All three are configuration too; the only template is a one-line label change.
+
+**`field_topics` is a tag picker.** The type declares it as
+`CategoryReference: topics` with `cardinality: -1`, so the form renders one
+autocomplete box per topic (`field_topics[0]`, `field_topics[1]`, …) backed by
+`/api/v1/tags/autocomplete?category=topics`. Typing "Dev" suggests DevOps. The
+stored value is a JSON array of tag ids, the shape the importer always wrote, so
+no migration was needed. The kernel validates the value on every write path: a
+value that is not a topic is not stored. The conference page renders its topic
+pills from `referenced_tags.field_topics`, the terms the kernel resolved for the
+field.
+
+**The CFP fields show only while "This conference has a call for papers" is
+ticked.** `field_has_cfp` is a Boolean; `field_cfp_url` and `field_cfp_end_date`
+carry `settings.visible_when: {field: field_has_cfp, equals: "1"}`. The kernel
+wraps each in a `{field}--when-wrapper` div and `form-states.js` shows and hides
+it as the box is ticked. The importer ticks the switch on every conference it
+writes with a CFP, and migration `005_backfill_has_cfp.sql` ticks it on the ones
+already imported, so no existing CFP is hidden behind an unticked box.
+
+**"Add another speaker".** `field_speakers` renders one autocomplete per speaker
+plus an empty slot, and an "Add another" button that posts to the kernel's
+`/system/ajax` and appends the next slot, built on the server. The button's label
+is one string for every multi-value field in the kernel, so Ritrovo overrides
+`form/container.html` (`docs/tutorial/templates/form/container.html`) to say
+"Add another speaker" on `field_speakers` and nothing else; a host test fails if
+the override drifts from the kernel's template anywhere but that label
+(`G-ADD-ANOTHER-LABEL-IS-ONE-STRING`).
+
+**Unticking the switch withdraws the CFP.** The kernel keeps a hidden field's
+stored value on a save, so unticking the box alone would leave the old address
+and deadline advertised. `ritrovo_cfp`'s presave tap empties both whenever
+`field_has_cfp` is false, and the page, the badge and the open-CFP listings drop
+the conference.
+
+**With JavaScript off** the form still saves, and keeps every value it already
+holds, but it can do less:
+- **Topics and speakers cannot be added or changed.** The kernel's reference
+  widget posts a hidden input holding the id; the text box the editor types into
+  has no `name`, so nothing typed there reaches the server. The script that
+  turns a chosen suggestion into an id is the only way to set one
+  (`G-REFERENCE-WIDGET-NEEDS-JAVASCRIPT`). The empty speaker slot is on the page,
+  and cannot be filled.
+- **The CFP fields need a second save.** The kernel renders their wrapper with
+  `hidden="hidden"` whenever the switch is off, so an editor ticks the box,
+  saves, and then sees the CFP fields on the reopened form
+  (`G-CONDITIONAL-FIELD-STAYS-HIDDEN-WITHOUT-JAVASCRIPT`).
+
+The listing's topic filter on `/conferences` is a GET form and needs no script at
+all, and the submission form's topics are checkboxes (section 3).
+
+### What it could not do through 0.103, and what that cost
+
+Kept as the record of why the tests below are written the way they are. Every
+gap in this subsection has since been fixed in the kernel and exercised here.
+
+Three of the brief's fields did not survive this form, and they failed for three
+different reasons.
 
 **`field_topics` is not on the form at all.** The brief wants a multi-value
 category reference. When this was written the kernel had no taxonomic field kind
 (`G-NO-CATEGORY-REFERENCE-FIELD-KIND`), and as `Text` the field would have
 rendered a one-line box over a JSON array, so it was left undeclared. The kernel
 has had `FieldType::CategoryReference`, with a tag picker on its forms, since
-Trovato `8e810b0` (B72.3); declaring the field with it is STATUS row 29.1,
-buildable and not built. The value is still written, read and queried — the topic
-gathers match on it — it simply has no widget.
+Trovato `8e810b0` (B72.3); A12a declared the field with it (STATUS row 29.1).
 
 **`field_speakers` and `field_venue_photos` render one widget each, over an
 array.** Both declare `cardinality: -1`, which is what the brief means and what
 the config format records, and **nothing in the kernel reads it**: no form
 renders a second widget, no submit handler collects one, nothing validates a
-count (`G-CARDINALITY-IS-INERT`). The brief's "Add another speaker" is not
-buildable here, and is not attempted.
+count (`G-CARDINALITY-IS-INERT`). The kernel has since read it, and A12a
+added "Add another speaker" on top (STATUS row 36.3).
 
 **And then saving destroys all three.** This is the part that matters most and
 is easiest to miss. `ItemSubmission::from_form` builds a **fresh** field map out
@@ -143,8 +197,19 @@ kernel rich text is administrator-only in practice. New finding:
 
 - `the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor`
   — an editor gets 200, every declared field has a widget (one per value for the
-  two multi-value fields), `field_topics` has none, and the page loads
-  `block-editor.js`.
+  multi-value fields), `field_topics` is a topics autocomplete showing the
+  stored term's name, the page loads `block-editor.js`, and a save of two topics
+  round-trips to the stored array, the reopened form and the page's pills.
+- `the_cfp_fields_show_only_while_the_cfp_switch_is_ticked` — the wrappers carry
+  the `visible_when` markup and `hidden` exactly while the switch is off.
+- `unticking_the_cfp_switch_on_the_edit_form_withdraws_the_cfp_from_the_page`
+  (`plugins/ritrovo_cfp/tests/ritrovo_cfp_host.rs`) — the stored CFP is emptied
+  and the page shows no link and no badge.
+- `an_editor_adds_another_speaker_and_gets_topic_suggestions` — as an editor,
+  `/system/ajax` appends the next speaker slot and the tags autocomplete answers;
+  the text box the editor types into posts nothing, which is why the
+  no-JavaScript path cannot choose a reference.
+- `the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label`.
 - `saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render`
   — posts the form as a browser would, with `_token`, `_form_build_id` and
   `name[i]` values, and asserts that `field_topics`, `field_speakers` and
@@ -275,7 +340,7 @@ router and a real Redis session, every POST sent as a browser sends one:
 
 ## 3. Submit a Conference
 
-**Three steps, state on the server, and no JavaScript anywhere in it.**
+**Three steps, state on the server, and no JavaScript it depends on.**
 
 A signed-in member submits a conference at `/conferences/submit`. Step 1 is what
 a conference is: name, website, dates, where, and whether it is online. Step 2 is
@@ -293,8 +358,9 @@ open http://127.0.0.1:3000/conferences/submit
 
 `scripts/verify-demo.sh` drives the same three steps on every demo run, as that
 same user, with the token in the body and no header. If it passes, the form works
-with JavaScript switched off — which is not a separate check, because there is no
-JavaScript in it to switch off.
+with JavaScript switched off. The only script on the page is the kernel's
+`form-states.js`, which shows and hides the CFP fields; without it they are
+always shown, and nothing else changes.
 
 ### Where the answers live between steps
 
@@ -326,20 +392,40 @@ retune, so a plugin squatting there breaks on a release that does either. New
 finding: `G-NO-FORM-STATE-HOST-API`, whose recommendation is that the kernel
 should own this rather than each plugin reinventing it.
 
+### Topics and the CFP switch on step 2 (A12a)
+
+Step 2 opens with "This conference has a call for papers". The CFP URL and close
+date sit in a wrapper marked with the same `data-visible-when-field` and
+`data-visible-when-equals` attributes the kernel's conditional script reads, and
+the page loads `form-states.js` from the site template, so with JavaScript on
+they appear as the box is ticked. The wrapper is **never** rendered hidden: with
+JavaScript off the fields are simply there, and the server keeps the CFP values
+only when the box is ticked. **Behavior change:** a CFP URL or date posted with
+the box unticked is dropped rather than stored. A draft saved before the switch
+existed that already holds a CFP reads as ticked.
+
+Topics are a list of checkboxes, one per term in the topics vocabulary with its
+parent path ("Programming › Rust"), read from `category_tag` at request time. The
+chosen ids are stored as the JSON array a `CategoryReference` field holds. A
+posted id that is not a topic is refused with "Choose topics from the list." on
+step 2, and again on confirm. Checkboxes rather than autocomplete because the
+form has no script of its own and the list is short, and because the kernel's
+autocomplete cannot choose anything without JavaScript; the conference edit
+form, where the kernel supplies the widget, has the autocomplete.
+
+The list is read once per request. If it cannot be read, step 2 stores nothing
+and answers 503, and the page carries the topics already chosen as hidden inputs,
+so trying again keeps them.
+
 ### What step 2 does not ask for, and why the review says so
 
 **No logo.** A plugin cannot accept a file: there is no file host interface, and
 `tap_api` hands over a body string rather than a parsed multipart request.
 `G-FILE-NO-HOST-API`.
 
-**No topics.** There is nothing to collect into yet: the `conference` type does
-not declare `field_topics`. The kernel's `CategoryReference` field kind (Trovato
-`8e810b0`) is what it would be declared with; that is STATUS row 29.1, buildable
-and not built.
-
-The review step says both out loud, and says an editor adds them afterwards. A
-form that quietly omits two of the things the brief promised reads as an
-unfinished form; one that says why reads as a considered one.
+The review step says so out loud, and says an editor adds it afterwards. A form
+that quietly omits something the brief promised reads as an unfinished form; one
+that says why reads as a considered one.
 
 ### Where the CFP rule is enforced
 
@@ -396,6 +482,7 @@ moderation reads as a submission that was lost.
 - `a_cfp_closing_after_the_conference_is_refused_on_step_two`, and correctable
   afterwards;
 - `going_back_to_step_one_keeps_the_answers_and_the_draft`.
+- `with_the_cfp_switch_off_no_cfp_is_kept_and_a_topic_must_be_a_term`.
 
 Plus the step-by-step walkthrough in `scripts/verify-demo.sh`, which runs against
 the real demo.
@@ -512,11 +599,7 @@ Named so that their absence is a decision on the record rather than an oversight
 | The brief asks for | Why it is not here |
 | :- | :- |
 | `tap_form_alter` altering the edit form | `G-FORM-TAPS-UNREACHABLE` |
-| Topic autocomplete against the category tree | STATUS 29.1, not built (the kernel's `CategoryReference` kind, `8e810b0`, has it) |
-| "Add another speaker" | `G-CARDINALITY-IS-INERT`, `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS` |
-| Conditional CFP fields via AJAX | `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS` |
 | A logo on the submission form | `G-FILE-NO-HOST-API` |
-| Topics on the submission form | STATUS 29.1, not built |
 | Form state owned by the kernel | `G-NO-FORM-STATE-HOST-API` |
 | Avatar upload | `G-FILE-NO-HOST-API` |
 | Bio with a WYSIWYG | `G-NO-TEXT-FORMAT-HOST-API` |
@@ -524,7 +607,7 @@ Named so that their absence is a decision on the record rather than an oversight
 | Redirect to login for anonymous | `G-PLUGIN-ROUTE-NO-HEADERS` |
 | A submitted conference firing taps | `G-ITEM-API-BYPASSES-ITEM-SERVICE` |
 | A Subscribe toggle on the conference page | `G-ITEM-TEMPLATE-HAS-NO-VIEWER` + `G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT` |
-| An AJAX subscribe toggle | `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS` |
+| An AJAX subscribe toggle | STATUS 37.3, not built |
 | A notification-preference field on the profile | `G-USER-PROFILE-NOT-EXTENSIBLE`, and nothing would read it |
 | An avatar beside a comment | `G-FILE-NO-HOST-API`; the profile A6 built has a bio and no avatar |
 

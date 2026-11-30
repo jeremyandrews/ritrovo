@@ -24,11 +24,24 @@
 //!   there is no file host interface, and `tap_api` hands over a body string
 //!   rather than a parsed multipart request. `G-FILE-NO-HOST-API`. The review
 //!   step says so rather than leaving a reader wondering.
-//! - **Topics.** No field is collected, because the `conference` type does not
-//!   declare `field_topics` yet. The kernel has had a taxonomic field kind since
-//!   Trovato `8e810b0` (B72.3, `FieldType::CategoryReference`, with a tag picker
-//!   on its forms); declaring the field with it is STATUS row 29.1, buildable and
-//!   not built. Until then an editor adds topics after the conference lands.
+//! - **Topics** are collected on step 2 as a list of checkboxes, one per term
+//!   of the `topics` category, read from the kernel's tag tables. `field_topics`
+//!   is a `CategoryReference` (STATUS 29.1), so it is stored as the kernel
+//!   stores one: a JSON array of tag uuid strings. The insert below is raw SQL
+//!   and the kernel's value check never sees it, so every posted id is checked
+//!   against the category here first. Checkboxes rather than the kernel's tag
+//!   autocomplete because this form must work with JavaScript off, and the
+//!   autocomplete is a script over a hidden input.
+//! - **The CFP switch.** Step 2 asks "this conference has a call for papers"
+//!   first, and the two CFP inputs follow it in a wrapper carrying the same
+//!   `data-visible-when-*` attributes the kernel's conditional fields use, so
+//!   the kernel's own `form-states.js` shows them only while the box is ticked
+//!   (STATUS 36.3). The script is loaded by Ritrovo's `page.html` on this
+//!   path, so the HTML here carries none. Unlike the kernel's form, the wrapper
+//!   is never rendered `hidden`: without JavaScript nothing would ever show it
+//!   again, so there it is simply a visible part of the form. The rule is the
+//!   kernel's either way: with the box unticked the CFP values are not stored,
+//!   whatever was posted.
 //! - **Landing on Incoming.** Nothing in the kernel moves an item to a
 //!   non-default stage, and nothing honours the stage marked default on create.
 //!   The insert binds `stage_id` in its own SQL, which is what
@@ -74,9 +87,12 @@ pub struct Answers {
     pub city: String,
     pub country: String,
     pub online: bool,
+    pub has_cfp: bool,
     pub cfp_url: String,
     pub cfp_end_date: String,
     pub description: String,
+    /// `topics` tag uuids, in the order the form lists them.
+    pub topics: Vec<String>,
 }
 
 impl Answers {
@@ -92,10 +108,29 @@ impl Answers {
     }
 
     /// Read the step-2 answers out of a posted body, keeping the rest.
+    ///
+    /// The CFP values count only while the switch is ticked, which is the
+    /// kernel's `visible_when` rule: a hidden field is not saved. Topics are the
+    /// ticked boxes, each once; [`topics_are_known`] checks them against the
+    /// category before anything is stored.
     fn read_step2(&mut self, body: &str) {
-        self.cfp_url = web::normalize(&web::field(body, "cfp_url"));
-        self.cfp_end_date = web::normalize(&web::field(body, "cfp_end_date"));
+        self.has_cfp = web::present(body, "has_cfp");
+        if self.has_cfp {
+            self.cfp_url = web::normalize(&web::field(body, "cfp_url"));
+            self.cfp_end_date = web::normalize(&web::field(body, "cfp_end_date"));
+        } else {
+            self.cfp_url.clear();
+            self.cfp_end_date.clear();
+        }
         self.description = web::normalize(&web::field(body, "description"));
+        // Each once, in the order posted. The set keeps this linear in the
+        // number of values posted, however many that is.
+        let mut seen = std::collections::HashSet::new();
+        self.topics = web::fields(body, "topic")
+            .into_iter()
+            .map(|topic| topic.trim().to_ascii_lowercase())
+            .filter(|topic| !topic.is_empty() && seen.insert(topic.clone()))
+            .collect();
     }
 
     /// As stored between steps.
@@ -108,9 +143,11 @@ impl Answers {
             "city": self.city,
             "country": self.country,
             "online": self.online,
+            "has_cfp": self.has_cfp,
             "cfp_url": self.cfp_url,
             "cfp_end_date": self.cfp_end_date,
             "description": self.description,
+            "topics": self.topics,
         })
     }
 
@@ -135,9 +172,25 @@ impl Answers {
                 .get("online")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            // A draft saved before the switch existed has CFP values and no
+            // switch: holding a CFP is what the switch says, so it reads as on.
+            has_cfp: value
+                .get("has_cfp")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_else(|| !text("cfp_url").is_empty() || !text("cfp_end_date").is_empty()),
             cfp_url: text("cfp_url"),
             cfp_end_date: text("cfp_end_date"),
             description: text("description"),
+            topics: value
+                .get("topics")
+                .and_then(serde_json::Value::as_array)
+                .map(|topics| {
+                    topics
+                        .iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -168,6 +221,16 @@ impl Answers {
             "field_online".to_string(),
             serde_json::Value::String(if self.online { "1" } else { "0" }.to_string()),
         );
+        // A JSON Boolean, as the kernel's form stores one, so the edit form's
+        // `visible_when` reads it whichever writer wrote it.
+        fields.insert(
+            "field_has_cfp".to_string(),
+            serde_json::Value::Bool(self.has_cfp),
+        );
+        // The shape of a CategoryReference: an array of tag uuid strings.
+        if !self.topics.is_empty() {
+            fields.insert("field_topics".to_string(), serde_json::json!(self.topics));
+        }
         // Always set, as the importer and ritrovo_translate's presave set it: the
         // listing's language filter hides a conference that has none.
         fields.insert(
@@ -267,6 +330,69 @@ pub fn step2_errors(answers: &Answers) -> Vec<String> {
     errors
 }
 
+/// Whether every chosen topic is a term of the `topics` category, given the
+/// terms that are. Checked here because the insert is raw SQL, which the
+/// kernel's CategoryReference value check never sees.
+pub fn topics_are_known(answers: &Answers, known: &[Topic]) -> bool {
+    if answers.topics.is_empty() {
+        return true;
+    }
+    let known: std::collections::HashSet<&str> = known.iter().map(|t| t.id.as_str()).collect();
+    answers.topics.iter().all(|id| known.contains(id.as_str()))
+}
+
+/// One term of the `topics` category, as the form lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Topic {
+    /// The tag's uuid, lower case.
+    pub id: String,
+    /// The term's place in the tree, root first: "Languages › Systems › Rust".
+    pub path: String,
+}
+
+/// Every term of the `topics` category, ordered by its path, from the kernel's
+/// own tag tables. `None` if they cannot be read: a step that needs them then
+/// refuses and stores nothing, rather than taking "no topics" for an answer.
+fn load_topics() -> Option<Vec<Topic>> {
+    let raw = host::query_raw(
+        "WITH RECURSIVE tree AS ( \
+           SELECT t.id, t.label::text AS path \
+           FROM category_tag t \
+           WHERE t.category_id = 'topics' \
+             AND NOT EXISTS (SELECT 1 FROM category_tag_hierarchy h \
+                             WHERE h.tag_id = t.id AND h.parent_id IS NOT NULL) \
+           UNION ALL \
+           SELECT c.id, tree.path || ' › ' || c.label \
+           FROM tree \
+           JOIN category_tag_hierarchy h ON h.parent_id = tree.id \
+           JOIN category_tag c ON c.id = h.tag_id AND c.category_id = 'topics' \
+         ) \
+         SELECT id::text AS id, path FROM tree ORDER BY path",
+        &[],
+    )
+    .ok()?;
+    parse_topics(&raw)
+}
+
+/// The rows of [`load_topics`]'s query. `None` unless every row is a topic.
+fn parse_topics(raw: &str) -> Option<Vec<Topic>> {
+    serde_json::from_str::<Vec<serde_json::Value>>(raw)
+        .ok()?
+        .into_iter()
+        .map(|row| {
+            Some(Topic {
+                id: row.get("id")?.as_str()?.to_ascii_lowercase(),
+                path: row.get("path")?.as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Said when the topic list cannot be read. Nothing is stored, and the page
+/// carries the chosen topics forward, so trying again loses none of them.
+const TOPICS_UNREADABLE: &str =
+    "The topic list could not be read just now, so nothing was saved. Please try again.";
+
 /// Whether a value is an address this form will store.
 ///
 /// Scheme only. Anything more would be a URL parser written inside a WASM
@@ -357,15 +483,23 @@ fn submit_step2(request: &ApiRequest, draft: &str) -> ApiResponse {
     }
     answers.read_step2(&request.body);
 
-    let errors = step2_errors(&answers);
+    // Read once, for the check and for whichever page follows.
+    let Some(topics) = load_topics() else {
+        let errors = [TOPICS_UNREADABLE.to_string()];
+        return render(503, 2, draft, &answers, &errors, request, None);
+    };
+    let mut errors = step2_errors(&answers);
+    if !topics_are_known(&answers, &topics) {
+        errors.push("Choose topics from the list.".to_string());
+    }
     if !errors.is_empty() {
-        return page_with_status(422, 2, draft, &answers, &errors, request);
+        return render(422, 2, draft, &answers, &errors, request, Some(&topics));
     }
 
     if store(&request.user_id, draft, 2, &answers).is_none() {
         return failed(request, 2, draft, &answers);
     }
-    page(3, draft, &answers, &[], request)
+    render(200, 3, draft, &answers, &[], request, Some(&topics))
 }
 
 /// The review confirmed: create the conference, and say what happens next.
@@ -388,10 +522,19 @@ fn confirm(request: &ApiRequest, draft: &str) -> ApiResponse {
     // Validated once more at the point of use. The answers were checked when
     // they were typed, and between then and now they have been through a
     // database; a rule worth enforcing is worth enforcing where it takes effect.
-    let errors: Vec<String> = step1_errors(&answers)
+    let mut errors: Vec<String> = step1_errors(&answers)
         .into_iter()
         .chain(step2_errors(&answers))
         .collect();
+    if !answers.topics.is_empty() {
+        let Some(topics) = load_topics() else {
+            let errors = [TOPICS_UNREADABLE.to_string()];
+            return render(503, 3, draft, &answers, &errors, request, None);
+        };
+        if !topics_are_known(&answers, &topics) {
+            errors.push("Choose topics from the list.".to_string());
+        }
+    }
     if !errors.is_empty() {
         return page_with_status(422, 1, draft, &answers, &errors, request);
     }
@@ -642,14 +785,41 @@ fn page_with_status(
     errors: &[String],
     request: &ApiRequest,
 ) -> ApiResponse {
+    let topics = if matches!(step, 2 | 3) {
+        load_topics()
+    } else {
+        Some(Vec::new())
+    };
+    render(
+        status,
+        step,
+        draft,
+        answers,
+        errors,
+        request,
+        topics.as_deref(),
+    )
+}
+
+/// A page, given the topics already read for this request (`None`: they could
+/// not be read).
+fn render(
+    status: u16,
+    step: i16,
+    draft: &str,
+    answers: &Answers,
+    errors: &[String],
+    request: &ApiRequest,
+    topics: Option<&[Topic]>,
+) -> ApiResponse {
     let token = &request.csrf_token;
     let body = format!(
         "{}{}{}",
         progress(step),
         errors_html(errors),
         match step {
-            2 => step2_html(draft, answers, token),
-            3 => review_html(draft, answers, token),
+            2 => step2_html(draft, answers, token, topics),
+            3 => review_html(draft, answers, token, topics.unwrap_or_default()),
             _ => step1_html(draft, answers, token),
         }
     );
@@ -725,15 +895,19 @@ fn step1_html(draft: &str, answers: &Answers, token: &str) -> String {
     )
 }
 
-fn step2_html(draft: &str, answers: &Answers, token: &str) -> String {
+fn step2_html(draft: &str, answers: &Answers, token: &str, topics: Option<&[Topic]>) -> String {
     format!(
         r#"<form method="post" action="{path}" class="ritrovo-submit-form">
 {hidden}
+<p><label><input type="checkbox" id="sub-has-cfp" name="has_cfp" value="1"{has_cfp}> This conference has a call for papers</label>
+<span class="form-help">Tick it to give the call for papers. Left unticked, nothing below it about a call for papers is kept.</span></p>
+<div class="ritrovo-cfp-fields" data-visible-when-field="has_cfp" data-visible-when-equals="1">
 <p><label for="sub-cfp-url">Call for papers address</label>
 <input type="url" id="sub-cfp-url" name="cfp_url" value="{cfp_url}" placeholder="https://example.org/cfp"></p>
 <p><label for="sub-cfp-end">Call for papers closes</label>
-<input type="date" id="sub-cfp-end" name="cfp_end_date" value="{cfp_end}">
-<span class="form-help">Leave both blank if this conference has no call for papers.</span></p>
+<input type="date" id="sub-cfp-end" name="cfp_end_date" value="{cfp_end}"></p>
+</div>
+{topics}
 <p><label for="sub-description">Description</label>
 <textarea id="sub-description" name="description" rows="10" maxlength="{max_description}">{description}</textarea>
 <span class="form-help">Plain text. A blank line starts a new paragraph.</span></p>
@@ -742,15 +916,62 @@ fn step2_html(draft: &str, answers: &Answers, token: &str) -> String {
 <p class="form-help"><a href="{path}?draft={draft_q}&amp;step=1">Back to the conference details</a></p>"#,
         path = web::escape(PATH),
         hidden = hidden(draft, 2, token),
+        has_cfp = if answers.has_cfp { " checked" } else { "" },
         cfp_url = web::escape(&answers.cfp_url),
         cfp_end = web::escape(&answers.cfp_end_date),
+        topics = topics_html(answers, topics),
         description = web::escape(&answers.description),
         draft_q = web::escape(draft),
         max_description = MAX_DESCRIPTION,
     )
 }
 
-fn review_html(draft: &str, answers: &Answers, token: &str) -> String {
+/// The topic checkboxes: one per term, labelled with its place in the tree.
+///
+/// When the terms cannot be read (`None`) the chosen topics ride along as
+/// hidden inputs, so posting the page again keeps them instead of clearing
+/// them, and the page says why the list is missing.
+fn topics_html(answers: &Answers, topics: Option<&[Topic]>) -> String {
+    let Some(topics) = topics else {
+        let mut html = String::from(
+            r#"<p class="form-help ritrovo-topics-unavailable">The topic list could not be loaded. The topics already chosen are kept.</p>
+"#,
+        );
+        for id in &answers.topics {
+            html.push_str(&format!(
+                r#"<input type="hidden" name="topic" value="{}">
+"#,
+                web::escape(id)
+            ));
+        }
+        return html;
+    };
+    if topics.is_empty() {
+        return String::new();
+    }
+    let mut html = String::from(
+        r#"<fieldset class="ritrovo-topic-list"><legend>Topics</legend>
+<p class="form-help">Tick every topic the conference covers.</p>
+"#,
+    );
+    for (n, topic) in topics.iter().enumerate() {
+        html.push_str(&format!(
+            r#"<label for="sub-topic-{n}"><input type="checkbox" id="sub-topic-{n}" name="topic" value="{id}"{checked}> {path}</label>
+"#,
+            id = web::escape(&topic.id),
+            checked = if answers.topics.contains(&topic.id) {
+                " checked"
+            } else {
+                ""
+            },
+            path = web::escape(&topic.path),
+        ));
+    }
+    html.push_str("</fieldset>");
+    html
+}
+
+fn review_html(draft: &str, answers: &Answers, token: &str, topics: &[Topic]) -> String {
     let row = |label: &str, value: &str| {
         format!(
             "<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
@@ -763,9 +984,20 @@ fn review_html(draft: &str, answers: &Answers, token: &str) -> String {
         )
     };
 
+    let chosen: Vec<&str> = answers
+        .topics
+        .iter()
+        .map(|id| {
+            topics
+                .iter()
+                .find(|t| &t.id == id)
+                .map_or(id.as_str(), |t| t.path.as_str())
+        })
+        .collect();
+
     format!(
         r#"<table class="ritrovo-review">
-{name}{url}{start}{end}{city}{country}{online}{cfp_url}{cfp_end}
+{name}{url}{start}{end}{city}{country}{online}{has_cfp}{cfp_url}{cfp_end}{topics}
 </table>
 <h2>Description</h2>
 {description}
@@ -777,11 +1009,9 @@ fn review_html(draft: &str, answers: &Answers, token: &str) -> String {
 <a href="{path}?draft={draft_q}&amp;step=1">Change the conference details</a> &middot;
 <a href="{path}?draft={draft_q}&amp;step=2">Change the call for papers or description</a>
 </p>
-<p class="form-help">Two things the brief asks for are not on this form, because
-this release of Trovato cannot carry them: a <strong>logo</strong>, because a
-plugin has no way to accept a file, and <strong>topics</strong>, because a
-category reference cannot be declared as a field. An editor adds both after your
-conference arrives.</p>"#,
+<p class="form-help">One thing the brief asks for is not on this form: a
+<strong>logo</strong>, because a plugin has no way to accept a file. An editor
+adds it after your conference arrives.</p>"#,
         name = row("Name", &answers.name),
         url = row("Website", &answers.url),
         start = row("Starts", &answers.start_date),
@@ -789,8 +1019,21 @@ conference arrives.</p>"#,
         city = row("City", &answers.city),
         country = row("Country", &answers.country),
         online = row("Online", if answers.online { "Yes" } else { "No" }),
-        cfp_url = row("Call for papers", &answers.cfp_url),
-        cfp_end = row("Call for papers closes", &answers.cfp_end_date),
+        has_cfp = row(
+            "Has a call for papers",
+            if answers.has_cfp { "Yes" } else { "No" }
+        ),
+        cfp_url = if answers.has_cfp {
+            row("Call for papers", &answers.cfp_url)
+        } else {
+            String::new()
+        },
+        cfp_end = if answers.has_cfp {
+            row("Call for papers closes", &answers.cfp_end_date)
+        } else {
+            String::new()
+        },
+        topics = row("Topics", &chosen.join(", ")),
         description = if answers.description.trim().is_empty() {
             "<p><em>not given</em></p>".to_string()
         } else {
@@ -835,9 +1078,18 @@ mod tests {
             city: "Torino".to_string(),
             country: "Italy".to_string(),
             online: false,
+            has_cfp: true,
             cfp_url: "https://example.org/cfp".to_string(),
             cfp_end_date: "2027-03-01".to_string(),
             description: "Two days of Rust.".to_string(),
+            topics: Vec::new(),
+        }
+    }
+
+    fn rust_topic() -> Topic {
+        Topic {
+            id: "2b01a107-36e3-5435-ab6f-0a679ebb4f9f".to_string(),
+            path: "Languages › Systems › Rust".to_string(),
         }
     }
 
@@ -1038,7 +1290,7 @@ mod tests {
         assert_eq!(fields["field_online"], serde_json::json!("0"));
         assert!(
             fields.get("field_topics").is_none(),
-            "topics cannot be collected"
+            "no topic was chosen, so no topic field is written"
         );
         assert!(
             fields.get("field_logo").is_none(),
@@ -1091,8 +1343,8 @@ mod tests {
     fn every_step_carries_the_token_the_draft_and_its_number() {
         for (step, html) in [
             (1, step1_html("d-1", &valid(), "tok")),
-            (2, step2_html("d-1", &valid(), "tok")),
-            (3, review_html("d-1", &valid(), "tok")),
+            (2, step2_html("d-1", &valid(), "tok", Some(&[rust_topic()]))),
+            (3, review_html("d-1", &valid(), "tok", &[rust_topic()])),
         ] {
             assert!(html.contains(r#"name="_token" value="tok""#), "step {step}");
             assert!(html.contains(r#"name="draft" value="d-1""#), "step {step}");
@@ -1107,8 +1359,8 @@ mod tests {
     fn no_step_needs_javascript() {
         for html in [
             step1_html("d", &valid(), "t"),
-            step2_html("d", &valid(), "t"),
-            review_html("d", &valid(), "t"),
+            step2_html("d", &valid(), "t", Some(&[rust_topic()])),
+            review_html("d", &valid(), "t", &[rust_topic()]),
             thanks_html(&valid()),
         ] {
             assert!(!html.contains("<script"), "{html}");
@@ -1118,7 +1370,7 @@ mod tests {
 
     #[test]
     fn the_review_shows_every_answer() {
-        let html = review_html("d", &valid(), "t");
+        let html = review_html("d", &valid(), "t", &[]);
         for value in [
             "Rust Fest Torino",
             "2027-05-01",
@@ -1133,14 +1385,167 @@ mod tests {
 
     #[test]
     fn the_review_says_what_is_missing_and_why() {
-        let html = review_html("d", &valid(), "t");
+        let html = review_html("d", &valid(), "t", &[]);
         assert!(html.contains("logo"), "{html}");
-        assert!(html.contains("topics"), "{html}");
+    }
+
+    // ─── Topics and the CFP switch (STATUS 29.1, 36.3) ────────────
+
+    #[test]
+    fn chosen_topics_are_stored_as_the_array_a_category_reference_holds() {
+        let mut answers = valid();
+        answers.read_step2(
+            "has_cfp=1&cfp_url=https%3A%2F%2Fexample.org%2Fcfp&cfp_end_date=2027-03-01\
+             &topic=2B01A107-36E3-5435-AB6F-0A679EBB4F9F&topic=2b01a107-36e3-5435-ab6f-0a679ebb4f9f\
+             &topic=324db1b0-5e62-5b62-838d-c260c9dfece5&description=x",
+        );
+        assert_eq!(
+            answers.to_fields()["field_topics"],
+            serde_json::json!([
+                "2b01a107-36e3-5435-ab6f-0a679ebb4f9f",
+                "324db1b0-5e62-5b62-838d-c260c9dfece5"
+            ]),
+            "each topic once, lower case, in the order posted"
+        );
+        assert_eq!(
+            answers.to_fields()["field_has_cfp"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn a_topic_that_is_not_a_term_is_refused() {
+        let mut answers = valid();
+        answers.topics = vec![rust_topic().id, "not-a-term".to_string()];
+        assert!(!topics_are_known(&answers, &[rust_topic()]));
+        answers.topics = vec![rust_topic().id];
+        assert!(topics_are_known(&answers, &[rust_topic()]));
+        answers.topics.clear();
+        assert!(topics_are_known(&answers, &[]));
+    }
+
+    /// Posting the same set of values many times over costs time in proportion
+    /// to what was posted, and keeps each once.
+    #[test]
+    fn many_posted_topics_are_read_each_once_in_linear_time() {
+        let n = 50_000;
+        let body: String = (0..n)
+            .map(|i| format!("topic=t{i}&topic=T{i}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let mut answers = valid();
+        let started = std::time::Instant::now();
+        answers.read_step2(&body);
+        assert_eq!(answers.topics.len(), n);
+        assert_eq!(answers.topics[n - 1], format!("t{}", n - 1));
+        // A pairwise scan of 50,000 distinct values is over a billion string
+        // comparisons; one pass is milliseconds even unoptimised.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "reading {n} topics took {:?}",
+            started.elapsed()
+        );
+        assert!(!topics_are_known(&answers, &[rust_topic()]));
+    }
+
+    #[test]
+    fn a_topic_list_that_cannot_be_read_is_none_not_empty() {
+        assert_eq!(parse_topics("not json"), None);
+        assert_eq!(parse_topics(r#"[{"id": "x"}]"#), None);
+        assert_eq!(parse_topics("[]"), Some(Vec::new()));
+        assert_eq!(
+            parse_topics(r#"[{"id": "ABC", "path": "Programming › Rust"}]"#),
+            Some(vec![Topic {
+                id: "abc".to_string(),
+                path: "Programming › Rust".to_string(),
+            }])
+        );
+    }
+
+    /// When the list cannot be read, step 2 still posts back the topics already
+    /// chosen, so trying again does not clear them.
+    #[test]
+    fn without_the_topic_list_step_two_carries_the_chosen_topics_forward() {
+        let mut answers = valid();
+        answers.topics = vec![rust_topic().id];
+        let html = step2_html("d", &answers, "t", None);
+        assert!(
+            html.contains(&format!(
+                r#"<input type="hidden" name="topic" value="{}">"#,
+                rust_topic().id
+            )),
+            "{html}"
+        );
+        assert!(html.contains("could not be loaded"), "{html}");
+        // Posting that page back reads the same topics.
+        let mut again = valid();
+        again.read_step2(&format!("has_cfp=1&topic={}", rust_topic().id));
+        assert_eq!(again.topics, answers.topics);
+    }
+
+    #[test]
+    fn with_the_switch_off_no_cfp_value_is_kept_whatever_was_posted() {
+        let mut answers = valid();
+        answers.read_step2(
+            "cfp_url=https%3A%2F%2Fexample.org%2Fcfp&cfp_end_date=2027-03-01&description=x",
+        );
+        assert!(!answers.has_cfp);
+        assert!(answers.cfp_url.is_empty() && answers.cfp_end_date.is_empty());
+        let fields = answers.to_fields();
+        assert_eq!(fields["field_has_cfp"], serde_json::json!(false));
+        assert!(fields.get("field_cfp_url").is_none());
+        assert!(fields.get("field_cfp_end_date").is_none());
+    }
+
+    #[test]
+    fn step_two_marks_the_cfp_inputs_for_the_kernel_s_conditional_script() {
+        let html = step2_html("d", &valid(), "t", Some(&[rust_topic()]));
+        let at = html
+            .find(r#"data-visible-when-field="has_cfp""#)
+            .expect("no conditional wrapper");
+        let wrapper = &html[at..at + html[at..].find("</div>").unwrap()];
+        assert!(
+            wrapper.contains(r#"data-visible-when-equals="1""#),
+            "{wrapper}"
+        );
+        assert!(wrapper.contains(r#"name="cfp_url""#), "{wrapper}");
+        assert!(wrapper.contains(r#"name="cfp_end_date""#), "{wrapper}");
+        // Never hidden by the server: without JavaScript it must stay usable.
+        assert!(!html[..at + wrapper.len()].contains("hidden>"), "{wrapper}");
+        assert!(
+            html.contains(r#"name="has_cfp" value="1" checked"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"name="topic" value="2b01a107-36e3-5435-ab6f-0a679ebb4f9f""#),
+            "{html}"
+        );
+        assert!(html.contains("Languages › Systems › Rust"), "{html}");
+    }
+
+    #[test]
+    fn a_draft_from_before_the_switch_with_a_cfp_reads_as_switched_on() {
+        let old = serde_json::json!({"name": "X", "cfp_url": "https://example.org/cfp"});
+        assert!(Answers::from_json(&old).has_cfp);
+        assert!(!Answers::from_json(&serde_json::json!({"name": "X"})).has_cfp);
+    }
+
+    #[test]
+    fn the_review_names_the_topics_and_says_when_there_is_no_cfp() {
+        let mut answers = valid();
+        answers.topics = vec![rust_topic().id];
+        let html = review_html("d", &answers, "t", &[rust_topic()]);
+        assert!(html.contains("Languages › Systems › Rust"), "{html}");
+        answers.has_cfp = false;
+        answers.cfp_url.clear();
+        let html = review_html("d", &answers, "t", &[rust_topic()]);
+        assert!(html.contains("Has a call for papers</th><td>No"), "{html}");
+        assert!(!html.contains("Call for papers closes"), "{html}");
     }
 
     #[test]
     fn the_review_offers_a_way_back_to_each_step() {
-        let html = review_html("draft-7", &valid(), "t");
+        let html = review_html("draft-7", &valid(), "t", &[]);
         assert!(html.contains("draft=draft-7&amp;step=1"), "{html}");
         assert!(html.contains("draft=draft-7&amp;step=2"), "{html}");
     }
@@ -1149,7 +1554,7 @@ mod tests {
     fn an_unanswered_value_reads_as_not_given_rather_than_blank() {
         let mut answers = valid();
         answers.city = String::new();
-        assert!(review_html("d", &answers, "t").contains("not given"));
+        assert!(review_html("d", &answers, "t", &[]).contains("not given"));
     }
 
     #[test]
@@ -1165,7 +1570,7 @@ mod tests {
         answers.name = "<script>alert(1)</script>".to_string();
         for html in [
             step1_html("d", &answers, "t"),
-            review_html("d", &answers, "t"),
+            review_html("d", &answers, "t", &[]),
             thanks_html(&answers),
         ] {
             assert!(!html.contains("<script>alert"), "{html}");
