@@ -9,7 +9,7 @@
 - **behavior change** `ritrovo_translate`: `tap_form_alter` replaces the conference form's free-text language with a required language selector; a plain form post saves it ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 - Host tests: a plugin's raw write on the page at once, an editor's stage search, Your subscriptions and the Editorial queue in their menus, the language selector, follow-up sentiment through the kernel's scripted provider; a wiring test keeps `CACHE_TTL_ITEMS` out of the demo ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 - `verify-demo.sh`: an importer update on the page within a second on the default cache lifetime, Your subscriptions and the Editorial queue followed to 200, the language selector saved without JavaScript; every check restores what it writes ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
-- FRICTION: two new kernel findings; three entries fixed at the pin, one narrowed ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
+- FRICTION: three new kernel findings; three entries fixed at the pin, one narrowed ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 
 - **behavior change** `ritrovo_notify`: a Subscribe/Unsubscribe toggle on a Live conference's page for a signed-in member, a plain form post; visitors get a sign in link ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
 - **behavior change** `ritrovo_notify`: a published comment on a Live conference mails each subscriber but the commenter, through the kernel's `send-to-user` ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
