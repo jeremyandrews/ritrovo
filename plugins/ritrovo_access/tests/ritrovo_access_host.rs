@@ -3144,6 +3144,202 @@ fn trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have() {
     });
 }
 
+/// Today's follow-up sentiment counters, satisfied, confused and unmet, after
+/// the kernel has flushed what it holds in memory.
+async fn sentiment_today(app: &host::App, pool: &sqlx::PgPool) -> (i64, i64, i64) {
+    app.state.search().analytics().flush().await.unwrap();
+    sqlx::query_as(
+        "SELECT COALESCE(SUM(satisfied), 0)::bigint, COALESCE(SUM(confused), 0)::bigint, \
+                COALESCE(SUM(unmet), 0)::bigint \
+         FROM search_daily WHERE day = (now() AT TIME ZONE 'UTC')::date",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 30.6. A member's follow-up on the search page is answered, and then, off the
+/// request path, classified and counted: the kernel's one worker sends the
+/// visitor's message and the answer before it to Ritrovo's chat provider with
+/// the classifier prompt (Trovato `bae2013`, B75.3,
+/// `crates/kernel/src/search/sentiment.rs`), parses the one-word label and adds
+/// it to today's counters, which the administrator's search report shows
+/// (`/admin/reports/search`, "Follow-up sentiment").
+///
+/// The provider is the kernel's scripted provider (`tests/host/ai.rs`), so no
+/// model is called. Ritrovo ships the follow-up stage off (STATUS 30.4 and
+/// 30.5, `demo/config/variable.search.yml`) and sentiment off (the kernel's
+/// default): this test switches follow-up, analytics and sentiment on for its
+/// own run only, and puts the search settings, the provider settings and
+/// today's counters back as it found them, which a last read proves.
+#[test]
+fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
+    serial(async {
+        let (app, pool, recorder) = ai_app().await;
+        let cache = app.state.cache();
+        let keys = ["search", "ai_providers", "ai_defaults"];
+        let saved: Vec<Option<serde_json::Value>> = {
+            let mut saved = Vec::new();
+            for key in keys {
+                saved.push(
+                    sqlx::query_scalar("SELECT value FROM site_config WHERE key = $1")
+                        .bind(key)
+                        .fetch_optional(&pool)
+                        .await
+                        .unwrap(),
+                );
+            }
+            saved
+        };
+        // Today's whole counter row, as it was.
+        let today_row = "SELECT to_jsonb(d) FROM search_daily d \
+                          WHERE day = (now() AT TIME ZONE 'UTC')::date";
+        let day_row: Option<serde_json::Value> = sqlx::query_scalar(today_row)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+
+        let mut settings = trovato_kernel::search::SearchSettings::load(&pool, cache).await;
+        settings.followup = true;
+        settings.analytics_enabled = true;
+        settings.sentiment_enabled = true;
+        settings.save(&pool, cache).await.unwrap();
+        ai::set_fake_keys();
+        let before = sentiment_today(app, &pool).await;
+
+        // The follow-up's answer, then the classifier's one word.
+        recorder.push(Scripted::ok(ai::anthropic_reply(
+            "RustConf Europe is in Berlin, in September.",
+            60,
+            12,
+        )));
+        recorder.push(Scripted::ok(ai::anthropic_reply("satisfied", 30, 1)));
+        let (member, token) = member_session(app).await;
+        let answer = post_json(
+            app,
+            "/api/v1/search/followup",
+            serde_json::json!({"messages": [
+                {"role": "user", "content": "Search query: rust conferences in europe"},
+                {"role": "assistant", "content": "RustConf Europe, Berlin."},
+                {"role": "user", "content": "Great, when is it?"},
+            ]}),
+            &member,
+            &token,
+        )
+        .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert!(answer.body.contains("in September"), "{}", answer.body);
+
+        // Counted once the worker has its reply, up to ten seconds.
+        let mut after = before;
+        for _ in 0..100 {
+            after = sentiment_today(app, &pool).await;
+            if after != before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let requests = recorder.requests();
+        assert_eq!(
+            after,
+            (before.0 + 1, before.1, before.2),
+            "the follow-up was not counted as satisfied; the provider saw {} request(s): {requests:?}",
+            requests.len()
+        );
+        let classifier = requests[1].to_string();
+        assert!(
+            classifier.contains("satisfied")
+                && classifier.contains("Great, when is it?")
+                && classifier.contains("RustConf Europe, Berlin."),
+            "the classifier was not sent the follow-up and the answer before it: {classifier}"
+        );
+
+        // Where it shows: the administrator's search report.
+        let admin = app.login_as_new_admin().await;
+        let report = app.get("/admin/reports/search", &admin).await;
+        assert_eq!(report.status, 200, "{}", report.body);
+        let section = &report.body[report
+            .body
+            .find(r#"id="search-sentiment""#)
+            .expect("the report has no sentiment section")..];
+        assert!(
+            section.contains(&format!(
+                "<th scope=\"row\">Satisfied</th><td>{}</td>",
+                after.0
+            )),
+            "the report does not show the count: {}",
+            &section[..section.len().min(1200)]
+        );
+
+        // Put back what the test changed: the three settings, today's counters.
+        ai::unset_keys();
+        for (key, value) in keys.iter().zip(&saved) {
+            match value {
+                Some(value) => {
+                    sqlx::query("UPDATE site_config SET value = $2 WHERE key = $1")
+                        .bind(key)
+                        .bind(value)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                None => {
+                    sqlx::query("DELETE FROM site_config WHERE key = $1")
+                        .bind(key)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        cache
+            .invalidate(trovato_kernel::search::settings::SETTINGS_CACHE_KEY)
+            .await;
+        app.state.search().analytics().flush().await.unwrap();
+        match &day_row {
+            Some(row) => {
+                sqlx::query(
+                    "UPDATE search_daily d SET expansion_hits = r.expansion_hits, \
+                            expansion_misses = r.expansion_misses, satisfied = r.satisfied, \
+                            confused = r.confused, unmet = r.unmet \
+                       FROM jsonb_populate_record(NULL::search_daily, $1) r \
+                      WHERE d.day = r.day",
+                )
+                .bind(row)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            None => {
+                sqlx::query(
+                    "DELETE FROM search_daily WHERE day = (now() AT TIME ZONE 'UTC')::date",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        let mut restored = Vec::new();
+        for key in keys {
+            restored.push(
+                sqlx::query_scalar::<_, serde_json::Value>(
+                    "SELECT value FROM site_config WHERE key = $1",
+                )
+                .bind(key)
+                .fetch_optional(&pool)
+                .await
+                .unwrap(),
+            );
+        }
+        assert_eq!(restored, saved, "the settings were not put back");
+        let day_after: Option<serde_json::Value> = sqlx::query_scalar(today_row)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert_eq!(day_after, day_row, "today's counters were not put back");
+    });
+}
+
 /// The search page's AI stages read the model's text past a thinking block.
 /// Claude Haiku 5.5, Ritrovo's chat model, thinks by default, so the first
 /// block of its answer is a thinking block with no text, and the kernel's

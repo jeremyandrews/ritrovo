@@ -197,15 +197,16 @@ found doing the work, at the end of the findings:
 `G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO` (Medium).
 
 **A12c, 2026-11-30, same revision.** Building STATUS 39.1, D14, D18, P16 and
-30.6. Two entries are **FIXED at main a611404**, each now shown by a host test
-and a `verify-demo.sh` check: `G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`
+30.6. Three entries are **FIXED at main a611404**. Two are now shown by a host
+test and a `verify-demo.sh` check: `G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`
 (Trovato `1dc0467`, B95; the demo's `CACHE_TTL_ITEMS: 10` is gone) and
-`G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE` (`0c0f5a2`, B74.2).
+`G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE` (`0c0f5a2`, B74.2), and a
+third, `G-SEARCH-NO-ADMIN-OR-ANALYTICS` (B75.1 to B75.3), by a host test that
+has a follow-up classified through the kernel's scripted provider.
 `G-STAGE-SWITCH-IS-ADMIN-ONLY` is **narrowed** (`20bd30a`, B69.3: the switch
-works for a holder of `use stages`). Three new entries, found doing the work, at
-the end of the findings: `G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`
-(Medium, which keeps D14 from being done), `G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH`
-(Low) and `G-SENTIMENT-HAS-NO-TEST-PROVIDER-AND-NO-SURFACE` (Low, 30.6).
+works for a holder of `use stages`). Two new entries, found doing the work, at the end of the findings:
+`G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER` (Medium, which keeps D14 from
+being done) and `G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH` (Low).
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -1692,7 +1693,20 @@ comparison of two revisions.
 
 **Recommendation.** A compare view on the history page, after `G-REVISION-HISTORY-500`.
 
-### G-SEARCH-NO-ADMIN-OR-ANALYTICS: **[Low, NEW]** search ranking is fixed in a template, and nothing records queries
+### G-SEARCH-NO-ADMIN-OR-ANALYTICS: **[FIXED at main a611404]** search ranking is fixed in a template, and nothing records queries
+
+**Fixed, A12c (2026-11-30).** At the pin the kernel has a search settings screen
+with the ranking in site configuration (Trovato `0d81def`, B75.1), daily search
+analytics with a report (`6813241`, B75.2), and follow-up sentiment classified
+off the request path into those analytics (`bae2013`, B75.3,
+`crates/kernel/src/search/sentiment.rs`). `verify-demo.sh` asserts the
+administrator gets 200 from `/admin/config/search` and `/admin/reports/search`
+(A11); `a_member_s_follow_up_is_classified_off_the_request_path_and_counted`
+(`plugins/ritrovo_access/tests/ritrovo_access_host.rs`) has a member's follow-up
+classified through Ritrovo's own chat provider configuration, pointed at the
+kernel's scripted provider, counted, and shown in the report. The history follows
+as it was written.
+
 
 The ranking settings are a JSON block in `templates/search.html:100-121`, not
 configuration. There is no search settings screen and no record of queries, top
