@@ -3154,8 +3154,11 @@ every save of an item with text, gated only on an AI provider service and a
 vector store existing (`crates/kernel/src/content/item_service.rs:1861-1893`), not
 on an embedding provider resolving. The admin backfill does check
 (`crates/kernel/src/routes/admin_embed.rs:219-223`, `embedding_model()`), so the
-two disagree. With no usable provider each job is claimed by the embed drain and
-cannot be done.
+two disagree. With no usable provider the embed drain claims each job, finds no
+provider and marks it succeeded without retrying (`crates/kernel/src/cron/mod.rs:953-957`),
+so the queue does not grow without bound. The cost is one queue write per save
+and one drain pass per job for nothing, which an import of thousands of
+conferences multiplies.
 
 **Impact for Ritrovo.** Ritrovo's providers ship switched off
 (`G-AI-REQUESTS-SENT-WITHOUT-A-KEY`), so on a demo with no keys every conference the

@@ -4,7 +4,8 @@
 
 - Pin Trovato `main` `a611404` (image `nightly-a611404`, 0.106.0), past trovato PRs 371 and 372 ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - Remove `scripts/check-tutorial-templates.sh` and its CI and Kernel main jobs: Ritrovo owns every tutorial template, and the kernel's configuration copy is gone ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
-- Commit `Cargo.lock` ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- Commit `Cargo.lock`; the one-command demo builds its plugins from it ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- `verify-demo.sh`: the first card on `/it/` must link the Italian address of the first upcoming conference ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - Correct stale comments and docs: the kernel's cron timer, `CategoryReference`, `gather_query` tiles, `raw_sql`, `tap_perm` in the role files, the front page redirect, the kernel's configuration copy, `allow_user_registration`, the hand install recipe ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - `ritrovo_forms`: the submit form asks for "an end date" ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - **behavior change** `ritrovo_notify`: a conference that is not on Live cannot be subscribed to and leaves the subscriptions list ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))

@@ -12,9 +12,9 @@
 #            dispatcher, item service, queue drain and router against Postgres and
 #            Redis. The job fails if any of the five suites did not actually run.
 #   demo     the one-command demo's wiring still matches the repository it
-#            demonstrates, and the tutorial files vendored for the demo and for the
-#            tests still match the Trovato release. Both are shell and YAML, which
-#            nothing else would catch. The demo itself runs weekly, in demo.yml.
+#            demonstrates: the compose file, the scripts and the templates the
+#            demo mounts. That is shell and YAML, which nothing else would catch.
+#            The demo itself runs weekly, in demo.yml.
 #   lint     fmt, clippy with warnings as errors, and shellcheck over the scripts.
 #
 # The toolchain pin is duplicated here because dtolnay/rust-toolchain does not

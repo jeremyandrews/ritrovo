@@ -499,9 +499,12 @@ fi
 upcoming_ids="$(sql "select string_agg(id::text, ',' order by fields->>'field_start_date', title) from (select id, title, fields from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and fields->>'field_start_date' >= to_char(current_date,'YYYY-MM-DD') order by fields->>'field_start_date', title limit 6) s")"
 upcoming_tile="$(tile_html front_upcoming "$front_page")"
 upcoming_tile_it="$(tile_html front_upcoming "$italian_front")"
-# The first card's link: the kernel's address for the item (its alias, else
-# /item/{id}), and on /it/ the same with the /it prefix, so an Italian visitor
-# lands on the Italian page.
+# The first card's link: the kernel's address for the item, which is the alias
+# it prefers for the page's language (one in that language first, then the
+# newest), else /item/{id}, and on /it/ that address with the /it prefix, so an
+# Italian visitor lands on the Italian page of the same conference
+# (crates/kernel/src/models/url_alias.rs, canonical_aliases_for_stages and
+# canonical_urls_for_ids).
 # The template writes each `/` in an attribute as `&#x2F;` (Tera's escaping),
 # which a browser reads as `/`; so does this.
 first_card_href() { printf '%s' "$1" | grep -o 'class="front-card__title"><a href="[^"]*"' | head -n 1 | sed -e 's/.*href="\([^"]*\)"/\1/' -e 's|&#x2F;|/|g'; }
@@ -510,7 +513,9 @@ if [ -n "$upcoming_ids" ]; then
     have="$(count_in 'class="front-card"' "$upcoming_tile")"
     have_it="$(count_in 'class="front-card"' "$upcoming_tile_it")"
     first="${upcoming_ids%%,*}"
-    first_url="$(sql "select coalesce((select alias from url_alias where source='/item/$first' and stage_id='$LIVE_STAGE' order by (language='en') desc, created desc limit 1), '/item/$first')")"
+    card_url() { sql "select coalesce((select alias from url_alias where source='/item/$first' and stage_id='$LIVE_STAGE' order by (language='$1') desc, created desc, id desc limit 1), '/item/$first')"; }
+    first_url="$(card_url en)"
+    first_url_it="/it$(card_url it)"
     href="$(first_card_href "$upcoming_tile")"
     href_it="$(first_card_href "$upcoming_tile_it")"
     if [ "$have" = "$want" ] && [ "$href" = "$first_url" ]; then
@@ -518,10 +523,10 @@ if [ -n "$upcoming_ids" ]; then
     else
         bad "front page: upcoming conferences shows $have card(s) starting with ${href:-nothing}, want $want starting with $first_url"
     fi
-    if [ "$have_it" = "$want" ] && [[ "$href_it" == /it/* ]] && [ "$(code "$href_it")" = "200" ]; then
+    if [ "$have_it" = "$want" ] && [ "$href_it" = "$first_url_it" ] && [ "$(code "$href_it")" = "200" ]; then
         ok "/it/: the upcoming conference cards link the Italian page, first $href_it"
     else
-        bad "/it/: the first upcoming conference card links ${href_it:-nothing} ($have_it card(s)), want an /it/ address"
+        bad "/it/: the first upcoming conference card links ${href_it:-nothing} ($have_it card(s)), want $want starting with $first_url_it"
     fi
 else
     note "skipped the upcoming-conferences comparison: no database access"

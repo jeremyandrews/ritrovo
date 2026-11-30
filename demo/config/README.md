@@ -60,8 +60,9 @@ sidebar data tiles (`conferences_this_month`, `cfps_closing_soon`, `topic_cloud`
 cron replaces with rendered rows. They were built that way when a
 `gather_query` tile rendered nothing (`G-TILE-GATHER-QUERY-RENDERS-NOTHING`,
 fixed at Trovato `62cfe45`); moving them is STATUS row D12. Visibility uses
-both kinds of rule the kernel has: paths (`front_upcoming` on `/` only, which is
-also the path of `/it/`) and roles (`my_subscriptions` and `ask_ritrovo` for
+both kinds of rule the kernel has: paths (`front_upcoming` on the front page only:
+`/` and the welcome item's path, because the kernel matches a tile against the
+path it rewrote `/` to, in every language) and roles (`my_subscriptions` and `ask_ritrovo` for
 `authenticated user`). `ask_ritrovo` is the kernel's chat widget, whose settings
 are `variable.ai_chat_config.yml` (`docs/AI.md`).
 Change a tile's region, weight or rule here or at `/admin/structure/tiles`; change

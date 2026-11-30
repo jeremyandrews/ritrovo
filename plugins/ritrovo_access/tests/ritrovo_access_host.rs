@@ -2071,6 +2071,10 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
         host::import_demo_config(&pool).await;
         let app = host::app().await;
         host::clear_rate_limits().await;
+        let shipped = trovato_kernel::models::SiteConfig::get(&pool, "ai_providers")
+            .await
+            .unwrap()
+            .expect("demo/config imported no ai_providers");
         let (url, recorder) = scripted_provider::start().await;
         ai::point_shipped_providers_at(&pool, &url).await;
         recorder.push(Scripted {
@@ -2080,21 +2084,15 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
         });
 
         let providers = trovato_kernel::services::ai_provider::AiProviderService::new(pool.clone());
+        let mut resolved = Vec::new();
         for op in [
             trovato_kernel::services::ai_provider::AiOperationType::Chat,
             trovato_kernel::services::ai_provider::AiOperationType::Embedding,
         ] {
-            let resolved = providers.resolve_provider(op, None).await.unwrap();
-            assert!(
-                resolved.is_none(),
-                "the shipped configuration resolves a {op:?} provider with no key set"
-            );
+            let provider = providers.resolve_provider(op, None).await.unwrap();
+            resolved.push((op, provider.is_some()));
         }
-        assert_eq!(
-            providers.embedding_model().await,
-            None,
-            "an embedding backfill would be queued against the shipped providers"
-        );
+        let embedding_model = providers.embedding_model().await;
 
         let probe = "no-provider probe 7e2a41";
         let (member, token) = member_session(app).await;
@@ -2106,6 +2104,31 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
             &token,
         )
         .await;
+
+        // Put the providers back as imported before anything can fail, so the
+        // scripted provider's address is not left in the database.
+        trovato_kernel::models::SiteConfig::set(&pool, "ai_providers", shipped.clone())
+            .await
+            .unwrap();
+        let left = trovato_kernel::models::SiteConfig::get(&pool, "ai_providers")
+            .await
+            .unwrap();
+        assert_eq!(
+            left.as_ref(),
+            Some(&shipped),
+            "the test left the scripted provider in ai_providers"
+        );
+
+        for (op, found) in resolved {
+            assert!(
+                !found,
+                "the shipped configuration resolves a {op:?} provider with no key set"
+            );
+        }
+        assert_eq!(
+            embedding_model, None,
+            "an embedding backfill would be queued against the shipped providers"
+        );
         assert_ne!(chat.status, 500, "{}", chat.body);
         assert_ne!(
             chat.status, 200,
@@ -2123,7 +2146,8 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
 
 /// The kernel queues an embedding job on every save of an item with text,
 /// whether or not any embedding provider is usable, so with Ritrovo's providers
-/// switched off each save still leaves a job that can never be done. Pins
+/// switched off each save still leaves a job that the drain discards without
+/// embedding anything. Pins
 /// `FRICTION.md`, `G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`
 /// (`crates/kernel/src/content/item_service.rs:1863-1893` checks only that a
 /// provider service and a vector store exist): when the kernel stops queuing

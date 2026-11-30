@@ -8,10 +8,9 @@
 # card links the row's `url`, the kernel's address for the item in that language,
 # so a card on /it/ opens the Italian page. Until A18 this was a custom_html tile
 # whose body ritrovo_importer's cron wrote, one body for every language. In the
-# navigation region and on the path / only, which is the path the kernel matches
-# for the front page in every language (crates/kernel/src/routes/front.rs:254), so
-# /it/ shows it too. Ritrovo's page--front.html renders the navigation region
-# inside the page body rather than under the header.
+# navigation region, on the front page only: the visibility paths below say
+# which paths that takes and why. Ritrovo's page--front.html renders the
+# navigation region inside the page body rather than under the header.
 id: 0193a5a0-0003-7000-8000-000000000006
 machine_name: front_upcoming
 label: Upcoming conferences
@@ -24,6 +23,8 @@ visibility:
   # `/` and the path site_front_page names. The kernel serves the front page
   # by rewriting `/` to that path before routing, and matches a tile's paths
   # against the rewritten one, so `/` alone no longer matches the front page.
+  # The language prefix is not part of the match, so the same entry shows it on
+  # /it/; verify-demo.sh checks the cards on both.
   paths:
   - /
   - /item/7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06

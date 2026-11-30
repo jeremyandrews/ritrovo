@@ -101,7 +101,7 @@ docs/
   AI.md                   Turning the kernel's AI features on: two keys, the
                           budgets, the cost, what happens with no key
   ritrovo/                Architecture, epics, design docs
-  tutorial/templates/     Trovato's tutorial templates, vendored for the demo
+  tutorial/templates/     Ritrovo's templates; Trovato's tutorial mounts them
   tutorial/static/        ritrovo.css
 FRICTION.md               Kernel gaps this repository has hit, for Trovato's backlog
 CHANGELOG.md

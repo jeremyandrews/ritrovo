@@ -824,6 +824,40 @@ fn compose_runs_the_bootstrap_and_the_cron_poker() {
     }
 }
 
+/// The demo's plugin builder compiles from a copy of the sources, and that copy
+/// carries the committed `Cargo.lock`. Without it Cargo resolves the newest
+/// compatible version of every dependency on each fresh volume, so the demo
+/// could run plugins built against versions CI never built or tested.
+#[test]
+fn the_demo_builds_the_plugins_from_the_committed_lockfile() {
+    let compose = read(COMPOSE);
+    let staging: Vec<&str> = compose
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("cp ") && line.ends_with("/build/src/"))
+        .collect();
+    assert_eq!(
+        staging.len(),
+        1,
+        "{COMPOSE} should stage the sources into /build/src with one cp: {staging:?}"
+    );
+    assert!(
+        staging[0]
+            .split_whitespace()
+            .any(|arg| arg == "/src/Cargo.lock"),
+        "{COMPOSE} stages the sources without Cargo.lock: {}",
+        staging[0]
+    );
+    assert!(
+        compose.contains("cd /build/src && cargo build --target wasm32-wasip1 --release"),
+        "{COMPOSE} no longer builds the plugins in the staged copy"
+    );
+    assert!(
+        fs::metadata(repo_root().join("Cargo.lock")).is_ok(),
+        "Cargo.lock is not committed"
+    );
+}
+
 /// The contract names the API the pinned kernel actually serves, and the kernel
 /// itself accepts every plugin manifest.
 ///
@@ -861,4 +895,36 @@ fn the_pinned_kernel_accepts_every_plugin_manifest() {
              tested against; {fix}"
         );
     }
+}
+
+/// On `/it/`, the first upcoming conference card must link the Italian page of
+/// the conference Postgres says comes first, not merely some `/it/` address
+/// that answers 200: a card linking another conference, or `/it/` itself,
+/// would pass a prefix test.
+#[test]
+fn verify_demo_ties_the_italian_front_card_to_the_first_conference() {
+    let script = read("scripts/verify-demo.sh");
+    let start = script
+        .find("upcoming_ids=")
+        .expect("no upcoming conferences check");
+    let section = &script[start..];
+    let section = &section[..section
+        .find("check_list_tile()")
+        .expect("no list tile checks after the upcoming conferences check")];
+    assert!(
+        section.contains("first_url_it=\"/it$(card_url it)\""),
+        "the Italian card's expected address is not the first conference's Italian address:\n{section}"
+    );
+    assert!(
+        section.contains("source='/item/$first'"),
+        "the expected address is not looked up for the first conference:\n{section}"
+    );
+    assert!(
+        section.contains("[ \"$href_it\" = \"$first_url_it\" ]"),
+        "the Italian card's link is not compared with the expected address:\n{section}"
+    );
+    assert!(
+        !section.contains("\"$href_it\" == /it/*"),
+        "a prefix test passes a card that links the wrong conference:\n{section}"
+    );
 }

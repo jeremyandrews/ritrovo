@@ -18,7 +18,7 @@
 #             minutes and a live third-party fetch on every push, where ci.yml's
 #             host-in-the-loop suites already cover the plugins offline.
 #   pull request, when the demo's own files change: the compose file, the demo
-#             scripts, the vendored demo config and templates, or this workflow.
+#             scripts, the demo config and templates, or this workflow.
 #             Those are the changes that break the demo from inside the repository.
 #   by hand   workflow_dispatch, before a release or after bumping the kernel.
 #
