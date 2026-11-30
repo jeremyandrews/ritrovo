@@ -1604,29 +1604,95 @@ fn search_titles(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// Search is stage-aware, and nobody reaches an editorial stage through it but
-/// an administrator who has switched to that stage.
+/// `use stages` is held by the roles whose members edit conferences, and by no
+/// other.
+///
+/// The kernel's one stage resolver (`crates/kernel/src/routes/helpers.rs`,
+/// `read_stages`) lets a holder of `use stages` read the stage they asked for
+/// with Live beneath it, whatever that stage is. So the grant is the whole of
+/// the decision about who searches an editorial stage, and it belongs only on a
+/// role that may edit what is on those stages: in this demo, a role holding
+/// `edit any content` (the editorial signal `ritrovo_access` reads, see the
+/// editor role file). Visitors, members and viewers never hold it.
+#[test]
+fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
+    let editor = "0193a5a0-0002-7000-8000-000000000002".to_string();
+    let publisher = "0193a5a0-0002-7000-8000-000000000003".to_string();
+    assert_eq!(
+        demo_role_ids_granting("use stages"),
+        vec![editor, publisher],
+        "use stages must be granted to the editor and the publisher, and to no other role"
+    );
+    for role in demo_role_ids_granting("use stages") {
+        assert!(
+            demo_role_ids_granting("edit any content").contains(&role),
+            "role {role} may search an editorial stage but may not edit what is on it"
+        );
+    }
+}
+
+/// POST `/admin/stage/switch` as the session in `cookies`, with that session's
+/// own CSRF token (taken from the kernel's edit form at `form_path`, or from the
+/// search page when the session may not open an edit form). `stage` is a stage
+/// id, or `None` to go back to Live.
+async fn switch_stage(
+    app: &host::App,
+    cookies: &str,
+    token_page: &str,
+    stage: Option<&str>,
+) -> host::Response {
+    let page = app.get(token_page, cookies).await;
+    let body = match stage {
+        Some(id) => format!(r#"{{"stage_id":"{id}"}}"#),
+        None => r#"{"stage_id":null}"#.to_string(),
+    };
+    app.send(
+        axum::http::Request::post("/admin/stage/switch")
+            .header("content-type", "application/json")
+            .header("x-csrf-token", csrf(&page.body))
+            .header(axum::http::header::COOKIE, cookies)
+            .body(axum::body::Body::from(body))
+            .unwrap(),
+    )
+    .await
+}
+
+/// The titles `/api/v1/search?q=quokkafest` answers this session, sorted.
+async fn quokkafest_titles(app: &host::App, cookies: &str) -> Vec<String> {
+    let response = app.get("/api/v1/search?q=quokkafest", cookies).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    let mut titles = search_titles(&response.body);
+    titles.sort();
+    titles
+}
+
+/// Search is stage-aware: everyone searches Live, and an editor searches the
+/// editorial stage they are on as well (D14).
 ///
 /// One conference on each of the three stages, all three titled with the same
 /// unusual word, then the kernel's own search route asked for it:
 ///
-/// - **anonymous**: the Live one only;
-/// - **an editor** (the demo's real `editor` role, which may read Incoming and
-///   Curated through `ritrovo_access`): the Live one only as well. Server search
-///   reads the stage from the session (`crates/kernel/src/routes/search.rs:26-46`)
-///   and only an administrator may set it (`routes/admin.rs:55`); the editor's
-///   attempt is refused, and search never offers the stages the editor may read
-///   (FRICTION.md, G-STAGE-SWITCH-IS-ADMIN-ONLY);
+/// - **anonymous**, **a member** with no named role and **a viewer**: the Live
+///   one only, and a member's or a viewer's attempt to switch stage is refused
+///   for want of `use stages`, not for its token;
+/// - **an editor** (the demo's real `editor` role): the Live one until they
+///   switch; on Incoming, the Incoming one and the Live one and never the
+///   Curated one; on Curated, which the editor role may edit (the edit form of
+///   the Curated conference opens for them), the Curated one and the Live one;
+///   back on Live, the Live one only. The JSON search and the search page agree;
+/// - **a publisher** on Incoming: the Incoming one and the Live one;
 /// - **an administrator switched to Incoming**: the Incoming one and the Live
-///   one, and still never the Curated one, because the stage set is the active
-///   stage plus Live, not every stage.
+///   one, never the Curated one, as before.
 ///
-/// The browser's search is the Pagefind index, which the kernel builds from Live
-/// items only (`crates/kernel/src/cron/pagefind.rs:135-147`), so it has no
-/// editor view at all; `scripts/verify-demo.sh` holds the demo's index to the
-/// Live count and queries it for an Incoming and a Curated title.
+/// The stage is per session: the anonymous answer is Live throughout. The
+/// browser's search is the Pagefind index, which the kernel builds from Live
+/// items only (`crates/kernel/src/cron/pagefind.rs`), so it has no editor view;
+/// `scripts/verify-demo.sh` holds the demo's index to the Live count.
+///
+/// Everything the test writes, the three conferences and every account it
+/// signs in, is deleted before it ends, and a leftover count proves it.
 #[test]
-fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on_it() {
+fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -1634,13 +1700,17 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
         let app = host::app().await;
         host::clear_rate_limits().await;
 
+        let users_before: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM users")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         sqlx::query("DELETE FROM item WHERE type = 'conference'")
             .execute(&pool)
             .await
             .unwrap();
         let items = host::items(&pool, &host::dispatcher(PLUGIN));
         let mut fields = conference_fields(&pool).await;
-        let mut live_id = None;
+        let mut ids = Vec::new();
         for (title, stage, source) in [
             ("Quokkafest Live", None, "stage-search-live"),
             (
@@ -1656,13 +1726,12 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
         ] {
             fields["field_source_id"] = serde_json::json!(source);
             let item = host::create_conference(&pool, &items, title, stage, fields.clone()).await;
-            if stage.is_none() {
-                live_id = Some(item.id);
-            }
+            ids.push(item.id);
         }
+        let (live_id, curated_id) = (ids[0], ids[2]);
         // A session's CSRF token, from the kernel's own edit form for the Live
-        // conference, which both an editor and an administrator may open.
-        let edit_path = format!("/item/{}/edit", live_id.unwrap());
+        // conference, which an editor, a publisher and an administrator may open.
+        let edit_path = format!("/item/{live_id}/edit");
         // The fixture really is on three stages, and the tsvector trigger has
         // indexed all three: what search leaves out, it leaves out by stage.
         let indexed: i64 = sqlx::query_scalar(
@@ -1677,69 +1746,131 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
             indexed, 3,
             "the three fixtures are not indexed on three stages"
         );
+        let live_only = vec!["Quokkafest Live".to_string()];
+        let incoming_and_live = vec![
+            "Quokkafest Incoming".to_string(),
+            "Quokkafest Live".to_string(),
+        ];
+        let curated_and_live = vec![
+            "Quokkafest Curated".to_string(),
+            "Quokkafest Live".to_string(),
+        ];
 
-        let anonymous = app.get("/api/v1/search?q=quokkafest", "").await;
-        assert_eq!(anonymous.status, 200, "{}", anonymous.body);
-        assert_eq!(search_titles(&anonymous.body), vec!["Quokkafest Live"]);
+        // Anonymous: Live.
+        assert_eq!(quokkafest_titles(app, "").await, live_only);
 
+        // A member and a viewer: Live, and their switch is refused.
+        let (member, _) = app.login_as_new_member(&[]).await;
+        let (viewer, _) = app.login_as_new_member(&["viewer"]).await;
+        for (who, cookies) in [("a member", &member), ("a viewer", &viewer)] {
+            assert_eq!(quokkafest_titles(app, cookies).await, live_only, "{who}");
+            let switch =
+                switch_stage(app, cookies, "/search?q=quokkafest", Some(INCOMING_STAGE)).await;
+            assert_eq!(
+                switch.status, 403,
+                "{who}'s stage switch was not refused: {}",
+                switch.body
+            );
+            assert!(
+                !switch.body.contains("CSRF"),
+                "{who}'s switch failed on its token, which proves nothing: {}",
+                switch.body
+            );
+            assert_eq!(
+                quokkafest_titles(app, cookies).await,
+                live_only,
+                "{who} reached an editorial stage"
+            );
+        }
+
+        // An editor: Live until they switch.
         let (editor, _) = app.login_as_new_member(&["editor"]).await;
-        let as_editor = app.get("/api/v1/search?q=quokkafest", &editor).await;
-        assert_eq!(search_titles(&as_editor.body), vec!["Quokkafest Live"]);
+        assert_eq!(quokkafest_titles(app, &editor).await, live_only);
 
-        // The editor asks for Incoming and is refused.
-        let page = app.get(&edit_path, &editor).await;
-        let switch = app
-            .send(
-                axum::http::Request::post("/admin/stage/switch")
-                    .header("content-type", "application/json")
-                    .header("x-csrf-token", csrf(&page.body))
-                    .header(axum::http::header::COOKIE, &editor)
-                    .body(axum::body::Body::from(format!(
-                        r#"{{"stage_id":"{INCOMING_STAGE}"}}"#
-                    )))
-                    .unwrap(),
-            )
-            .await;
-        // Refused for being an editor, not for the token: the same kind of
-        // token, taken the same way, is accepted for the administrator below.
+        // On Incoming: Incoming and Live, never Curated.
+        let switch = switch_stage(app, &editor, &edit_path, Some(INCOMING_STAGE)).await;
         assert_eq!(
-            switch.status, 403,
-            "an editor's stage switch was not refused: {}",
+            switch.status, 200,
+            "an editor may not switch to Incoming: {}",
             switch.body
         );
+        assert_eq!(quokkafest_titles(app, &editor).await, incoming_and_live);
+        let page = app.get("/search?q=quokkafest", &editor).await;
+        assert_eq!(page.status, 200, "{}", page.body);
         assert!(
-            !switch.body.contains("CSRF"),
-            "the editor's switch failed on its token, which proves nothing: {}",
-            switch.body
+            page.body.contains("Quokkafest Incoming")
+                && page.body.contains("Quokkafest Live")
+                && !page.body.contains("Quokkafest Curated"),
+            "the search page does not show an editor on Incoming the Incoming and Live \
+             conferences and only those"
         );
-        let still = app.get("/api/v1/search?q=quokkafest", &editor).await;
-        assert_eq!(search_titles(&still.body), vec!["Quokkafest Live"]);
+
+        // On Curated, which the editor role may edit: Curated and Live.
+        let curated_edit = app.get(&format!("/item/{curated_id}/edit"), &editor).await;
+        assert_eq!(
+            curated_edit.status, 200,
+            "the editor role may not edit the Curated conference, so it must not search Curated"
+        );
+        let switch = switch_stage(app, &editor, &edit_path, Some(CURATED_STAGE)).await;
+        assert_eq!(switch.status, 200, "{}", switch.body);
+        assert_eq!(quokkafest_titles(app, &editor).await, curated_and_live);
+
+        // Back on Live: Live only.
+        let switch = switch_stage(app, &editor, &edit_path, None).await;
+        assert_eq!(switch.status, 200, "{}", switch.body);
+        assert_eq!(quokkafest_titles(app, &editor).await, live_only);
+
+        // A publisher on Incoming: Incoming and Live.
+        let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
+        let switch = switch_stage(app, &publisher, &edit_path, Some(INCOMING_STAGE)).await;
+        assert_eq!(switch.status, 200, "{}", switch.body);
+        assert_eq!(quokkafest_titles(app, &publisher).await, incoming_and_live);
 
         // An administrator on Incoming sees Incoming and Live, never Curated.
         let admin = app.login_as_new_admin().await;
-        let page = app.get(&edit_path, &admin).await;
-        let switch = app
-            .send(
-                axum::http::Request::post("/admin/stage/switch")
-                    .header("content-type", "application/json")
-                    .header("x-csrf-token", csrf(&page.body))
-                    .header(axum::http::header::COOKIE, &admin)
-                    .body(axum::body::Body::from(format!(
-                        r#"{{"stage_id":"{INCOMING_STAGE}"}}"#
-                    )))
-                    .unwrap(),
-            )
-            .await;
+        let switch = switch_stage(app, &admin, &edit_path, Some(INCOMING_STAGE)).await;
         assert_eq!(switch.status, 200, "{}", switch.body);
-        let mut on_incoming =
-            search_titles(&app.get("/api/v1/search?q=quokkafest", &admin).await.body);
-        on_incoming.sort();
-        assert_eq!(on_incoming, vec!["Quokkafest Incoming", "Quokkafest Live"]);
+        assert_eq!(quokkafest_titles(app, &admin).await, incoming_and_live);
 
-        // And the anonymous answer did not change while an administrator was
-        // looking at Incoming: the stage is per session, never shared.
-        let anonymous = app.get("/api/v1/search?q=quokkafest", "").await;
-        assert_eq!(search_titles(&anonymous.body), vec!["Quokkafest Live"]);
+        // And the anonymous answer did not change while others looked at an
+        // editorial stage: the stage is per session, never shared.
+        assert_eq!(quokkafest_titles(app, "").await, live_only);
+
+        // Clean up: the three conferences and every account signed in above.
+        sqlx::query("DELETE FROM item WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let made: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE NOT (id = ANY($1))")
+                .bind(&users_before)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM item_revision WHERE item_id = ANY($1)) \
+                  + (SELECT count(*) FROM users WHERE NOT (id = ANY($2))) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($3))",
+        )
+        .bind(&ids)
+        .bind(&users_before)
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
     });
 }
 
