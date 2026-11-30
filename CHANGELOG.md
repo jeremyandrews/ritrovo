@@ -9,7 +9,7 @@
 - **behavior change** `ritrovo_translate`: `tap_form_alter` replaces the conference form's free-text language with a required language selector; a plain form post saves it ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 - Host tests: a plugin's raw write on the page at once, an editor's stage search, Your subscriptions and the Editorial queue in their menus, the language selector, follow-up sentiment through the kernel's scripted provider; a wiring test keeps `CACHE_TTL_ITEMS` out of the demo ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 - `verify-demo.sh`: an importer update on the page within a second on the default cache lifetime, Your subscriptions and the Editorial queue followed to 200, the language selector saved without JavaScript; every check restores what it writes ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
-- FRICTION: two new kernel findings; three entries fixed at the pin, one narrowed ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
+- FRICTION: three new kernel findings; three entries fixed at the pin, one narrowed ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 
 - Pin Trovato `main` `268e5d9` (image `nightly-268e5d9`, 0.106.0): search keeps a signed-in viewer's Internal stages and leaves them to the access rule ([#46](https://github.com/jeremyandrews/ritrovo/pull/46))
 - **behavior change** Saving a conference's edit form lands on the conference's page (a 303 to its alias) instead of answering with the item as JSON ([#46](https://github.com/jeremyandrews/ritrovo/pull/46))
