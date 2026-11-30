@@ -502,7 +502,9 @@ upcoming_tile_it="$(tile_html front_upcoming "$italian_front")"
 # The first card's link: the kernel's address for the item (its alias, else
 # /item/{id}), and on /it/ the same with the /it prefix, so an Italian visitor
 # lands on the Italian page.
-first_card_href() { printf '%s' "$1" | grep -o 'class="front-card__title"><a href="[^"]*"' | head -n 1 | sed 's/.*href="\([^"]*\)"/\1/'; }
+# The template writes each `/` in an attribute as `&#x2F;` (Tera's escaping),
+# which a browser reads as `/`; so does this.
+first_card_href() { printf '%s' "$1" | grep -o 'class="front-card__title"><a href="[^"]*"' | head -n 1 | sed -e 's/.*href="\([^"]*\)"/\1/' -e 's|&#x2F;|/|g'; }
 if [ -n "$upcoming_ids" ]; then
     want="$(printf '%s' "$upcoming_ids" | tr ',' '\n' | grep -c .)"
     have="$(count_in 'class="front-card"' "$upcoming_tile")"

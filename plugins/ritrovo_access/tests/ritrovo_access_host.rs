@@ -1830,6 +1830,7 @@ fn with_no_key_the_kernel_still_sends_a_member_s_message_to_the_provider() {
 ///   `reverse_references`, which carry no url (G-ITEM-REFERENCES-CARRY-NO-URL),
 ///   so the templates add the page's language prefix themselves;
 /// - the listing cards, `conf-card.html`, on the upcoming-conferences gather.
+///
 /// In English the same links have no prefix.
 #[test]
 fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
