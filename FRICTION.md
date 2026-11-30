@@ -241,6 +241,16 @@ or `list()` falls back to the database when the cache is cold, as `get_or_load`
 does. Ritrovo has no workaround and adds none: the host test is unchanged, and it
 can flake on a CI runner whose access suite outlives the TTL.
 
+Seen twice more on CI at `a611404` (A12a), on two different tests, each about a
+minute into the access suite. Run 46424473510:
+`trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`,
+whose `list_content_types` came back empty. Run 46429301033:
+`the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor`,
+where `/item/{id}/edit` answered 404 `{"code":"not_found","message":"content type
+not found"}`, the cache-only `get()` (`type_registry.rs:422`) on the same window.
+So it is not one test's problem: whichever test runs in the window fails. Neither
+test was changed.
+
 ### G-ITEM-INSERT-OUTPUT-DISCARDED: **[Medium, NEW]** the kernel runs `tap_item_insert` after the insert and throws away whatever it returns, including an error
 
 `ItemService::create` persists the Item, then dispatches `tap_item_insert` and
