@@ -78,13 +78,34 @@ pub fn unset_keys() {
     }
 }
 
-/// Point Ritrovo's imported providers at `base_url`, and nothing else.
+/// Point Ritrovo's imported providers at `base_url` and switch them on, as an
+/// operator who has set the keys does at `/admin/system/ai-providers`.
 ///
 /// Panics, naming what is missing, unless `demo/config` has put both of
 /// Ritrovo's providers in `site_config` with the key variables and models this
-/// repository documents: a test that silently made up its own providers would
-/// prove nothing about the configuration that ships.
+/// repository documents, and switched off: a test that silently made up its
+/// own providers would prove nothing about the configuration that ships.
 pub async fn point_providers_at(pool: &PgPool, base_url: &str) {
+    point_shipped_providers_at(pool, base_url).await;
+    let mut providers = SiteConfig::get(pool, "ai_providers")
+        .await
+        .unwrap()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap();
+    for provider in &mut providers {
+        // Shipped switched off: the kernel sends a request to an enabled
+        // provider whether or not its key is set (`G-AI-REQUESTS-SENT-WITHOUT-A-KEY`).
+        assert_eq!(provider["enabled"], false, "{provider}");
+        provider["enabled"] = serde_json::json!(true);
+    }
+    SiteConfig::set(pool, "ai_providers", serde_json::json!(providers))
+        .await
+        .unwrap();
+}
+
+/// Point Ritrovo's imported providers at `base_url` and change nothing else:
+/// they stay as `demo/config` ships them, switched off.
+pub async fn point_shipped_providers_at(pool: &PgPool, base_url: &str) {
     let stored = SiteConfig::get(pool, "ai_providers")
         .await
         .unwrap()
@@ -107,7 +128,6 @@ pub async fn point_providers_at(pool: &PgPool, base_url: &str) {
             .find(|p| p["id"] == id)
             .unwrap_or_else(|| panic!("no provider {id} in {stored}"));
         assert_eq!(provider["api_key_env"], env, "{provider}");
-        assert_eq!(provider["enabled"], true, "{provider}");
         assert!(
             provider["models"].as_array().is_some_and(|m| m
                 .iter()

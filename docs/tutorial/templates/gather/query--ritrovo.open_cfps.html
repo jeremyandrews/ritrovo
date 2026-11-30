@@ -5,7 +5,7 @@
     {% for row in rows %}
     <article class="card card--cfp">
         <h3 class="card__title">
-            <a href="/item/{{ row.id }}">{{ row.title }}</a>
+            <a href="{{ row.url }}">{{ row.title }}</a>
         </h3>
 
         <div class="card__meta">
@@ -29,7 +29,7 @@
         </div>
 
         <div class="card__actions">
-            <a href="/item/{{ row.id }}" class="card__more">View details &amp; submit &rarr;</a>
+            <a href="{{ row.url }}" class="card__more">View details &amp; submit &rarr;</a>
         </div>
     </article>
     {% endfor %}

@@ -1817,6 +1817,391 @@ fn with_no_key_the_kernel_still_sends_a_member_s_message_to_the_provider() {
     });
 }
 
+/// Every link to a conference or a speaker that a front end page builds goes to
+/// the page in the visitor's language: on `/it/...`, an `/it/` address.
+///
+/// Three kinds of link, each from its own template, on real pages:
+/// - the front page's conference cards, the `front_upcoming` tile, a kernel
+///   `gather_query` tile whose rows carry the kernel's address in the page's
+///   language (`row.url`). The tile is shown only on the front page; here its
+///   path rule names the conference's page for the length of the test, and the
+///   imported rule is put back after;
+/// - a conference's speakers, `referenced_items`, and a speaker's conferences,
+///   `reverse_references`, which carry no url (G-ITEM-REFERENCES-CARRY-NO-URL),
+///   so the templates add the page's language prefix themselves;
+/// - the listing cards, `conf-card.html`, on the upcoming-conferences gather.
+/// In English the same links have no prefix.
+#[test]
+fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        // The app is built once per suite, and reads the site's languages when
+        // it is built; Italian arrives with the import.
+        app.state.reload_languages().await.unwrap();
+        // A gather in Italian reads translations from `item_translation`, the
+        // table of the kernel's `trovato_content_translation` plugin, which the
+        // demo enables and this suite does not load. Its columns, as the
+        // ritrovo_translate suite creates them from that plugin's migration;
+        // dropped again at the end when this test made it.
+        let made_translation_table =
+            sqlx::query_scalar::<_, Option<String>>("SELECT to_regclass('item_translation')::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .is_none();
+        if made_translation_table {
+            sqlx::query(
+                "CREATE TABLE item_translation ( \
+                    item_id UUID NOT NULL, \
+                    language VARCHAR(12) NOT NULL, \
+                    title TEXT NOT NULL DEFAULT '', \
+                    fields JSONB NOT NULL DEFAULT '{}', \
+                    created BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, \
+                    changed BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, \
+                    PRIMARY KEY (item_id, language))",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+
+        let author = host::any_user(&pool).await;
+        let speaker = items
+            .create(
+                trovato_kernel::models::CreateItem {
+                    item_type: "speaker".to_string(),
+                    title: "Ada Link Probe".to_string(),
+                    author_id: author,
+                    status: Some(1),
+                    promote: None,
+                    sticky: None,
+                    fields: Some(serde_json::json!({})),
+                    stage_id: None,
+                    language: None,
+                    log: None,
+                },
+                &UserContext::background(),
+            )
+            .await
+            .unwrap();
+        // Today, and a title that sorts first, so the conference is among the
+        // tile's six whatever else the database holds.
+        let today: String = sqlx::query_scalar("SELECT to_char(current_date, 'YYYY-MM-DD')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let conference = host::create_conference(
+            &pool,
+            &items,
+            "AAA Link Probe Conf",
+            None,
+            serde_json::json!({
+                "field_start_date": today,
+                "field_speakers": [speaker.id.to_string()],
+            }),
+        )
+        .await;
+        let (conf, spk) = (conference.id, speaker.id);
+
+        sqlx::query(
+            "UPDATE tile SET visibility = jsonb_build_object('paths', jsonb_build_array($1::text)) \
+              WHERE machine_name = 'front_upcoming'",
+        )
+        .bind(format!("/item/{conf}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The address the kernel gives each: pathauto writes an alias on save.
+        let alias_of = |id: uuid::Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT alias FROM url_alias WHERE source = $1 \
+                      ORDER BY (language = 'en') DESC, created DESC LIMIT 1",
+                )
+                .bind(format!("/item/{id}"))
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+                .unwrap_or_else(|| format!("/item/{id}"))
+            }
+        };
+        let conf_url = alias_of(conf).await;
+
+        // Tera writes `/` in an attribute as `&#x2F;`, which a browser reads as `/`.
+        let card = |html: &str| -> Option<String> {
+            let marker = r#"class="front-card__title"><a href=""#;
+            let mut rest = html;
+            while let Some(at) = rest.find(marker) {
+                rest = &rest[at + marker.len()..];
+                let href = rest[..rest.find('"')?].replace("&#x2F;", "/");
+                if href.ends_with(&conf_url) {
+                    return Some(href);
+                }
+            }
+            None
+        };
+
+        let page = |path: String| async move {
+            let mut response = app.get(&path, "").await;
+            response.body = response.body.replace("&#x2F;", "/");
+            response
+        };
+        let italian = page(format!("/it/item/{conf}")).await;
+        let english = page(format!("/item/{conf}")).await;
+        let italian_speaker = page(format!("/it/item/{spk}")).await;
+        let italian_listing = page("/it/gather/ritrovo.upcoming_conferences".to_string()).await;
+        let english_listing = page("/gather/ritrovo.upcoming_conferences".to_string()).await;
+
+        // Put the imported tile back, and remove what this test made, before
+        // asserting anything.
+        host::import_demo_config(&pool).await;
+        for id in [conf, spk] {
+            sqlx::query("DELETE FROM url_alias WHERE source = $1")
+                .bind(format!("/item/{id}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM item WHERE id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        if made_translation_table {
+            sqlx::query("DROP TABLE item_translation")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM item WHERE id = ANY($1)) \
+                  + (SELECT COUNT(*) FROM url_alias WHERE source = ANY($3)) \
+                  + (SELECT COUNT(*) FROM tile WHERE machine_name = 'front_upcoming' \
+                       AND visibility::text LIKE '%' || $2 || '%')",
+        )
+        .bind(vec![conf, spk])
+        .bind(conf.to_string())
+        .bind(vec![format!("/item/{conf}"), format!("/item/{spk}")])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
+
+        for (name, page) in [
+            ("the Italian conference page", &italian),
+            ("the English conference page", &english),
+            ("the Italian speaker page", &italian_speaker),
+            ("the Italian listing", &italian_listing),
+            ("the English listing", &english_listing),
+        ] {
+            assert_eq!(page.status, 200, "{name}: {}", page.body);
+        }
+        assert_eq!(
+            card(&italian.body).as_deref(),
+            Some(format!("/it{conf_url}").as_str()),
+            "the front page card on an Italian page: {}",
+            italian.body
+        );
+        assert_eq!(
+            card(&english.body).as_deref(),
+            Some(conf_url.as_str()),
+            "the front page card on an English page: {}",
+            english.body
+        );
+        assert!(
+            italian.body.contains(&format!(r#"href="/it/item/{spk}""#)),
+            "the speaker link on an Italian conference page: {}",
+            italian.body
+        );
+        assert!(
+            english.body.contains(&format!(r#"href="/item/{spk}""#)),
+            "the speaker link on an English conference page: {}",
+            english.body
+        );
+        assert!(
+            italian_speaker
+                .body
+                .contains(&format!(r#"href="/it/item/{conf}""#)),
+            "the conference link on an Italian speaker page: {}",
+            italian_speaker.body
+        );
+        assert!(
+            italian_listing.body.contains(&format!(
+                r#"<a href="/it{conf_url}">AAA Link Probe Conf</a>"#
+            )),
+            "the listing card on an Italian page: {}",
+            italian_listing.body
+        );
+        assert!(
+            english_listing
+                .body
+                .contains(&format!(r#"<a href="{conf_url}">AAA Link Probe Conf</a>"#)),
+            "the listing card on an English page: {}",
+            english_listing.body
+        );
+    });
+}
+
+/// Ritrovo ships both providers switched off, so a demo started without keys
+/// sends nothing to any provider: the kernel resolves no chat and no embedding
+/// provider, and a member's chat message stays on the site.
+///
+/// The kernel itself sends a request to an enabled provider whose key is not
+/// set (`G-AI-REQUESTS-SENT-WITHOUT-A-KEY`, pinned by
+/// `with_no_key_the_kernel_still_sends_a_member_s_message_to_the_provider`), and
+/// a provider entry has no "only when its key is set" setting
+/// (`crates/kernel/src/services/ai_provider.rs:1114-1117` checks `enabled`
+/// alone), so switching them off is what the configuration can do. The
+/// providers are pointed at the scripted provider so that a request, had one
+/// been sent, would be recorded rather than leave the machine.
+#[test]
+fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
+    serial(async {
+        ai::unset_keys();
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::clear_rate_limits().await;
+        let (url, recorder) = scripted_provider::start().await;
+        ai::point_shipped_providers_at(&pool, &url).await;
+        recorder.push(Scripted {
+            status: 401,
+            body: ai::anthropic_no_key(),
+            delay: std::time::Duration::ZERO,
+        });
+
+        let providers = trovato_kernel::services::ai_provider::AiProviderService::new(pool.clone());
+        for op in [
+            trovato_kernel::services::ai_provider::AiOperationType::Chat,
+            trovato_kernel::services::ai_provider::AiOperationType::Embedding,
+        ] {
+            let resolved = providers.resolve_provider(op, None).await.unwrap();
+            assert!(
+                resolved.is_none(),
+                "the shipped configuration resolves a {op:?} provider with no key set"
+            );
+        }
+        assert_eq!(
+            providers.embedding_model().await,
+            None,
+            "an embedding backfill would be queued against the shipped providers"
+        );
+
+        let probe = "no-provider probe 7e2a41";
+        let (member, token) = member_session(app).await;
+        let chat = post_json(
+            app,
+            "/api/v1/chat",
+            serde_json::json!({"message": format!("{probe}: which Rust conferences are in Europe?")}),
+            &member,
+            &token,
+        )
+        .await;
+        assert_ne!(chat.status, 500, "{}", chat.body);
+        assert_ne!(
+            chat.status, 200,
+            "chat answered with no provider: {}",
+            chat.body
+        );
+        assert_eq!(
+            recorder.request_count(),
+            0,
+            "a request left the site with the shipped providers: {:?}",
+            recorder.requests()
+        );
+    });
+}
+
+/// The kernel queues an embedding job on every save of an item with text,
+/// whether or not any embedding provider is usable, so with Ritrovo's providers
+/// switched off each save still leaves a job that can never be done. Pins
+/// `FRICTION.md`, `G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`
+/// (`crates/kernel/src/content/item_service.rs:1863-1893` checks only that a
+/// provider service and a vector store exist): when the kernel stops queuing
+/// a job it has no provider for, this fails, and the entry changes with it.
+#[test]
+fn the_kernel_queues_an_embed_job_on_save_with_no_usable_provider() {
+    serial(async {
+        ai::unset_keys();
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        assert_eq!(app.state.ai_providers().embedding_model().await, None);
+
+        let item = app
+            .state
+            .items()
+            .create(
+                trovato_kernel::models::CreateItem {
+                    item_type: "conference".to_string(),
+                    title: "Embed Queue Probe Conf".to_string(),
+                    author_id: host::any_user(&pool).await,
+                    status: Some(1),
+                    promote: None,
+                    sticky: None,
+                    fields: Some(serde_json::json!({
+                        "field_start_date": "2027-10-01",
+                        "field_description": "A probe for the embedding queue.",
+                    })),
+                    stage_id: None,
+                    language: None,
+                    log: None,
+                },
+                &UserContext::background(),
+            )
+            .await
+            .unwrap();
+
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM plugin_queue \
+              WHERE plugin_name = '__kernel_embed' AND payload->>'item_id' = $1",
+        )
+        .bind(item.id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "DELETE FROM plugin_queue \
+              WHERE plugin_name = '__kernel_embed' AND payload->>'item_id' = $1",
+        )
+        .bind(item.id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM item WHERE id = $1")
+            .bind(item.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM plugin_queue WHERE payload->>'item_id' = $1) \
+                  + (SELECT COUNT(*) FROM item WHERE id = $2)",
+        )
+        .bind(item.id.to_string())
+        .bind(item.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
+
+        assert_eq!(
+            queued, 1,
+            "the kernel no longer queues an embed job with no usable provider: \
+             G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER is fixed, update FRICTION.md"
+        );
+    });
+}
+
 /// A provider error body that carries the key is logged with the key removed on
 /// the chat path, and the member sees only the generic answer. The chat path used
 /// to log the first 200 bytes of the body unredacted

@@ -203,12 +203,13 @@ pub fn step1_errors(answers: &Answers) -> Vec<String> {
         errors.push("The website address should start with http:// or https://.".to_string());
     }
 
-    for (label, value) in [
-        ("start date", &answers.start_date),
-        ("end date", &answers.end_date),
+    // The article goes with the noun: "a start date", "an end date".
+    for (article, label, value) in [
+        ("a", "start date", &answers.start_date),
+        ("an", "end date", &answers.end_date),
     ] {
         if value.is_empty() {
-            errors.push(format!("Give the conference a {label}."));
+            errors.push(format!("Give the conference {article} {label}."));
         } else if !dates::is_valid(value) {
             errors.push(format!("The {label} should look like 2027-05-01."));
         }
@@ -860,6 +861,20 @@ mod tests {
         answers.start_date = String::new();
         answers.end_date = String::new();
         assert_eq!(step1_errors(&answers).len(), 2);
+    }
+
+    #[test]
+    fn a_missing_date_is_asked_for_with_the_right_article() {
+        let mut answers = valid();
+        answers.start_date = String::new();
+        answers.end_date = String::new();
+        assert_eq!(
+            step1_errors(&answers),
+            vec![
+                "Give the conference a start date.".to_string(),
+                "Give the conference an end date.".to_string(),
+            ]
+        );
     }
 
     #[test]

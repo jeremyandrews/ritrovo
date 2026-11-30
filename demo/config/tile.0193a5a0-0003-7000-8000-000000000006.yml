@@ -1,6 +1,13 @@
 # Upcoming conferences on the front page (machine_name: front_upcoming).
 #
-# The next six conferences as cards, rewritten by ritrovo_importer's cron. In the
+# The next six conferences as cards: a gather_query tile over
+# ritrovo.upcoming_conferences, which the kernel renders on the server, per request,
+# as the viewer and in the page's language (Trovato
+# crates/kernel/src/services/tile.rs, render_gather_tile), through
+# docs/tutorial/templates/elements/tile--gather_query--front_upcoming.html. Each
+# card links the row's `url`, the kernel's address for the item in that language,
+# so a card on /it/ opens the Italian page. Until A18 this was a custom_html tile
+# whose body ritrovo_importer's cron wrote, one body for every language. In the
 # navigation region and on the path / only, which is the path the kernel matches
 # for the front page in every language (crates/kernel/src/routes/front.rs:254), so
 # /it/ shows it too. Ritrovo's page--front.html renders the navigation region
@@ -9,11 +16,10 @@ id: 0193a5a0-0003-7000-8000-000000000006
 machine_name: front_upcoming
 label: Upcoming conferences
 region: navigation
-tile_type: custom_html
+tile_type: gather_query
 config:
-  body: |
-    <p class="tile-list__empty">Filled in by ritrovo_importer on its next cron call.</p>
-  format: full_html
+  query_id: ritrovo.upcoming_conferences
+  items: 6
 visibility:
   # `/` and the path site_front_page names. The kernel serves the front page
   # by rewriting `/` to that path before routing, and matches a tile's paths

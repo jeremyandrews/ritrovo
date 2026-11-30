@@ -1,13 +1,15 @@
-//! The sidebar and front-page tiles, rendered here because the kernel renders none.
+//! Four of the sidebar tiles, rendered here from SQL.
 //!
 //! The brief's tiles are views of the conference data: CFPs closing soon,
 //! conferences this month, a topic cloud with counts, recent comments, and the
-//! front page's upcoming conferences. The kernel has a tile type for exactly this,
-//! `gather_query`, and it renders an empty `<div data-query-id>` that nothing ever
-//! fills (`crates/kernel/src/services/tile.rs:109-119`); the type list is closed,
-//! so a plugin cannot add one (FRICTION.md, G-TILE-GATHER-QUERY-RENDERS-NOTHING).
-//! The one type that does render server-side is `custom_html`, whose body is a
-//! row in the kernel's `tile` table, read on every request.
+//! front page's upcoming conferences. When these were built the kernel's
+//! `gather_query` tile rendered an empty `<div data-query-id>` that nothing
+//! filled, so they became `custom_html` tiles, whose body is a row in the
+//! kernel's `tile` table, read on every request. The kernel has rendered a
+//! `gather_query` tile on the server since Trovato `62cfe45` (B74.3,
+//! `crates/kernel/src/services/tile.rs`, `render_gather_tile`), and the front
+//! page's upcoming conferences moved to one (`front_upcoming`). Moving the four
+//! sidebar tiles is STATUS row D12's work; until then they are kept here.
 //!
 //! So this module keeps those bodies current. On every cron call it runs one
 //! query per tile, renders the rows to HTML here, escaping every value, and
@@ -24,7 +26,10 @@
 //!
 //! What cannot be done this way is anything per viewer. A tile body is one
 //! string for everybody, so "My Subscriptions" can only be a link to the page
-//! that lists them, shown to signed-in members by a role rule.
+//! that lists them, shown to signed-in members by a role rule. Nor anything per
+//! language: the same body is served on `/` and `/it/`, so these tiles link
+//! `/item/{id}`, the English page, until D12 moves them to `gather_query` tiles,
+//! whose rows carry the kernel's address in the page's language.
 
 use trovato_sdk::host;
 
@@ -177,52 +182,6 @@ fn conferences_this_month() -> Option<String> {
     ))
 }
 
-/// The front page's upcoming conferences: the next six to start, as cards.
-fn front_upcoming() -> Option<String> {
-    let sql = format!(
-        "SELECT id::text AS id, title, fields->>'field_start_date' AS starts, \
-                fields->>'field_end_date' AS ends, fields->>'field_city' AS city, \
-                fields->>'field_country' AS country, fields->>'field_language' AS language \
-           FROM item \
-          WHERE type = 'conference' AND status = 1 AND stage_id = '{LIVE}' \
-            AND fields->>'field_start_date' >= to_char(current_date, 'YYYY-MM-DD') \
-          ORDER BY fields->>'field_start_date', title LIMIT 6"
-    );
-    let found = rows(&sql)?;
-    let mut html = String::from("<div class=\"front-upcoming\">");
-    if found.is_empty() {
-        html.push_str("<p class=\"tile-list__empty\">No upcoming conferences yet.</p>");
-    }
-    for row in &found {
-        let id = text(row, "id");
-        let Some(id) = uuid(&id) else { continue };
-        let ends = text(row, "ends");
-        let dates = if ends.is_empty() || ends == text(row, "starts") {
-            esc(&text(row, "starts"))
-        } else {
-            format!("{} &ndash; {}", esc(&text(row, "starts")), esc(&ends))
-        };
-        let language = text(row, "language").to_lowercase();
-        let badge = if language.len() == 2 && language.chars().all(|c| c.is_ascii_lowercase()) {
-            format!(
-                "<span class=\"lang-badge\" lang=\"{language}\">{}</span>",
-                language.to_uppercase()
-            )
-        } else {
-            String::new()
-        };
-        html.push_str(&format!(
-            "<article class=\"front-card\"><h3 class=\"front-card__title\"><a href=\"/item/{id}\">{}</a></h3>\
-             <p class=\"front-card__meta\"><span class=\"front-card__dates\">{dates}</span> \
-             <span class=\"front-card__place\">{}</span> {badge}</p></article>",
-            esc(&text(row, "title")),
-            esc(&place(row)),
-        ));
-    }
-    html.push_str("</div><p class=\"tile-more\"><a href=\"/conferences\">Every upcoming conference &rarr;</a></p>");
-    Some(html)
-}
-
 /// The brief's "Topic Cloud": every topic with at least one upcoming Live
 /// conference, sized by how many, each linked to its listing. A gather cannot
 /// count (no aggregation in a gather definition), which is why this one is code
@@ -346,10 +305,13 @@ fn store(machine_name: &str, body: &str) -> bool {
 
 /// The tiles this module keeps, by the machine names `demo/config/tile.*.yml`
 /// gives them.
-pub const TILES: [&str; 5] = [
+///
+/// Not `front_upcoming`, the front page's conference cards: that is a kernel
+/// `gather_query` tile now, rendered per request in the page's language with
+/// the kernel's own address for each card (`demo/config/tile.*-000000000006.yml`).
+pub const TILES: [&str; 4] = [
     "cfps_closing_soon",
     "conferences_this_month",
-    "front_upcoming",
     "topic_cloud",
     "recent_comments",
 ];
@@ -362,7 +324,6 @@ pub fn refresh() -> serde_json::Value {
         let body = match name {
             "cfps_closing_soon" => cfps_closing_soon(),
             "conferences_this_month" => conferences_this_month(),
-            "front_upcoming" => front_upcoming(),
             "topic_cloud" => topic_cloud(),
             _ => recent_comments(),
         };

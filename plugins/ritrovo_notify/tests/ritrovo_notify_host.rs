@@ -543,6 +543,125 @@ fn a_subscription_to_something_that_is_not_a_published_conference_is_refused() {
     });
 }
 
+/// A conference on an internal stage cannot be subscribed to, and a subscription
+/// to one does not show on the member's list.
+///
+/// Incoming and Curated conferences are published (`status = 1`) and are not
+/// Live: a member cannot see them, so the subscribe endpoint must not confirm one
+/// exists, by title or otherwise, and the list must not name one. The second
+/// half uses a row written straight into the kernel's table, standing for a
+/// subscription made while the conference was Live and kept when an editor
+/// pulled it back.
+#[test]
+fn a_conference_not_on_live_cannot_be_subscribed_to_and_is_not_listed() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let live = host::create_conference(
+            &pool,
+            &items,
+            "Live Conf",
+            None,
+            serde_json::json!({ "field_start_date": "2027-09-01" }),
+        )
+        .await;
+        let incoming = host::create_conference(
+            &pool,
+            &items,
+            "Incoming Secret Conf",
+            Some(host::INCOMING_STAGE),
+            serde_json::json!({ "field_start_date": "2027-09-02" }),
+        )
+        .await;
+        let curated = host::create_conference(
+            &pool,
+            &items,
+            "Curated Secret Conf",
+            Some(host::CURATED_STAGE),
+            serde_json::json!({ "field_start_date": "2027-09-03" }),
+        )
+        .await;
+
+        let (cookies, uid) = app.login_as_new_member(&[]).await;
+
+        for hidden_item in [&incoming, &curated] {
+            let page = app
+                .get(
+                    &format!("{}?conference={}", list_path(uid), live.id),
+                    &cookies,
+                )
+                .await;
+            let token = token_from(&page.body);
+            let posted = app
+                .post_form(
+                    &subscribe_path(uid),
+                    &format!("_token={token}&item_id={}", hidden_item.id),
+                    &cookies,
+                )
+                .await;
+            assert_eq!(
+                posted.status, 404,
+                "{} was accepted: {}",
+                hidden_item.title, posted.body
+            );
+            assert!(
+                !posted.body.contains(&hidden_item.title),
+                "the refusal named {}: {}",
+                hidden_item.title,
+                posted.body
+            );
+            assert_eq!(rows(&pool, uid, hidden_item.id).await, 0);
+        }
+
+        // One subscription to a Live conference and one kept from before the
+        // curated conference was pulled back: only the Live one is listed.
+        for item in [&live, &curated] {
+            sqlx::query("INSERT INTO user_subscriptions (user_id, item_id) VALUES ($1, $2)")
+                .bind(uid)
+                .bind(item.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let page = app.get(&list_path(uid), &cookies).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(page.body.contains("Live Conf"), "{}", page.body);
+        assert!(
+            !page.body.contains("Curated Secret Conf"),
+            "the list names a conference that is not Live: {}",
+            page.body
+        );
+
+        sqlx::query("DELETE FROM user_subscriptions WHERE user_id = $1")
+            .bind(uid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for item in [&live, &incoming, &curated] {
+            sqlx::query("DELETE FROM item WHERE id = $1")
+                .bind(item.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM user_subscriptions WHERE user_id = $1) \
+                  + (SELECT COUNT(*) FROM item WHERE id = ANY($2))",
+        )
+        .bind(uid)
+        .bind(vec![live.id, incoming.id, curated.id])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
+    });
+}
+
 /// A signed-in member posts a comment on a conference, and the reply nests.
 ///
 /// This is story 37.1 driven through the kernel's real comment route, and what

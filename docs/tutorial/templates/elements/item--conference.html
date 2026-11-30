@@ -239,7 +239,12 @@
         <h2>Speakers</h2>
         <ul class="conf-detail__speaker-list">
             {% for spk in referenced_items.field_speakers %}
-            <li><a href="/item/{{ spk.id }}">{{ spk.title }}</a></li>
+            {# The kernel gives a referenced item no url (G-ITEM-REFERENCES-CARRY-NO-URL),
+               so the page's language prefix is added here: the kernel's
+               `language_prefix` where the context has it, else the one the
+               active language implies, as the kernel adds it to a gather row's
+               `url`. #}
+            <li><a href="{% if language_prefix is defined %}{{ language_prefix }}{% elif active_language is defined and active_language != "en" %}/{{ active_language }}{% endif %}/item/{{ spk.id }}">{{ spk.title }}</a></li>
             {% endfor %}
         </ul>
     </div>

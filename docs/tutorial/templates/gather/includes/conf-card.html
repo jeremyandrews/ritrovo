@@ -5,11 +5,17 @@
    No logo. A File field stores a bare file id; an item page gets the kernel's
    `referenced_files` to turn it into a url, a gather row gets nothing, and no
    kernel route serves a file by id. The card used to link
-   `/file/<id>/download`, which does not exist (G-GATHER-ROWS-HAVE-NO-FILE-URLS). #}
+   `/file/<id>/download`, which does not exist (G-GATHER-ROWS-HAVE-NO-FILE-URLS).
+
+   Links go to `row.url`, the address the kernel gives every item gather row:
+   the item's alias in the page's language when it has one, `/item/{id}`
+   otherwise, with the language prefix (`/it/...`) on a page in another
+   language (Trovato `gather_service.rs` `resolve_row_urls`,
+   `models/url_alias.rs` `canonical_urls_for_ids`). #}
 <article class="card card--conf">
 
     <h3 class="card__title">
-        <a href="/item/{{ row.id }}">{{ row.title }}</a>
+        <a href="{{ row.url }}">{{ row.title }}</a>
     </h3>
 
     <div class="card__meta">
@@ -39,7 +45,7 @@
     {% endif %}
 
     <div class="card__actions">
-        <a href="/item/{{ row.id }}" class="card__more">View details &rarr;</a>
+        <a href="{{ row.url }}" class="card__more">View details &rarr;</a>
         {% if row.fields.field_url %}
         <a href="{{ row.fields.field_url }}" class="card__website" target="_blank" rel="noopener noreferrer">Website &nearr;</a>
         {% endif %}
