@@ -1832,3 +1832,355 @@ fn a_member_chooses_the_daily_digest_on_their_subscriptions_page() {
         clean_up(&pool, &[uid], &[]).await;
     });
 }
+
+/// Drain this plugin's queue the way the cron route does, until nothing due is
+/// left, with the email service attached or not. Returns the totals.
+async fn drain(
+    pool: &sqlx::PgPool,
+    email: Option<Arc<EmailService>>,
+) -> trovato_kernel::cron::QueueDrainStats {
+    // The drain never touches Redis; `CronService` holds a client for the
+    // kernel's other queues, and opening one does not connect.
+    let redis = redis::Client::open(host::redis_url()).unwrap();
+    let mut cron = trovato_kernel::cron::CronService::new(redis, pool.clone());
+    cron.set_tap_dispatcher(host::dispatcher(PLUGIN));
+    cron.set_email_service(email);
+    let cron = Arc::new(cron);
+    let mut total = trovato_kernel::cron::QueueDrainStats::default();
+    loop {
+        let stats = cron
+            .drain_plugin_queues()
+            .await
+            .expect("drain plugin queues");
+        let handled = stats.succeeded + stats.retried + stats.dead_lettered + stats.errors;
+        total.succeeded += stats.succeeded;
+        total.retried += stats.retried;
+        total.dead_lettered += stats.dead_lettered;
+        total.errors += stats.errors;
+        if handled == 0 {
+            return total;
+        }
+    }
+}
+
+/// Make every job this plugin has queued for `item_id` due now, as its backoff
+/// running out would.
+async fn make_due(pool: &sqlx::PgPool, item_id: Uuid) {
+    sqlx::query(
+        "UPDATE plugin_queue SET next_attempt_at = 0 \
+         WHERE plugin_name = $1 AND payload->>'item_id' = $2",
+    )
+    .bind(PLUGIN)
+    .bind(item_id.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The attempt count of each job this plugin has queued for `item_id`. The
+/// queue is shared with jobs other tests left, so a test reads its own.
+async fn attempts_for(pool: &sqlx::PgPool, item_id: Uuid) -> Vec<i32> {
+    sqlx::query_scalar(
+        "SELECT attempts FROM plugin_queue WHERE plugin_name = $1 \
+         AND payload->>'item_id' = $2 AND status = 'ready' ORDER BY id",
+    )
+    .bind(PLUGIN)
+    .bind(item_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn stored_for(pool: &sqlx::PgPool, uid: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM pending_notifications WHERE user_id = $1")
+        .bind(uid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// P11. A worker step that fails for a reason that may pass leaves the job
+/// on the kernel's queue, and the notice goes once when the reason has gone:
+/// a preference that could not be read is never taken for "each comment", and
+/// a send with no mail transport is retried rather than lost.
+#[test]
+fn a_notice_that_fails_for_a_passing_reason_is_retried_and_delivered_once() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference =
+            host::create_conference(&pool, &items, "Retry Conf", None, serde_json::json!({})).await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, now_member) = app.login_as_new_member(&[]).await;
+        let (_, daily_member) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, now_member, conference.id).await;
+        subscribe(&pool, daily_member, conference.id).await;
+        prefer_daily(&pool, daily_member).await;
+
+        let email = outbox(&pool);
+        let posted = comment(&pool, conference.id, author, "Retried notice", 1).await;
+        dispatch_with_mail(&pool, &email, "tap_comment_insert", &posted.to_string()).await;
+        assert_eq!(queued_for(&pool, conference.id).await.len(), 2);
+        let now_address = address_of(&pool, now_member).await;
+
+        // 1. The preference cannot be read. Neither member is mailed at once,
+        //    the digest member least of all, and both jobs stay queued.
+        sqlx::query(
+            "ALTER TABLE ritrovo_notify_preference RENAME TO ritrovo_notify_preference_away",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let unreadable = drain(&pool, Some(Arc::clone(&email))).await;
+        sqlx::query(
+            "ALTER TABLE ritrovo_notify_preference_away RENAME TO ritrovo_notify_preference",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(unreadable.retried >= 2, "{unreadable:?}");
+        assert_eq!(attempts_for(&pool, conference.id).await, vec![1, 1]);
+        assert!(mail_to(&pool, &now_address).await.is_empty());
+        assert!(
+            mail_to(&pool, &address_of(&pool, daily_member).await)
+                .await
+                .is_empty(),
+            "a digest member was mailed at once because their preference could not be read"
+        );
+        assert_eq!(stored_for(&pool, daily_member).await, 0);
+        assert_eq!(queued_for(&pool, conference.id).await.len(), 2);
+
+        // 2. The preference reads; the site has no mail transport. The digest
+        //    member's notice is stored; the other is retried, not lost.
+        make_due(&pool, conference.id).await;
+        drain(&pool, None).await;
+        assert_eq!(stored_for(&pool, daily_member).await, 1);
+        assert!(mail_to(&pool, &now_address).await.is_empty());
+        assert_eq!(
+            attempts_for(&pool, conference.id).await,
+            vec![2],
+            "the notice was not kept for another attempt"
+        );
+
+        // 3. The transport is back: the notice goes, once.
+        make_due(&pool, conference.id).await;
+        drain(&pool, Some(Arc::clone(&email))).await;
+        make_due(&pool, conference.id).await;
+        drain(&pool, Some(Arc::clone(&email))).await;
+        let mail = mail_to(&pool, &now_address).await;
+        assert_eq!(mail.len(), 1, "{mail:?}");
+        assert!(mail[0].1.contains("Retried notice"), "{}", mail[0].1);
+        assert!(queued_for(&pool, conference.id).await.is_empty());
+        assert_eq!(stored_for(&pool, daily_member).await, 1);
+
+        clean_up(&pool, &[author, now_member, daily_member], &[conference.id]).await;
+    });
+}
+
+/// P12. A member who unsubscribes after a notice was stored for their digest
+/// is not sent it: the digest re-checks the subscription, as the worker does.
+#[test]
+fn a_member_who_unsubscribes_before_the_digest_is_not_sent_the_stored_notice() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let conference =
+            host::create_conference(&pool, &items, "Left Conf", None, serde_json::json!({})).await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (cookies, reader) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, reader, conference.id).await;
+        prefer_daily(&pool, reader).await;
+
+        let email = outbox(&pool);
+        let posted = comment(&pool, conference.id, author, "Said after they left", 1).await;
+        dispatch_with_mail(&pool, &email, "tap_comment_insert", &posted.to_string()).await;
+        for job in queued_for(&pool, conference.id).await {
+            let output =
+                dispatch_with_mail(&pool, &email, "tap_queue_worker", &job.to_string()).await;
+            assert!(output.contains("stored"), "{output}");
+        }
+        assert_eq!(stored_for(&pool, reader).await, 1);
+
+        // Unsubscribe through the member's own route, as a browser would.
+        let page = app.get(&list_path(reader), &cookies).await;
+        let token = token_from(&page.body);
+        let posted = app
+            .post_form(
+                &unsubscribe_path(reader),
+                &format!("_token={token}&item_id={}", conference.id),
+                &cookies,
+            )
+            .await;
+        assert!(
+            posted.body.contains("no longer subscribed"),
+            "{}",
+            posted.body
+        );
+
+        sqlx::query(
+            "UPDATE pending_notifications SET created = created - 86400 WHERE user_id = $1",
+        )
+        .bind(reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        let mail = mail_to(&pool, &address_of(&pool, reader).await).await;
+        assert!(
+            mail.is_empty(),
+            "a digest went to a member who had unsubscribed: {mail:?}"
+        );
+        assert_eq!(
+            stored_for(&pool, reader).await,
+            0,
+            "the stale notice was kept"
+        );
+
+        clean_up(&pool, &[author, reader], &[conference.id]).await;
+    });
+}
+
+/// P12. A digest run that cannot read its notices gives every one back and
+/// the day with them, never a smaller digest; what it gives back is its own
+/// day's claim and no other; a notice already in a sent digest is never mailed
+/// again; and day markers older than a week are deleted.
+#[test]
+fn a_failed_digest_read_keeps_every_notice_and_only_its_own_days_claim() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let first =
+            host::create_conference(&pool, &items, "Kept Conf One", None, serde_json::json!({}))
+                .await;
+        let second =
+            host::create_conference(&pool, &items, "Kept Conf Two", None, serde_json::json!({}))
+                .await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, reader) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, reader, first.id).await;
+        subscribe(&pool, reader, second.id).await;
+        prefer_daily(&pool, reader).await;
+
+        let email = outbox(&pool);
+        for (conference, body) in [(&first, "Kept comment one"), (&second, "Kept comment two")] {
+            let posted = comment(&pool, conference.id, author, body, 1).await;
+            dispatch_with_mail(&pool, &email, "tap_comment_insert", &posted.to_string()).await;
+            for job in queued_for(&pool, conference.id).await {
+                dispatch_with_mail(&pool, &email, "tap_queue_worker", &job.to_string()).await;
+            }
+        }
+        sqlx::query(
+            "UPDATE pending_notifications SET created = created - 86400 WHERE user_id = $1",
+        )
+        .bind(reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Tomorrow's claim, as a run that has already crossed midnight holds
+        // it, and a marker a month old.
+        for statement in [
+            "INSERT INTO ritrovo_notify_digest_sent (user_id, day) \
+             VALUES ($1, (now() AT TIME ZONE 'UTC')::date + 1)",
+            "INSERT INTO ritrovo_notify_digest_sent (user_id, day) \
+             VALUES ($1, (now() AT TIME ZONE 'UTC')::date - 30)",
+        ] {
+            sqlx::query(statement)
+                .bind(reader)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let reader_address = address_of(&pool, reader).await;
+
+        // The read fails: subscriptions cannot be read for a moment.
+        sqlx::query("ALTER TABLE user_subscriptions RENAME TO user_subscriptions_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        sqlx::query("ALTER TABLE user_subscriptions_away RENAME TO user_subscriptions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(mail_to(&pool, &reader_address).await.is_empty());
+        let unsent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pending_notifications \
+             WHERE user_id = $1 AND NOT sent AND NOT payload ? 'digest_day'",
+        )
+        .bind(reader)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unsent, 2, "a failed read dropped a notice from the digest");
+        let days: Vec<String> = sqlx::query_scalar(
+            "SELECT (day - (now() AT TIME ZONE 'UTC')::date)::text \
+             FROM ritrovo_notify_digest_sent WHERE user_id = $1 ORDER BY day",
+        )
+        .bind(reader)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            days,
+            vec!["1".to_string()],
+            "today's claim is given back, tomorrow's is kept and the month-old marker is gone"
+        );
+
+        // The next run sends both, in one mail.
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        let mail = mail_to(&pool, &reader_address).await;
+        assert_eq!(mail.len(), 1, "{mail:?}");
+        assert!(
+            mail[0].1.contains("Kept comment one") && mail[0].1.contains("Kept comment two"),
+            "{}",
+            mail[0].1
+        );
+        assert_eq!(stored_for(&pool, reader).await, 0);
+
+        // A notice left marked sent by a digest whose delete failed is not
+        // mailed again by a later day's run.
+        sqlx::query(
+            "INSERT INTO pending_notifications (user_id, event_type, item_id, payload, created, sent) \
+             VALUES ($1, 'comment', $2, \
+                     jsonb_build_object('comment_id', (SELECT id::text FROM comment WHERE item_id = $2 LIMIT 1), \
+                                        'digest_day', ((now() AT TIME ZONE 'UTC')::date - 1)::text), \
+                     EXTRACT(EPOCH FROM now())::bigint - 172800, TRUE)",
+        )
+        .bind(reader)
+        .bind(first.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "DELETE FROM ritrovo_notify_digest_sent \
+             WHERE user_id = $1 AND day = (now() AT TIME ZONE 'UTC')::date",
+        )
+        .bind(reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        assert_eq!(
+            mail_to(&pool, &reader_address).await.len(),
+            1,
+            "a notice from a sent digest was mailed again"
+        );
+
+        clean_up(&pool, &[author, reader], &[first.id, second.id]).await;
+    });
+}

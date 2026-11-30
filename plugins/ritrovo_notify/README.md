@@ -14,7 +14,7 @@ waits on the importer firing taps (STATUS P9).
 | `tap_menu` + `tap_api` | **built** | `GET /user/{uid}/subscriptions`, the member's own list and delivery preference, private to them; `POST .../subscribe`, `.../unsubscribe` and `.../preference`, as `_token` form posts. |
 | `tap_item_view` | **built (P8, D12)** | The Subscribe toggle on a Live conference's page, and the My Subscriptions tile on the front page. See "The toggle and the tile". |
 | `tap_comment_insert` | **built (37.6)** | A published comment on a Live conference queues one notice per subscriber, the commenter excepted. |
-| `tap_queue_info` + `tap_queue_worker` | **built (P11)** | `ritrovo_notifications`, concurrency 1. The worker re-checks the comment and conference are still readable and the member still subscribed, then mails the notice now ("each comment", the default) or stores it in `pending_notifications` ("daily digest"). |
+| `tap_queue_info` + `tap_queue_worker` | **built (P11)** | `ritrovo_notifications`, concurrency 1. The worker re-checks the comment and conference are still readable and the member still subscribed, then mails the notice now ("each comment", the default) or stores it in `pending_notifications` ("daily digest"). A read, store or send that fails for a reason that may pass is an error, so the kernel retries the job with a backoff and dead-letters it after its last attempt; a failed preference read is never taken for "each comment". |
 | `tap_cron` | **built (P12)** | Once per UTC day per digest member: the notices stored before today, in one mail, then deleted. Idempotent across overlapping runs (below). |
 | `tap_item_update` | **not declared** | Notices when the importer changes a conference. A plugin's item write fires no taps (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so nothing would call it; STATUS P9. |
 
@@ -50,7 +50,9 @@ to the conference, since a plugin route cannot redirect
 (`G-PLUGIN-RESPONSE-CANNOT-REDIRECT`).
 
 **The My Subscriptions tile** is the same mechanism on the front page, which is
-an item (`demo/config/variable.site_front_page.yml`). A kernel tile cannot hold
+an item (`demo/config/variable.site_front_page.yml`; the plugin's
+`front_page_item` variable names it, defaulting to the seeded one, because a
+plugin cannot read the site's own setting). A kernel tile cannot hold
 one member's list: a `custom_html` body is one string for everybody and a tile
 template is given no viewer. So the front page item's view tap, which runs as
 the viewer, renders the member's own Live subscriptions in the kernel's tile
@@ -65,8 +67,11 @@ unsubscribe footer, and queues the message in its outbox. Mail from
 `tap_queue_worker` and `tap_cron` works since `6ce4bf2` (B73.2). On the demo it
 lands in Mailpit (`README.md` at the root, "Mail on the demo").
 
-A notice says only what the recipient could read on the page: a published
-comment on a published conference on Live. Every step re-checks it, so a
+A notice says only what the recipient could read on the page, as far as a
+plugin can tell: a published comment on a published conference on Live, to a
+member still subscribed. Every role on this site holds `access content`; a
+plugin cannot check another member's permissions
+(`G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO`). Every step re-checks it, so a
 comment unpublished or a conference pulled off Live in between is never
 mailed, and a stored notice about one is dropped from the digest. A comment
 held for moderation notifies nobody.
@@ -78,8 +83,13 @@ cannot read the kernel's site URL (`G-PLUGIN-HAS-NO-SITE-URL`).
 **The digest is once a day, whatever cron does.** The kernel's built-in timer
 and `/cron/{key}` share one lock, and this does not rely on it: before mailing a
 member, a run inserts `(user_id, today)` into `ritrovo_notify_digest_sent`,
-whose primary key is the pair, and sends only when its insert wrote the row. A
-send that fails for a reason that may pass gives the claim back.
+whose primary key is the pair, and sends only when its insert wrote the row.
+The run reads the UTC day once and binds it everywhere, so a run that crosses
+midnight cannot touch the next day's claim. It marks the notices it takes as
+sent before mailing, so a delete that fails afterwards never mails them again.
+A read or send that fails for a reason that may pass puts every notice back and
+gives the claim back. Markers older than a week are deleted, and one run sends
+at most 200 digests; the rest go on the next run.
 
 ## Where things are stored
 

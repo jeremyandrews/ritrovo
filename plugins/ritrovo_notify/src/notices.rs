@@ -8,38 +8,65 @@
 //!    `ritrovo_notifications` queue for every subscriber except the commenter.
 //!    Nothing is decided about delivery here: the tap runs inside the request
 //!    that posted the comment, and one job per recipient is what the kernel's
-//!    mail contract asks for (`trovato_sdk::host::mail_send_to_user`).
-//! 2. **`tap_queue_worker`** ([`work`]). Each job checks again that the
-//!    comment is still published, the conference still on Live and the member
-//!    still subscribed, then either mails the member now (preference "each
-//!    comment", the default) or stores the notice in `pending_notifications`
-//!    for the digest (preference "daily digest").
+//!    mail contract asks for (`trovato_sdk::host::mail_send_to_user`). The
+//!    kernel has no batch enqueue, so it is one `queue-push` per subscriber.
+//! 2. **`tap_queue_worker`** ([`work`]). Each job checks again, in one query,
+//!    that the comment is still published, the conference still on Live and
+//!    the member still subscribed, then either mails the member now
+//!    (preference "each comment", the default) or stores the notice in
+//!    `pending_notifications` for the digest (preference "daily digest").
 //! 3. **`tap_cron`** ([`digest`]). Once per UTC day per member, the stored
 //!    notices from before today go out as one mail and are deleted. A run that
 //!    finds nothing sends nothing.
 //!
+//! # A failure that may pass is retried
+//!
+//! A worker step that fails for a reason that may pass (a database read or
+//! write, a full rate limit bucket, no mail transport, a failed delivery) is
+//! [`Outcome::Failed`], which `tap_queue_worker` returns as an error, so the
+//! kernel puts the job back with a backoff and dead-letters it after its last
+//! attempt (`crates/kernel/src/cron/mod.rs`, `mark_job_failed`). A step that
+//! cannot succeed later (the comment gone, the member unsubscribed, the member
+//! blocked or opted out of this plugin's mail) is [`Outcome::Dropped`] and the
+//! job ends. A failure is never read as "no preference" or "not readable", so
+//! a digest member is never mailed at once because a read failed, and a notice
+//! is never dropped from a digest because its read failed.
+//!
 //! # What a notice may say
 //!
-//! Only what the recipient could read on the page: a comment the kernel
-//! publishes (`status = 1`) on a published conference on Live, which every
-//! signed-in member may view. Each step re-checks it, so a comment unpublished
-//! or a conference pulled back to an internal stage between the post and the
-//! send is never mailed, and a stored notice about one is dropped from the
-//! digest. A comment that lands unpublished, awaiting moderation, notifies
-//! nobody: approving it later fires `tap_comment_update`, which is not this
-//! row's.
+//! Only what the recipient could read on the page, as far as a plugin can
+//! tell: a comment the kernel publishes (`status = 1`) on a published
+//! conference on Live, to a member still subscribed to it. On this site every
+//! role, the anonymous one included, holds `access content`, which is what a
+//! published Live conference asks of a reader
+//! (`crates/kernel/src/content/item_service.rs:2546-2551`), and the kernel
+//! itself refuses to mail a blocked account. A plugin cannot ask what another
+//! member's roles grant (FRICTION.md, `G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO`),
+//! so a site that withdrew `access content` from some members would need that
+//! from the kernel before this mail could follow it. Each step re-checks the
+//! rest, so a comment unpublished, a conference pulled back to an internal
+//! stage or a subscription ended between the post and the send is never
+//! mailed, and a stored notice about one is dropped from the digest. A comment
+//! that lands unpublished, awaiting moderation, notifies nobody: approving it
+//! later fires `tap_comment_update`, which is not this row's.
 //!
-//! # Idempotency of the digest
+//! # The digest is sent once
 //!
 //! The kernel's built-in cron timer and `/cron/{key}` share one lock, and this
-//! does not rely on it. Before mailing a member, a run inserts
-//! `(user_id, today)` into `ritrovo_notify_digest_sent`, whose primary key is
-//! the pair, and goes on only when its insert wrote the row. Two runs that
-//! overlap both try; one gets the row and sends; the other gets zero rows and
-//! sends nothing. A send that fails for a reason that may pass (a full rate
-//! limit bucket, no mail transport) gives the claim back, so the next run tries
-//! again; one the member asked for (they unsubscribed from this plugin's mail)
-//! keeps it and drops the notices.
+//! does not rely on it. A run reads the UTC day once and binds it into every
+//! statement after, so a run that crosses midnight still speaks about the day
+//! it started on. Before mailing a member it inserts `(user_id, day)` into
+//! `ritrovo_notify_digest_sent`, whose primary key is the pair, and goes on
+//! only when its insert wrote the row. It then marks the member's notices from
+//! before that day as sent and tags them with the day, reads the tagged ones,
+//! mails them, and deletes them. A notice marked sent is never read again, so
+//! a delete that fails leaves it behind but never mails it twice; a run that
+//! stops between marking and mailing loses that one digest rather than
+//! repeating it. A send that fails for a reason that may pass unmarks the
+//! notices and gives the day back, so the next run tries again. Day markers
+//! older than a week are deleted: only the current day's is ever read.
+
+use std::collections::HashMap;
 
 use trovato_sdk::host;
 use trovato_sdk::host_errors;
@@ -51,6 +78,18 @@ use crate::web;
 /// can carry a second kind (a conference's dates changing, P9) without a
 /// migration.
 pub const COMMENT_EVENT: &str = "comment";
+
+/// The most members one cron run sends digests to. The rest are next run's:
+/// a member already sent today is not selected again, so a backlog drains
+/// over a few runs instead of holding one.
+const DIGEST_MEMBERS_PER_RUN: u32 = 200;
+
+/// How much of a comment body is read for an excerpt. The excerpt is 300
+/// characters of text; markup can take more than that, but not this much.
+const BODY_READ_CHARS: u32 = 4000;
+
+/// Day markers older than this are deleted.
+const MARKER_DAYS_KEPT: u32 = 7;
 
 /// The member's choice. No row means [`Mode::Each`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +116,15 @@ impl Mode {
             "daily" => Some(Self::Daily),
             _ => None,
         }
+    }
+
+    /// The preference from the rows of its query: no row (or a value this
+    /// plugin did not write) is [`Mode::Each`]; a failed read stays a failure.
+    pub fn from_rows(rows: Result<Vec<serde_json::Value>, i32>) -> Result<Self, i32> {
+        Ok(rows?
+            .first()
+            .and_then(|row| Self::parse(row.get("mode")?.as_str()?))
+            .unwrap_or(Self::Each))
     }
 }
 
@@ -168,20 +216,18 @@ pub fn on_comment_insert(comment: &serde_json::Value) -> usize {
     queued
 }
 
-/// Every member subscribed to `item_id`, except `author_id`.
+/// Every member subscribed to `item_id`, except `author_id`. The SQL selects
+/// every subscriber and the filter below takes the commenter out.
 fn subscribers(item_id: &str, author_id: &str) -> Vec<String> {
-    // The commenter is excluded in SQL when their id is a uuid, and in any
-    // case by the filter below, so a malformed author can never mean "nobody
-    // is excluded" by way of a cast error.
-    let rows = query(
-        "SELECT user_id::text AS user_id FROM user_subscriptions \
-         WHERE item_id = $1::uuid ORDER BY created",
+    query(
+        "SELECT user_id::text AS user_id FROM user_subscriptions WHERE item_id = $1::uuid",
         &[serde_json::json!(item_id)],
-    );
-    rows.into_iter()
-        .filter_map(|row| row.get("user_id")?.as_str().map(str::to_string))
-        .filter(|user_id| user_id != author_id)
-        .collect()
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|row| row.get("user_id")?.as_str().map(str::to_string))
+    .filter(|user_id| user_id != author_id)
+    .collect()
 }
 
 // ─── 2. tap_queue_worker ──────────────────────────────────────────────
@@ -191,11 +237,12 @@ fn subscribers(item_id: &str, author_id: &str) -> Vec<String> {
 pub enum Outcome {
     Mailed,
     Stored,
-    /// The comment, the conference or the subscription is gone, or the job
-    /// was not one of ours. Nothing is said to anybody.
+    /// The comment, the conference or the subscription is gone, the member
+    /// cannot be mailed, or the job was not one of ours. Nothing is said to
+    /// anybody, and the job ends.
     Dropped,
-    /// The mail or the store failed. Logged; not retried, so one member's
-    /// unreachable address cannot hold a queue slot forever.
+    /// A read, the store or the send failed for a reason that may pass.
+    /// Logged; the kernel retries the job with a backoff.
     Failed,
 }
 
@@ -210,36 +257,62 @@ impl Outcome {
     }
 }
 
+/// Whether a mail error is final for this member: they opted out of this
+/// plugin's mail, or have no usable account (blocked, gone, no address).
+/// Anything else (a rate limit, no transport, a failed delivery) may pass.
+pub fn mail_error_is_final(code: i32) -> bool {
+    matches!(
+        code,
+        host_errors::ERR_MAIL_OPTED_OUT | host_errors::ERR_MAIL_RECIPIENT_UNAVAILABLE
+    )
+}
+
 /// Deliver one job, now or into the digest.
 pub fn work(payload: &serde_json::Value) -> Outcome {
     let Some(job) = Job::from_payload(payload) else {
         return Outcome::Dropped;
     };
-    if !still_subscribed(&job.user_id, &job.item_id) {
-        return Outcome::Dropped;
-    }
-    let Some(notice) = notice(&job.item_id, &job.comment_id) else {
-        return Outcome::Dropped;
+    let row = match readable(&job) {
+        Ok(Some(row)) => row,
+        Ok(None) => return Outcome::Dropped,
+        Err(_) => return Outcome::Failed,
+    };
+    let mode = match preference(&job.user_id) {
+        Ok(mode) => mode,
+        Err(code) => {
+            host::log(
+                "warn",
+                crate::PLUGIN_NAME,
+                &format!(
+                    "a member's notification preference could not be read: host error {code}; retrying"
+                ),
+            );
+            return Outcome::Failed;
+        }
     };
 
-    match preference(&job.user_id) {
+    match mode {
         Mode::Each => {
-            let site = site_url();
-            let (subject, body) = single_mail(&notice, &site, &job.user_id);
+            let notice = notice_from(&row, &job.item_id, &job.comment_id, &HashMap::new());
+            let (subject, body) = single_mail(&notice, &site_url(), &job.user_id);
             match host::mail_send_to_user(&job.user_id, &subject, &body) {
                 Ok(()) => Outcome::Mailed,
-                Err(host_errors::ERR_MAIL_OPTED_OUT) => Outcome::Dropped,
+                Err(code) if mail_error_is_final(code) => Outcome::Dropped,
                 Err(code) => {
                     host::log(
                         "warn",
                         crate::PLUGIN_NAME,
-                        &format!("a comment notice could not be mailed: host error {code}"),
+                        &format!(
+                            "a comment notice could not be mailed: host error {code}; retrying"
+                        ),
                     );
                     Outcome::Failed
                 }
             }
         }
         Mode::Daily => {
+            // Only the comment's id is stored: the digest reads the rest
+            // fresh, so nothing here builds the mail's text.
             let stored = host::execute_raw(
                 "INSERT INTO pending_notifications (user_id, event_type, item_id, payload) \
                  VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)",
@@ -258,7 +331,9 @@ pub fn work(payload: &serde_json::Value) -> Outcome {
                     host::log(
                         "error",
                         crate::PLUGIN_NAME,
-                        &format!("a comment notice could not be stored: host error {code}"),
+                        &format!(
+                            "a comment notice could not be stored: host error {code}; retrying"
+                        ),
                     );
                     Outcome::Failed
                 }
@@ -267,95 +342,199 @@ pub fn work(payload: &serde_json::Value) -> Outcome {
     }
 }
 
+/// The comment and its conference, when the comment is published, the
+/// conference published and on Live, and the member still subscribed to it.
+/// `Ok(None)` when any of that is no longer so; `Err` when the read failed.
+fn readable(job: &Job) -> Result<Option<serde_json::Value>, i32> {
+    Ok(query(
+        "SELECT i.title, c.author_id::text AS author_id, c.subject, left(c.body, $4::int) AS body \
+         FROM comment c JOIN item i ON i.id = c.item_id \
+         WHERE c.id = $1::uuid AND c.item_id = $2::uuid AND c.status = 1 \
+           AND i.type = 'conference' AND i.status = 1 AND i.stage_id = $3::uuid \
+           AND EXISTS (SELECT 1 FROM user_subscriptions s \
+                       WHERE s.user_id = $5::uuid AND s.item_id = i.id)",
+        &[
+            serde_json::json!(job.comment_id),
+            serde_json::json!(job.item_id),
+            serde_json::json!(LIVE_STAGE_UUID),
+            serde_json::json!(BODY_READ_CHARS),
+            serde_json::json!(job.user_id),
+        ],
+    )?
+    .into_iter()
+    .next())
+}
+
 // ─── 3. tap_cron ──────────────────────────────────────────────────────
+
+/// The UTC day a cron run speaks about, read once: the day as `YYYY-MM-DD`
+/// and its first second as a unix time.
+struct Day {
+    day: String,
+    start: i64,
+}
+
+fn today() -> Result<Day, i32> {
+    let row = query(
+        "SELECT (now() AT TIME ZONE 'UTC')::date::text AS day, \
+                EXTRACT(EPOCH FROM date_trunc('day', now() AT TIME ZONE 'UTC') \
+                                   AT TIME ZONE 'UTC')::bigint AS start",
+        &[],
+    )?
+    .into_iter()
+    .next()
+    .ok_or(host_errors::ERR_SQL_FAILED)?;
+    Ok(Day {
+        day: row
+            .get("day")
+            .and_then(|v| v.as_str())
+            .ok_or(host_errors::ERR_SQL_FAILED)?
+            .to_string(),
+        start: row
+            .get("start")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or(host_errors::ERR_SQL_FAILED)?,
+    })
+}
 
 /// Send every digest member who has stored notices from before today one mail
 /// listing them, then delete them. Returns how many digests were sent.
 pub fn digest() -> usize {
-    // Every member with a notice stored before the start of today (UTC). A
-    // notice stored today waits for tomorrow's digest, which is what makes it
-    // a daily mail rather than one per cron run.
-    let members = query(
-        "SELECT DISTINCT user_id::text AS user_id FROM pending_notifications \
-         WHERE NOT sent AND event_type = $1 \
-           AND created < EXTRACT(EPOCH FROM date_trunc('day', now() AT TIME ZONE 'UTC') \
-                                 AT TIME ZONE 'UTC')::bigint",
-        &[serde_json::json!(COMMENT_EVENT)],
+    let Ok(day) = today() else {
+        host::log(
+            "error",
+            crate::PLUGIN_NAME,
+            "the digest could not read the date; next run",
+        );
+        return 0;
+    };
+    // Only today's marker is ever read; older ones are history nobody asks for.
+    let _ = host::execute_raw(
+        "DELETE FROM ritrovo_notify_digest_sent WHERE day < $1::date - $2::int",
+        &[
+            serde_json::json!(day.day),
+            serde_json::json!(MARKER_DAYS_KEPT),
+        ],
     );
+
+    // Every member with a notice stored before the start of the day, and not
+    // yet sent that day. A notice stored today waits for tomorrow's digest,
+    // which is what makes it a daily mail rather than one per cron run.
+    let members = query(
+        "SELECT DISTINCT p.user_id::text AS user_id FROM pending_notifications p \
+         WHERE NOT p.sent AND p.event_type = $1 AND p.created < $2::bigint \
+           AND NOT EXISTS (SELECT 1 FROM ritrovo_notify_digest_sent d \
+                           WHERE d.user_id = p.user_id AND d.day = $3::date) \
+         ORDER BY user_id LIMIT $4::bigint",
+        &[
+            serde_json::json!(COMMENT_EVENT),
+            serde_json::json!(day.start),
+            serde_json::json!(day.day),
+            serde_json::json!(DIGEST_MEMBERS_PER_RUN),
+        ],
+    )
+    .unwrap_or_default();
     let site = site_url();
-    let mut sent = 0;
-    for user_id in members
+    members
         .iter()
         .filter_map(|row| row.get("user_id")?.as_str())
-    {
-        if digest_one(user_id, &site) {
-            sent += 1;
-        }
-    }
-    sent
+        .filter(|user_id| digest_one(user_id, &day, &site))
+        .count()
 }
 
 /// One member's digest. `true` when a mail was queued.
-fn digest_one(user_id: &str, site: &str) -> bool {
+fn digest_one(user_id: &str, day: &Day, site: &str) -> bool {
     // The claim. Exactly one of any number of overlapping runs writes the row.
     let claimed = host::execute_raw(
-        "INSERT INTO ritrovo_notify_digest_sent (user_id, day) \
-         VALUES ($1::uuid, (now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING",
-        &[serde_json::json!(user_id)],
+        "INSERT INTO ritrovo_notify_digest_sent (user_id, day, sent_at) \
+         VALUES ($1::uuid, $2::date, EXTRACT(EPOCH FROM now())::bigint) ON CONFLICT DO NOTHING",
+        &[serde_json::json!(user_id), serde_json::json!(day.day)],
     );
     if claimed != Ok(1) {
         return false;
     }
 
-    // The notices, oldest first, each still readable: the comment published
-    // and the conference on Live. A notice that no longer is drops out here,
-    // and is deleted with the rest below.
-    let rows = query(
-        "SELECT p.id::text AS notice_id, i.id::text AS item_id, c.id::text AS comment_id \
+    // Take this day's notices: marked sent, so no later read sees them, and
+    // tagged with the day, so this run reads back exactly these.
+    let marked = host::execute_raw(
+        "UPDATE pending_notifications \
+         SET sent = TRUE, sent_at = EXTRACT(EPOCH FROM now())::bigint, \
+             payload = payload || jsonb_build_object('digest_day', $2::text) \
+         WHERE user_id = $1::uuid AND NOT sent AND event_type = $3 AND created < $4::bigint",
+        &[
+            serde_json::json!(user_id),
+            serde_json::json!(day.day),
+            serde_json::json!(COMMENT_EVENT),
+            serde_json::json!(day.start),
+        ],
+    );
+    if marked.is_err() {
+        give_back(user_id, day);
+        return false;
+    }
+
+    // The taken notices, oldest first, with what each says when it is still
+    // readable: the comment published, the conference on Live, the member
+    // still subscribed. One that no longer is comes back without a title and
+    // is deleted with the rest. A read that fails gives everything back.
+    let rows = match query(
+        "SELECT p.payload->>'comment_id' AS comment_id, p.item_id::text AS item_id, \
+                i.title, c.author_id::text AS author_id, c.subject, left(c.body, $4::int) AS body \
          FROM pending_notifications p \
-         LEFT JOIN comment c ON c.id = (p.payload->>'comment_id')::uuid AND c.status = 1 \
-         LEFT JOIN item i ON i.id = p.item_id AND i.id = c.item_id AND i.type = 'conference' \
-              AND i.status = 1 AND i.stage_id = $2::uuid \
-         WHERE p.user_id = $1::uuid AND NOT p.sent AND p.event_type = $3 \
-           AND p.created < EXTRACT(EPOCH FROM date_trunc('day', now() AT TIME ZONE 'UTC') \
-                                   AT TIME ZONE 'UTC')::bigint \
+         LEFT JOIN comment c \
+                ON c.id::text = p.payload->>'comment_id' AND c.item_id = p.item_id AND c.status = 1 \
+         LEFT JOIN item i \
+                ON i.id = c.item_id AND i.type = 'conference' AND i.status = 1 \
+               AND i.stage_id = $3::uuid \
+               AND EXISTS (SELECT 1 FROM user_subscriptions s \
+                           WHERE s.user_id = p.user_id AND s.item_id = i.id) \
+         WHERE p.user_id = $1::uuid AND p.sent AND p.payload->>'digest_day' = $2 \
          ORDER BY p.created",
         &[
             serde_json::json!(user_id),
+            serde_json::json!(day.day),
             serde_json::json!(LIVE_STAGE_UUID),
-            serde_json::json!(COMMENT_EVENT),
+            serde_json::json!(BODY_READ_CHARS),
         ],
-    );
-    let ids: Vec<String> = rows
+    ) {
+        Ok(rows) => rows,
+        Err(_) => {
+            give_back(user_id, day);
+            return false;
+        }
+    };
+    let readable: Vec<&serde_json::Value> = rows
         .iter()
-        .filter_map(|row| row.get("notice_id")?.as_str().map(str::to_string))
-        .collect();
-    let notices: Vec<Notice> = rows
-        .iter()
-        .filter_map(|row| {
-            let item_id = row.get("item_id")?.as_str()?;
-            let comment_id = row.get("comment_id")?.as_str()?;
-            notice(item_id, comment_id)
-        })
+        .filter(|row| row.get("title").is_some_and(|t| t.is_string()))
         .collect();
 
-    if notices.is_empty() {
+    if readable.is_empty() {
         // Everything stored had stopped being readable. Nothing is sent, the
         // stale notices go, and the claim stays: there is nothing more today.
-        clear(&ids);
+        finish(user_id, day);
         return false;
     }
+
+    let authors = author_names(&readable);
+    let notices: Vec<Notice> = readable
+        .iter()
+        .map(|row| {
+            let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("");
+            notice_from(row, text("item_id"), text("comment_id"), &authors)
+        })
+        .collect();
 
     let (subject, body) = digest_mail(&notices, site, user_id);
     match host::mail_send_to_user(user_id, &subject, &body) {
         Ok(()) => {
-            clear(&ids);
+            finish(user_id, day);
             true
         }
-        Err(host_errors::ERR_MAIL_OPTED_OUT) => {
-            // The member asked for none of this plugin's mail. The notices
-            // would never go, so they are dropped; the claim stays.
-            clear(&ids);
+        Err(code) if mail_error_is_final(code) => {
+            // The member asked for none of this plugin's mail, or cannot be
+            // mailed. The notices would never go, so they are dropped; the
+            // claim stays.
+            finish(user_id, day);
             false
         }
         Err(code) => {
@@ -364,51 +543,70 @@ fn digest_one(user_id: &str, site: &str) -> bool {
                 crate::PLUGIN_NAME,
                 &format!("a digest could not be mailed: host error {code}; retrying next run"),
             );
-            let _ = host::execute_raw(
-                "DELETE FROM ritrovo_notify_digest_sent \
-                 WHERE user_id = $1::uuid AND day = (now() AT TIME ZONE 'UTC')::date",
-                &[serde_json::json!(user_id)],
-            );
+            give_back(user_id, day);
             false
         }
     }
 }
 
-/// Delete the notices a digest covered.
-fn clear(ids: &[String]) {
-    if ids.is_empty() {
-        return;
+/// Delete the notices this day's digest took. If the delete fails they stay
+/// marked sent, and nothing reads a sent notice again.
+fn finish(user_id: &str, day: &Day) {
+    if let Err(code) = host::execute_raw(
+        "DELETE FROM pending_notifications \
+         WHERE user_id = $1::uuid AND sent AND payload->>'digest_day' = $2",
+        &[serde_json::json!(user_id), serde_json::json!(day.day)],
+    ) {
+        host::log(
+            "warn",
+            crate::PLUGIN_NAME,
+            &format!(
+                "sent digest notices could not be deleted: host error {code}; they stay marked sent"
+            ),
+        );
     }
-    let _ = host::execute_raw(
-        // An array parameter reaches the host as its JSON text
-        // (`crates/kernel/src/host/db.rs`, `bind_json_params`), so it is
-        // unpacked here rather than cast to `uuid[]`.
-        "DELETE FROM pending_notifications WHERE id IN \
-         (SELECT value::uuid FROM jsonb_array_elements_text($1::jsonb))",
-        &[serde_json::json!(ids)],
+}
+
+/// Put this day's notices back and give up the day's claim, for the next run.
+/// Both name the run's own day, never "now", so a run that crossed midnight
+/// cannot release the next day's claim.
+fn give_back(user_id: &str, day: &Day) {
+    let unmarked = host::execute_raw(
+        "UPDATE pending_notifications \
+         SET sent = FALSE, sent_at = NULL, payload = payload - 'digest_day' \
+         WHERE user_id = $1::uuid AND sent AND payload->>'digest_day' = $2",
+        &[serde_json::json!(user_id), serde_json::json!(day.day)],
     );
+    if unmarked.is_ok() {
+        let _ = host::execute_raw(
+            "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = $1::uuid AND day = $2::date",
+            &[serde_json::json!(user_id), serde_json::json!(day.day)],
+        );
+    }
 }
 
 // ─── Reads ────────────────────────────────────────────────────────────
 
-/// Rows of a SELECT, empty on any failure (logged).
-fn query(sql: &str, params: &[serde_json::Value]) -> Vec<serde_json::Value> {
-    match host::query_raw(sql, params) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        Err(code) => {
-            host::log(
-                "error",
-                crate::PLUGIN_NAME,
-                &format!("a notification query failed: host error {code}"),
-            );
-            Vec::new()
-        }
+/// Rows of a SELECT. A failed query, or an answer that is not rows, is an
+/// error (logged), never an empty answer.
+fn query(sql: &str, params: &[serde_json::Value]) -> Result<Vec<serde_json::Value>, i32> {
+    let result = host::query_raw(sql, params).and_then(|raw| {
+        serde_json::from_str::<Vec<serde_json::Value>>(&raw)
+            .map_err(|_| host_errors::ERR_SERIALIZE_FAILED)
+    });
+    if let Err(code) = result {
+        host::log(
+            "error",
+            crate::PLUGIN_NAME,
+            &format!("a notification query failed: host error {code}"),
+        );
     }
+    result
 }
 
 /// Whether `item_id` is a published conference on Live.
 fn conference_is_live(item_id: &str) -> bool {
-    !query(
+    query(
         "SELECT 1 AS live FROM item WHERE id = $1::uuid AND type = 'conference' \
          AND status = 1 AND stage_id = $2::uuid",
         &[
@@ -416,43 +614,62 @@ fn conference_is_live(item_id: &str) -> bool {
             serde_json::json!(LIVE_STAGE_UUID),
         ],
     )
-    .is_empty()
+    .is_ok_and(|rows| !rows.is_empty())
 }
 
-fn still_subscribed(user_id: &str, item_id: &str) -> bool {
-    crate::subscriptions::is_subscribed(user_id, item_id)
-}
-
-/// The comment and its conference, when both are still readable by any
-/// member: the comment published, the conference published and on Live.
-fn notice(item_id: &str, comment_id: &str) -> Option<Notice> {
-    let row = query(
-        "SELECT i.title, c.author_id::text AS author_id, c.subject, c.body \
-         FROM comment c JOIN item i ON i.id = c.item_id \
-         WHERE c.id = $1::uuid AND c.item_id = $2::uuid AND c.status = 1 \
-           AND i.type = 'conference' AND i.status = 1 AND i.stage_id = $3::uuid",
-        &[
-            serde_json::json!(comment_id),
-            serde_json::json!(item_id),
-            serde_json::json!(LIVE_STAGE_UUID),
-        ],
-    )
-    .into_iter()
-    .next()?;
-    let text = |key: &str| {
-        row.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    Some(Notice {
+/// A notice from a row carrying `title`, `author_id`, `subject` and `body`.
+/// The author's name comes from `authors` when it is there, and is looked up
+/// on its own otherwise.
+fn notice_from(
+    row: &serde_json::Value,
+    item_id: &str,
+    comment_id: &str,
+    authors: &HashMap<String, String>,
+) -> Notice {
+    let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let author_id = text("author_id");
+    let author = authors
+        .get(author_id)
+        .cloned()
+        .unwrap_or_else(|| author_name(author_id));
+    Notice {
         item_id: item_id.to_string(),
         comment_id: comment_id.to_string(),
-        title: text("title"),
-        author: author_name(&text("author_id")),
-        subject: text("subject"),
-        excerpt: excerpt(&text("body")),
-    })
+        title: text("title").to_string(),
+        author,
+        subject: text("subject").to_string(),
+        excerpt: excerpt(text("body")),
+    }
+}
+
+/// The public name of every author in `rows`, in one directory call.
+fn author_names(rows: &[&serde_json::Value]) -> HashMap<String, String> {
+    let mut ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.get("author_id")?.as_str())
+        .filter(|id| web::is_uuid(id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    host::load_users(&ids)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|user| {
+            let name = shown_name(user.display_name, user.name);
+            (user.id, name)
+        })
+        .collect()
+}
+
+/// The name to show: the display name, else the account name, else "Someone".
+fn shown_name(display_name: String, name: String) -> String {
+    [display_name, name]
+        .into_iter()
+        .find(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "Someone".to_string())
 }
 
 /// The commenter's public name, through the kernel's user directory, which
@@ -464,28 +681,17 @@ fn author_name(author_id: &str) -> String {
     host::load_users(&[author_id])
         .ok()
         .and_then(|users| users.into_iter().next())
-        .map(|user| {
-            if user.display_name.trim().is_empty() {
-                user.name
-            } else {
-                user.display_name
-            }
-        })
-        .filter(|name| !name.trim().is_empty())
+        .map(|user| shown_name(user.display_name, user.name))
         .unwrap_or_else(|| "Someone".to_string())
 }
 
-/// The member's preference. No row, or one this plugin cannot read, is
-/// [`Mode::Each`].
-pub fn preference(user_id: &str) -> Mode {
-    query(
+/// The member's preference: no row is [`Mode::Each`]; a read that failed is
+/// an error, never the default.
+pub fn preference(user_id: &str) -> Result<Mode, i32> {
+    Mode::from_rows(query(
         "SELECT mode FROM ritrovo_notify_preference WHERE user_id = $1::uuid",
         &[serde_json::json!(user_id)],
-    )
-    .into_iter()
-    .next()
-    .and_then(|row| Mode::parse(row.get("mode")?.as_str()?))
-    .unwrap_or(Mode::Each)
+    ))
 }
 
 /// Store the member's preference.
@@ -649,6 +855,42 @@ mod tests {
         assert_eq!(Mode::parse("daily"), Some(Mode::Daily));
         assert_eq!(Mode::parse("weekly"), None);
         assert_eq!(Mode::parse(Mode::Daily.as_str()), Some(Mode::Daily));
+    }
+
+    #[test]
+    fn a_failed_preference_read_is_a_failure_and_never_the_default() {
+        assert_eq!(
+            Mode::from_rows(Err(host_errors::ERR_SQL_FAILED)),
+            Err(host_errors::ERR_SQL_FAILED)
+        );
+        assert_eq!(Mode::from_rows(Ok(vec![])), Ok(Mode::Each));
+        assert_eq!(
+            Mode::from_rows(Ok(vec![serde_json::json!({ "mode": "daily" })])),
+            Ok(Mode::Daily)
+        );
+    }
+
+    #[test]
+    fn only_an_opt_out_or_an_unusable_account_ends_a_notice() {
+        assert!(mail_error_is_final(host_errors::ERR_MAIL_OPTED_OUT));
+        assert!(mail_error_is_final(
+            host_errors::ERR_MAIL_RECIPIENT_UNAVAILABLE
+        ));
+        for passing in [
+            host_errors::ERR_MAIL_RATE_LIMITED,
+            host_errors::ERR_MAIL_SEND_FAILED,
+            host_errors::ERR_MAIL_NOT_CONFIGURED,
+            host_errors::ERR_NO_SERVICES,
+        ] {
+            assert!(!mail_error_is_final(passing), "{passing}");
+        }
+    }
+
+    #[test]
+    fn a_name_falls_back_from_display_name_to_account_name_to_someone() {
+        assert_eq!(shown_name("Carol R.".into(), "carol".into()), "Carol R.");
+        assert_eq!(shown_name(" ".into(), "carol".into()), "carol");
+        assert_eq!(shown_name(String::new(), String::new()), "Someone");
     }
 
     #[test]

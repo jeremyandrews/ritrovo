@@ -566,9 +566,7 @@ STATUS P8), and at `/user/{uid}/subscriptions` with its POST siblings. A
 subscriptions` — the plugin's own permission, which the kernel checks before
 dispatch.
 
-**On the conference page, the form is in two halves.** That is the interesting
-part, and it belongs in this document because it is a form-placement problem.
-The toggle is `tap_item_view` output, which the conference template takes out
+**On the conference page, the form is in two halves.** The toggle is `tap_item_view` output, which the conference template takes out
 of `plugin_output` (Trovato `c8d1883`) between ritrovo_notify's markers,
 because that string also carries the other plugins' output
 (`G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`). A view tap is given no

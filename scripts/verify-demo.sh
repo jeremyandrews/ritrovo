@@ -1416,6 +1416,11 @@ carol_uid="$viewer_uid"
 NOTIFY_CONF="$(sql "SELECT id FROM item WHERE type = 'conference' AND status = 1 AND stage_id = '$LIVE_STAGE' AND id NOT IN (SELECT item_id FROM user_subscriptions WHERE user_id IN ('${alice_uid:-$NO_UUID}','${bob_uid:-$NO_UUID}','${carol_uid:-$NO_UUID}')) ORDER BY created LIMIT 1")"
 NOTIFY_TITLE="$(sql_text "SELECT title FROM item WHERE id = '${NOTIFY_CONF:-$NO_UUID}'")"
 bob_mode_before="$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '${bob_uid:-$NO_UUID}'")"
+# publisher_bob is a shared demo account: what he had before these checks is
+# put back after them. Today's digest marker (0 or 1), and the notices already
+# stored for his digest, which are held out of this run's digest and returned.
+bob_marked_today_before="$(sql "SELECT COUNT(*) FROM ritrovo_notify_digest_sent WHERE user_id = '${bob_uid:-$NO_UUID}' AND day = (now() AT TIME ZONE 'UTC')::date")"
+bob_held=""
 NOTICE_BODY="Verify demo notice $RUN_TAG"
 notice_comment=""
 notify_subscribed=""
@@ -1507,9 +1512,14 @@ else
     else
         bad "publisher_bob's daily digest preference was not stored"
     fi
-    # A digest already claimed for bob today, by an earlier run of these
-    # checks, would hold this run's back until tomorrow.
-    sql "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid'" >/dev/null
+    # A digest already claimed for bob today would hold this run's back until
+    # tomorrow, so today's claim (and only today's) is lifted for the run and
+    # put back after it. Notices already stored for bob are held out of this
+    # run's digest (marked sent, which the digest never reads, and tagged with
+    # this run) and returned unsent after it.
+    sql "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid' AND day = (now() AT TIME ZONE 'UTC')::date" >/dev/null
+    bob_held="$(sql "SELECT COUNT(*) FROM pending_notifications WHERE user_id = '$bob_uid' AND NOT sent")"
+    sql "UPDATE pending_notifications SET sent = TRUE, payload = payload || jsonb_build_object('verify_demo_held', '$RUN_TAG') WHERE user_id = '$bob_uid' AND NOT sent" >/dev/null
 
     # 37.6: carol comments.
     for _ in $(seq 1 40); do
@@ -2271,20 +2281,29 @@ if [ -n "$notify_subscribed" ]; then
     else
         sql "DELETE FROM ritrovo_notify_preference WHERE user_id = '$bob_uid'" >/dev/null
     fi
-    sql "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid'" >/dev/null
+    sql "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = '$bob_uid' AND day = (now() AT TIME ZONE 'UTC')::date" >/dev/null
+    if [ "${bob_marked_today_before:-0}" = "1" ]; then
+        sql "INSERT INTO ritrovo_notify_digest_sent (user_id, day) VALUES ('$bob_uid', (now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING" >/dev/null
+    fi
+fi
+if [ -n "$bob_held" ]; then
+    sql "UPDATE pending_notifications SET sent = FALSE, payload = payload - 'verify_demo_held' WHERE payload->>'verify_demo_held' = '$RUN_TAG'" >/dev/null
 fi
 sql "DELETE FROM pending_notifications WHERE payload->>'comment_id' = '${notice_comment:-$NO_ID}'" >/dev/null
 sql "DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_notify' AND payload->>'comment_id' = '${notice_comment:-$NO_ID}'" >/dev/null
-if [ -n "${MAILPIT:-}" ]; then
-    curl -s -o /dev/null -X DELETE -G "$MAILPIT/api/v1/search" --data-urlencode "query=\"$RUN_TAG\""
-fi
-notify_left="$(sql "select (select count(*) from user_subscriptions where item_id = '${NOTIFY_CONF:-$NO_ID}' and user_id in ('${alice_uid:-$NO_ID}','${bob_uid:-$NO_ID}','${carol_uid:-$NO_ID}')) + (select count(*) from ritrovo_notify_digest_sent where user_id = '${bob_uid:-$NO_ID}') + (select count(*) from pending_notifications where payload->>'comment_id' = '${notice_comment:-$NO_ID}') + (select count(*) from plugin_queue where plugin_name = 'ritrovo_notify' and payload->>'comment_id' = '${notice_comment:-$NO_ID}')")"
+# Mailpit's answer is read, never assumed: a delete that did not answer 200,
+# or a count that is not a number (Mailpit down, an error page), fails here.
+mail_deleted="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -G "$MAILPIT/api/v1/search" --data-urlencode "query=\"$RUN_TAG\"")"
+notify_left="$(sql "select (select count(*) from user_subscriptions where item_id = '${NOTIFY_CONF:-$NO_ID}' and user_id in ('${alice_uid:-$NO_ID}','${bob_uid:-$NO_ID}','${carol_uid:-$NO_ID}')) + (select count(*) from pending_notifications where payload->>'comment_id' = '${notice_comment:-$NO_ID}') + (select count(*) from pending_notifications where payload->>'verify_demo_held' = '$RUN_TAG') + (select count(*) from plugin_queue where plugin_name = 'ritrovo_notify' and payload->>'comment_id' = '${notice_comment:-$NO_ID}')")"
 bob_mode_after="$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '${bob_uid:-$NO_ID}'")"
-mail_left="$(mailpit_count "\"$RUN_TAG\"" 2>/dev/null)"
-if [ "$notify_left" = "0" ] && [ "$bob_mode_after" = "${bob_mode_before:-}" ] && [ "${mail_left:-0}" = "0" ]; then
-    ok "the subscriptions, the preference, the digest marker, the stored notices and this run's mail in Mailpit are gone again"
+bob_marked_today_after="$(sql "SELECT COUNT(*) FROM ritrovo_notify_digest_sent WHERE user_id = '${bob_uid:-$NO_ID}' AND day = (now() AT TIME ZONE 'UTC')::date")"
+mail_left="$(mailpit_count "\"$RUN_TAG\"")"
+if [ "$notify_left" = "0" ] && [ "$bob_mode_after" = "${bob_mode_before:-}" ] \
+    && [ "$bob_marked_today_after" = "${bob_marked_today_before:-0}" ] \
+    && [ "$mail_deleted" = "200" ] && [ "$mail_left" = "0" ]; then
+    ok "the subscriptions, the stored notices and this run's mail in Mailpit are gone, and publisher_bob's preference, digest marker and held notices are as they were"
 else
-    bad "the notice checks left $notify_left row(s), bob's preference '$bob_mode_after' (was '${bob_mode_before:-}'), and ${mail_left:-?} message(s) in Mailpit"
+    bad "the notice checks left $notify_left row(s); bob's preference '$bob_mode_after' (was '${bob_mode_before:-}'), today's marker $bob_marked_today_after (was ${bob_marked_today_before:-0}); Mailpit delete answered '${mail_deleted:-none}' and counts '${mail_left:-unreadable}' message(s)"
 fi
 
 lookalikes_after="$(lookalikes)"

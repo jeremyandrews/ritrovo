@@ -263,7 +263,8 @@ fn refused() -> ApiResponse {
 
 // ─── Storage ──────────────────────────────────────────────────────────
 
-/// Every conference this member subscribes to, newest first.
+/// Every conference this member subscribes to, newest first; at most `limit`
+/// of them when one is given, counted in the query rather than after it.
 ///
 /// Joined to `item` so the list reads as conference names rather than uuids,
 /// and filtered to published conferences on Live so a withdrawn one, or one an
@@ -271,17 +272,21 @@ fn refused() -> ApiResponse {
 /// a conference the member may not see. The row stays in the table: the
 /// kernel's cascade is what removes it when the item is really deleted, and a
 /// conference pulled back to an internal stage may well come back.
-pub fn list(user_id: &str) -> Vec<Row> {
+pub fn list(user_id: &str, limit: Option<u32>) -> Vec<Row> {
+    // Always a number: a statement is prepared once per connection with the
+    // parameter types of its first use, so binding NULL (which reaches the
+    // host as text) on one call and a number on the next fails the second.
     let raw = match host::query_raw(
         "SELECT s.item_id::text AS item_id, i.title \
          FROM user_subscriptions s \
          JOIN item i ON i.id = s.item_id \
          WHERE s.user_id = $1::uuid AND i.type = 'conference' AND i.status = 1 \
            AND i.stage_id = $2::uuid \
-         ORDER BY s.created DESC",
+         ORDER BY s.created DESC LIMIT $3::bigint",
         &[
             serde_json::json!(user_id),
             serde_json::json!(LIVE_STAGE_UUID),
+            serde_json::json!(limit.unwrap_or(u32::MAX)),
         ],
     ) {
         Ok(raw) => raw,
@@ -385,7 +390,7 @@ fn page(uid: &str, token: &str, focus: Option<&str>, outcome: Option<&Outcome>) 
         ));
     }
 
-    let rows = list(uid);
+    let rows = list(uid, None);
 
     // The focused conference, when the caller named one and it exists. Rendered
     // above the list because it is what they came here to change.
@@ -418,7 +423,11 @@ fn page(uid: &str, token: &str, focus: Option<&str>, outcome: Option<&Outcome>) 
         html.push_str("</ul>");
     }
 
-    html.push_str(&preference_form(uid, token, notices::preference(uid)));
+    html.push_str(&preference_form(
+        uid,
+        token,
+        notices::preference(uid).unwrap_or(notices::Mode::Each),
+    ));
 
     html
 }

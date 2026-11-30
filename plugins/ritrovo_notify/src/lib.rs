@@ -140,13 +140,18 @@ pub fn tap_comment_insert(comment: serde_json::Value) -> serde_json::Value {
 
 /// Deliver one queued notice: mail it now, or store it for the digest.
 ///
-/// Answers with what it did rather than an error: a notice that cannot be
-/// delivered is logged and not retried, so one member's unreachable address
-/// cannot hold the queue (and an error object from a `#[plugin_tap]` worker
-/// counts as success anyway, FRICTION.md `G-QUEUE-WORKER-ERROR-IS-SUCCESS`).
-#[plugin_tap]
-pub fn tap_queue_worker(job: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({ "outcome": notices::work(&job).as_str() })
+/// A failure that may pass is an error, so the kernel retries the job with a
+/// backoff and dead-letters it after its last attempt; a notice that can never
+/// go (the comment or the subscription gone, the member opted out) ends the
+/// job with `"dropped"`. An `Ok` answer from a `#[plugin_tap]` worker is
+/// success whatever it says (FRICTION.md `G-QUEUE-WORKER-ERROR-IS-SUCCESS`),
+/// which is why this one returns a `Result`.
+#[plugin_tap_result]
+pub fn tap_queue_worker(job: serde_json::Value) -> Result<serde_json::Value, String> {
+    match notices::work(&job) {
+        notices::Outcome::Failed => Err("the notice could not be delivered yet; retrying".into()),
+        outcome => Ok(serde_json::json!({ "outcome": outcome.as_str() })),
+    }
 }
 
 /// Send the day's digests.

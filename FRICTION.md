@@ -190,10 +190,11 @@ demo's Mailpit: `G-MAIL-CANNOT-REACH-A-USER` (Trovato `d02c721`, B73.4),
 B74.1; `c596e53`, B103), and `G-RENDER-CHILDREN-MIXES-FIELD-DUMP-AND-PLUGIN-OUTPUT`
 (`c8d1883`), which is **narrowed** to the new
 `G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`. `G-NO-USER-DIRECTORY` was
-already closed at the pin by `load-users` and is used now. Four new entries,
+already closed at the pin by `load-users` and is used now. Five new entries,
 found doing the work, at the end of the findings:
 `G-VIEW-TAP-HAS-NO-CSRF-TOKEN` (Medium), `G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`
-(Low), `G-NO-PER-VIEWER-TILE` (Medium) and `G-PLUGIN-HAS-NO-SITE-URL` (Low).
+(Low), `G-NO-PER-VIEWER-TILE` (Medium), `G-PLUGIN-HAS-NO-SITE-URL` (Low) and
+`G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO` (Medium).
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -3493,7 +3494,7 @@ than a tile.
 type whose body it renders per request as the viewer (a `tap_tile_view`), or let a
 gather filter on a relationship's column.
 
-### G-PLUGIN-HAS-NO-SITE-URL: **[Low, NEW]** a plugin cannot read the site's own address, so a link in a plugin's mail cannot be absolute
+### G-PLUGIN-HAS-NO-SITE-URL: **[Low, NEW]** a plugin cannot read the site's own address or front page, so a link in a plugin's mail cannot be absolute
 
 Found at `a611404` (A12b). The kernel knows its address (`SITE_URL`,
 `crates/kernel/src/config.rs:882`) and uses it for the unsubscribe link it adds
@@ -3509,9 +3510,49 @@ address, the same default `scripts/demo-bootstrap.sh` gives the kernel; a test
 in `demo/checks/tests/demo_wiring.rs` holds the two together. Unset, a mail
 carries site-relative paths. A site served anywhere else has to set it twice.
 
+The front page is the same: `site_front_page` is in `site_config`, which raw
+SQL may not read (`crates/kernel/src/plugin/db_policy.rs:172-197`), and not
+under the plugin's variable namespace. The My Subscriptions block is drawn on
+the item the plugin's `front_page_item` variable names, defaulting to the
+seeded front page; a site that moves its front page sets that too.
+
 **Blocks.** Nothing.
 
 **Recommendation.** Expose the site URL to plugins (a `site-url` host call, or
 make it readable through `variables.get`), or resolve site-relative links in a
 plugin's mail body against it as the kernel builds the message.
+
+### G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO: **[Medium, NEW]** a plugin mailing a member cannot check that member's permissions, so it cannot tell whether they may read what it is about to tell them
+
+Found at `a611404` (A12b). The only permission question a plugin can ask is
+about the user it is serving: `current-user-has-permission`
+(`crates/wit/kernel.wit:167`), which in `tap_queue_worker` and `tap_cron` is the
+background principal. The tables that hold the answer for anybody else,
+`users`, `user_roles`, `roles` and `role_permissions`, are refused to raw SQL
+(`crates/kernel/src/plugin/db_policy.rs:172-197`), and the user directory
+(`load-users`) returns public facts only, no roles. `mail.send-to-user` checks
+that the account is active and has an address (`crates/kernel/src/host/mail.rs`,
+`send_to_user`, the address query at `:363`, the opt-out at `:398`), and nothing about what
+the member may read.
+
+A published item on Live is readable by whoever holds `access content`
+(`crates/kernel/src/content/item_service.rs:2546-2551`). On a site where some
+signed-in members do not, a plugin that mails comment text to subscribers
+cannot leave them out.
+
+**What Ritrovo does.** Nothing to hide it. `ritrovo_notify` re-checks at every
+step what it can (the comment published, the conference published and on Live,
+the subscription current, the account mailable). On this site every role, the
+anonymous one included, holds `access content`
+(`demo/config/role.00000000-0000-0000-0000-000000000001.yml` and `...0002.yml`),
+so every member who can subscribe can read what a notice says; the gap would
+show on a site configured otherwise.
+
+**Blocks.** Nothing on this site.
+
+**Recommendation.** A host call answering whether a given user holds a
+permission, or may perform an operation on an item (the kernel's own
+`tap_item_access` chain, run as that user), for plugins that act on a member's
+behalf in the background; or have `mail.send-to-user` take an item id and
+refuse a member the kernel would not show it to.
 

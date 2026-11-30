@@ -45,11 +45,28 @@ use trovato_sdk::types::{Item, LIVE_STAGE_UUID};
 
 use crate::{subscriptions, web};
 
-/// The front page item, `demo/config/variable.site_front_page.yml`'s
-/// `/item/{id}`: the seeded "Welcome to Ritrovo" page. Its view tap output is
-/// where the My Subscriptions tile comes from. Held to the config by
+/// The front page item when the plugin's `front_page_item` variable is unset:
+/// `demo/config/variable.site_front_page.yml`'s `/item/{id}`, the seeded
+/// "Welcome to Ritrovo" page. Its view tap output is where the My
+/// Subscriptions tile comes from. Held to the config by
 /// `demo/checks/tests/demo_wiring.rs`.
+///
+/// A plugin cannot read the site's own `site_front_page` setting (its
+/// variables are namespaced to `plugin.ritrovo_notify.*`, FRICTION.md
+/// `G-PLUGIN-HAS-NO-SITE-URL`), so a site that makes another item its front
+/// page sets `plugin.ritrovo_notify.front_page_item` to that item's id as well;
+/// no rebuild is needed.
 pub const FRONT_PAGE_ITEM: &str = "7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06";
+
+/// The front page item's id: the plugin's `front_page_item` variable, else
+/// [`FRONT_PAGE_ITEM`].
+fn front_page_item() -> String {
+    host::variables_get("front_page_item", FRONT_PAGE_ITEM)
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| web::is_uuid(id))
+        .unwrap_or_else(|| FRONT_PAGE_ITEM.to_string())
+}
 
 /// The marker around the toggle, which `elements/item--conference.html` splits
 /// `plugin_output` on.
@@ -110,10 +127,10 @@ pub fn render(item: &Item) -> String {
             }
         };
     }
-    if id == FRONT_PAGE_ITEM
+    if id == front_page_item()
         && let Viewer::Member(uid) = viewer()
     {
-        let rows: Vec<(String, String)> = subscriptions::list(&uid)
+        let rows: Vec<(String, String)> = subscriptions::list(&uid, Some(TILE_ROWS as u32))
             .into_iter()
             .map(|row| (row.item_id, row.title))
             .collect();

@@ -220,6 +220,9 @@ jobs:
             a_member_chooses_the_daily_digest_on_their_subscriptions_page \
             mailpit_is_pinned_by_digest_with_only_its_ui_on_loopback \
             the_kernel_mails_only_the_demo_mail_catcher \
+            a_notice_that_fails_for_a_passing_reason_is_retried_and_delivered_once \
+            a_member_who_unsubscribes_before_the_digest_is_not_sent_the_stored_notice \
+            a_failed_digest_read_keeps_every_notice_and_only_its_own_days_claim \
             the_sdk_and_the_test_kernel_pin_the_same_trovato; do
             grep -q "^test .*${test} \.\.\. ok$" test.log \
               || { echo "::error::$test did not pass"; status=1; }
