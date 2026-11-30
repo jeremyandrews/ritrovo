@@ -3685,3 +3685,27 @@ believe the conference is in its old language.
 **Recommendation.** A `language` on `UpdateItem`, written by the edit form's own
 language element and settable by presave, as `status` is.
 
+
+### G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE: **[Low, NEW]** the kernel's scheduled publishing plugin puts "Scheduled" under `/admin/content`, and nothing serves that address
+
+Found in A12c at `a611404`. `trovato_scheduled_publishing`, enabled by default,
+declares a menu entry `/admin/content/scheduled` titled "Scheduled", parent
+`/admin/content`, for `schedule publishing`
+(`plugins/trovato_scheduled_publishing/src/lib.rs:33-39`), with no callback. No
+kernel route serves that path, and the plugin's own listing, the gather
+`scheduled_items` (`plugins/trovato_scheduled_publishing/migrations/001_gather_queries.sql`),
+answers 500 at `/gather/scheduled_items`. The registry hands the entry to every
+theme in `menus_by_parent["/admin/content"]` all the same
+(`crates/kernel/src/menu/navigation.rs:546-587`).
+
+**How Ritrovo met it.** Until A12c the admin bar drew no entry under a parent, so
+the link was never shown. Drawing the entries under `/admin/content` (STATUS D18)
+puts "Scheduled" in the administrator's bar; no other demo role holds
+`schedule publishing`. `scripts/verify-demo.sh` follows every link the two
+signed-in menus render and fails on it: `signed-in menu link
+/admin/content/scheduled is 404`. Ritrovo does not leave the entry out of its
+template to get that check green, since that would hide this finding.
+
+**Recommendation.** Serve the plugin's listing at the path its entry names (a
+route, or the gather with that alias), or drop the entry; and keep an entry with
+no page behind it out of `menus_by_parent`.
