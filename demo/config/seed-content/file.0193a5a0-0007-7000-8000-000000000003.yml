@@ -1,0 +1,12 @@
+# The one-page programme of DevSecOps Day Milano 2026, field_schedule_pdf.
+#
+# Shipped with the demo (STATUS 34.2, A12a) through the kernel's file config
+# entity (Trovato ecb1eca, B72.2). Import validates the bytes as an upload is
+# validated and stores the file Permanent under this id; files import before
+# items, and this set is imported before seed-italian, whose conference names it.
+# Made for Ritrovo and distributed with it under GPL-2.0-or-later; where it
+# came from is in files/README.md.
+id: 0193a5a0-0007-7000-8000-000000000003
+filename: devsecops-day-milano-schedule.pdf
+filemime: application/pdf
+path: files/devsecops-day-milano-schedule.pdf

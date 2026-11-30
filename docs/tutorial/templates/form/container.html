@@ -1,0 +1,38 @@
+{#- Ritrovo's copy of the kernel's templates/form/container.html (Trovato
+    a611404), changed in one place: the "Add another" button of the conference
+    form's speakers says "Add another speaker" (STATUS 36.3). The kernel's
+    button text is one fixed string for every field and a container template
+    is resolved by element type alone, so there is no per-field label to set
+    and no narrower template to override (G-ADD-ANOTHER-LABEL-IS-ONE-STRING in
+    FRICTION.md). Every other line is the kernel's, and
+    `the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label`
+    (plugins/ritrovo_access/tests/ritrovo_access_host.rs) fails the day the
+    kernel's copy changes, so this one cannot drift unseen. -#}
+<div
+    id="{{ name }}-wrapper"
+    class="form-container"
+    {% if element.ajax %}data-ajax-wrapper="{{ element.ajax.wrapper | default(value='') }}"{% endif %}
+    {% if element.attributes %}{% for key, value in element.attributes %} {{ key }}="{{ value }}"{% endfor %}{% endif %}
+>
+    {% if element.title %}
+    <div class="form-container__title">{{ element.title }}</div>
+    {% endif %}
+
+    {% if element.description %}
+    <p class="form-item__description">{{ element.description }}</p>
+    {% endif %}
+
+    <div id="{{ name }}-items" class="form-container__items">
+    {{ children | safe }} {# SAFE: kernel FormBuilder-generated HTML — child elements already rendered by the kernel #}
+    </div>
+
+    {% if element.attributes and element.attributes["data-add-another"] %}
+    <button type="button" class="button button--secondary form-container__add"
+            data-ajax-trigger="{{ element.attributes['data-add-another'] }}"
+            {% if element.attributes["data-full"] %}hidden{% endif %}>{% if name == "field_speakers" %}{{ t(s="Add another speaker") }}{% else %}{{ t(s="Add another") }}{% endif %}</button>
+    {% endif %}
+
+    {% if field_error %}
+    <div id="error-{{ name }}" class="form-item__error" role="alert">{{ t(s=field_error) }}</div>
+    {% endif %}
+</div>

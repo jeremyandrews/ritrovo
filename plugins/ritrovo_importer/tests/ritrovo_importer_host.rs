@@ -231,6 +231,7 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
                 "migrations/002_dedup_conferences.sql",
                 "migrations/003_remove_conferences_alias.sql",
                 "migrations/004_restore_blanked_source_ids.sql",
+                "migrations/005_backfill_has_cfp.sql",
             ]
         );
         assert_eq!(host::applied_migrations(&pool, PLUGIN).await, first);
@@ -907,6 +908,122 @@ fn migration_004_restores_blanked_keys_and_merges_the_duplicates_they_let_in() {
             .await
             .unwrap();
         assert_eq!(keys(pool.clone()).await, good);
+    });
+}
+
+/// The CFP switch (STATUS 36.3): the importer ticks `field_has_cfp` on every
+/// conference the feed gives a CFP, and `005_backfill_has_cfp.sql` ticks it on
+/// conferences written before it existed, leaving an editor's `false` alone.
+///
+/// The edit form shows `field_cfp_url` and `field_cfp_end_date` only while it is
+/// ticked, so a conference holding a CFP with the switch off would hide its CFP
+/// from the editor.
+#[test]
+fn the_import_and_migration_005_tick_has_cfp_where_a_cfp_is_held() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let server = fixtures().await;
+        run_tap_install(&pool, &server).await;
+        drain(&pool).await;
+
+        let with_cfp = count(
+            &pool,
+            "SELECT count(*) FROM item WHERE type = 'conference' \
+             AND COALESCE(fields->>'field_cfp_url', '') <> ''",
+        )
+        .await;
+        assert!(with_cfp > 0, "the fixtures carry no conference with a CFP");
+        let ticked = || async {
+            count(
+                &pool,
+                "SELECT count(*) FROM item WHERE type = 'conference' \
+                 AND fields->'field_has_cfp' = 'true'::jsonb",
+            )
+            .await
+        };
+        // The import: every conference with a CFP is ticked, and only those.
+        assert_eq!(
+            ticked().await,
+            with_cfp,
+            "the import did not tick every CFP"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM item WHERE type = 'conference' \
+                 AND fields ? 'field_has_cfp' \
+                 AND COALESCE(fields->>'field_cfp_url', '') = ''",
+            )
+            .await,
+            0,
+            "the import wrote the switch on a conference with no CFP"
+        );
+
+        // The state before the switch existed: no conference has it. Then an
+        // editor switches one off.
+        sqlx::query("UPDATE item SET fields = fields - 'field_has_cfp' WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let switched_off: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM item WHERE type = 'conference' \
+             AND COALESCE(fields->>'field_cfp_url', '') <> '' ORDER BY id LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE item SET fields = fields || '{\"field_has_cfp\": false}'::jsonb WHERE id = $1",
+        )
+        .bind(switched_off)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let sql = std::fs::read_to_string(
+            host::plugin_dir(PLUGIN).join("migrations/005_backfill_has_cfp.sql"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            // Twice: replaying it changes nothing.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(ticked().await, with_cfp - 1);
+            let kept: serde_json::Value =
+                sqlx::query_scalar("SELECT fields->'field_has_cfp' FROM item WHERE id = $1")
+                    .bind(switched_off)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                kept,
+                serde_json::json!(false),
+                "the backfill overrode an editor"
+            );
+        }
+
+        // Leave nothing behind: the conferences this test imported, and the
+        // importer's state, as `clean_install` would remove them.
+        for sql in [
+            "DELETE FROM item WHERE type = 'conference'",
+            "DELETE FROM ritrovo_state",
+            "DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        assert_eq!(
+            conferences(&pool).await,
+            0,
+            "the test left conferences behind"
+        );
+        assert_eq!(
+            queued(&pool).await,
+            0,
+            "the test left queued batches behind"
+        );
     });
 }
 

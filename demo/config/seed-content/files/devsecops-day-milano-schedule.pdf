@@ -1,0 +1,43 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 810 >>
+stream
+BT /F1 20 Tf 72 760 Td (DevSecOps Day Milano 2026) Tj ET
+BT /F1 12 Tf 72 735 Td (Programme - Friday 12 June 2026 \(demonstration content\)) Tj ET
+BT /F1 12 Tf 72 690 Td (09:00  Registration and coffee) Tj ET
+BT /F1 12 Tf 72 670 Td (09:30  Opening keynote: securing the supply chain) Tj ET
+BT /F1 12 Tf 72 650 Td (10:30  SAST and DAST in the same pipeline) Tj ET
+BT /F1 12 Tf 72 630 Td (11:30  Container hardening, one layer at a time) Tj ET
+BT /F1 12 Tf 72 610 Td (12:30  Lunch) Tj ET
+BT /F1 12 Tf 72 590 Td (14:00  Cloud compliance without the spreadsheet) Tj ET
+BT /F1 12 Tf 72 570 Td (15:00  Panel: who owns the vulnerability backlog?) Tj ET
+BT /F1 12 Tf 72 550 Td (16:00  Closing remarks) Tj ET
+BT /F1 9 Tf 72 500 Td (Ritrovo demo file. Written for the Ritrovo demo; not the real event's programme.) Tj ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000344 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1204
+%%EOF

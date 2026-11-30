@@ -646,11 +646,14 @@ fn editor_notes_is_stripped_from_the_item_a_reader_is_given() {
 ///
 /// Two things are asserted as carefully as the widgets:
 ///
-/// - **`field_topics` has no widget at all.** It is not declared as a field.
-///   Through 0.103 it could not be (`G-NO-CATEGORY-REFERENCE-FIELD-KIND`); the
-///   pinned kernel has a `RecordReference("category_term")` widget, and
-///   declaring the field with it is a feature not yet built, so this pins the
-///   form as it is.
+/// - **`field_topics` is a tag picker, and round-trips.** Until A12a it had no
+///   widget at all: it was not declared, because through 0.103 no field kind
+///   could hold it (`G-NO-CATEGORY-REFERENCE-FIELD-KIND`), and this test
+///   asserted the absence. It is now a `CategoryReference` to `topics` (STATUS
+///   29.1): one slot per stored tag, showing the tag's label and holding its
+///   uuid, one empty slot, the tags endpoint for autocomplete, and "Add
+///   another". An editor's save of two topics stores exactly those two, as the
+///   array the gathers read, and the conference page shows both labels.
 /// - **The block editor loads.** `field_description` is a `Blocks` field, the
 ///   kernel's rich text. Through 0.103 this page rendered the editor's
 ///   container with no script, so nothing attached
@@ -705,6 +708,9 @@ fn the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_edito
             "field_venue_photos[1]",
             "field_schedule_pdf",
             "field_speakers[0]",
+            "field_topics[0]",
+            "field_topics[1]",
+            "field_has_cfp",
             "field_language",
             "field_source_id",
             "field_editor_notes",
@@ -715,10 +721,95 @@ fn the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_edito
             );
         }
 
-        // Not declared, so not rendered. This is the one that costs data below.
+        // The topic widget: the stored tag's uuid in the slot, its label shown,
+        // and the kernel's tags endpoint for this category behind it.
+        let rust = host::topic_term(&pool, "Rust").await;
+        let devops = host::topic_term(&pool, "DevOps").await;
+        let slot = widget_html(&form.body, "field_topics[0]");
+        assert!(slot.contains(&format!(r#"value="{rust}""#)), "{slot}");
+        let shown = autocomplete_html(&form.body, "field_topics[0]");
+        assert!(shown.contains(r#"value="Rust""#), "{shown}");
+        assert!(shown.contains(r#"data-target-type="topics""#), "{shown}");
+        // Tera escapes `/` in an attribute as `&#x2F;`, which the browser reads
+        // back as `/`.
         assert!(
-            !form.body.contains(r#"name="field_topics""#),
-            "field_topics has a widget now; update STATUS 29.1"
+            shown
+                .replace("&#x2F;", "/")
+                .contains(r#"data-autocomplete-url="/api/v1/tags/autocomplete?category=""#),
+            "{shown}"
+        );
+        assert!(
+            form.body
+                .contains(r#"data-ajax-trigger="add_field_topics""#),
+            "the topics field has no Add another"
+        );
+
+        // The round trip: the editor keeps Rust and adds DevOps in the empty
+        // slot, as the autocomplete fills its hidden input.
+        let path = format!("/item/{}/edit", conference.id);
+        let body = [
+            form_tokens(&form.body),
+            "title=Editable+Conf".to_string(),
+            "status=1".to_string(),
+            "field_start_date=2027-05-01".to_string(),
+            "field_end_date=2027-05-03".to_string(),
+            format!("field_topics%5B0%5D={rust}"),
+            format!("field_topics%5B1%5D={devops}"),
+        ]
+        .join("&");
+        let saved = app.post_form(&path, &body, &cookies).await;
+        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        let topics: serde_json::Value =
+            sqlx::query_scalar("SELECT fields->'field_topics' FROM item WHERE id = $1")
+                .bind(conference.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(topics, serde_json::json!([rust, devops]));
+
+        // Reopened, the form shows both by label; the page shows both pills.
+        let reopened = app.get(&path, &cookies).await;
+        assert!(
+            autocomplete_html(&reopened.body, "field_topics[1]").contains(r#"value="DevOps""#),
+            "{}",
+            reopened.body
+        );
+        let page = app.get(&format!("/item/{}", conference.id), "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        for label in ["Rust", "DevOps"] {
+            assert!(
+                page.body.contains(&format!(r#"">{label}</a></li>"#))
+                    && page.body.contains(r#"class="topic-pill""#),
+                "the page shows no {label} pill: {}",
+                page.body
+            );
+        }
+
+        // A value that is not a tag of `topics` is refused by the kernel, on
+        // the form as on every write path, and nothing is stored.
+        let fresh = app.get(&path, &cookies).await;
+        let bad = [
+            form_tokens(&fresh.body),
+            "title=Editable+Conf".to_string(),
+            "status=1".to_string(),
+            "field_start_date=2027-05-01".to_string(),
+            "field_end_date=2027-05-03".to_string(),
+            format!("field_topics%5B0%5D={}", conference.id),
+        ]
+        .join("&");
+        let refused = app.post_form(&path, &bad, &cookies).await;
+        let after: serde_json::Value =
+            sqlx::query_scalar("SELECT fields->'field_topics' FROM item WHERE id = $1")
+                .bind(conference.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!([rust, devops]),
+            "a value that is not a topic was stored ({}): {}",
+            refused.status,
+            refused.body
         );
 
         // The block editor's container is rendered and, since the kernel's
@@ -799,6 +890,14 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
             "field_speakers%5B0%5D=0193a5a0-0005-7000-8000-000000000001".to_string(),
             "field_venue_photos%5B0%5D=public%3A%2F%2Fvenue-a.jpg".to_string(),
             "field_venue_photos%5B1%5D=public%3A%2F%2Fvenue-b.jpg".to_string(),
+            // Rendered since A12a (STATUS 29.1, 36.3), so posted as a browser
+            // posts them: the topic slot's hidden input, unchanged, and the
+            // CFP switch, ticked because the CFP fields are showing.
+            format!(
+                "field_topics%5B0%5D={}",
+                before["field_topics"][0].as_str().unwrap()
+            ),
+            "field_has_cfp=1".to_string(),
         ]
         .join("&");
         let saved = app.post_form(&path, &body, &cookies).await;
@@ -820,7 +919,9 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
             serde_json::json!("Checked the dates.")
         );
 
-        // Kept: the one the form could not render, untouched.
+        // Kept: the topics, posted back as the form showed them. Until A12a
+        // the form could not render this field at all; it survived a save
+        // because the kernel keeps what a form does not render.
         assert_eq!(
             after["field_topics"], before["field_topics"],
             "field_topics was lost on a save: {after}"
@@ -843,6 +944,306 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
             "an unchecked Boolean was not stored as false: {after}"
         );
     });
+}
+
+/// Story 36.3's conditional CFP fields, for an editor (not an administrator).
+///
+/// `field_cfp_url` and `field_cfp_end_date` carry `settings.visible_when:
+/// {field: field_has_cfp, equals: "1"}` (Trovato `65cf830`, B71.4). The edit
+/// form wraps them in a container the kernel's `form-states.js` shows and hides
+/// as the editor ticks the box, rendered `hidden` when the stored switch is
+/// off; and a save with the box unticked keeps their stored values, whatever
+/// was posted for them. Without JavaScript the form still submits: the box is
+/// a plain checkbox, and the server applies the same rule.
+#[test]
+fn the_cfp_fields_show_only_while_the_cfp_switch_is_ticked() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let mut fields = conference_fields(&pool).await;
+        fields["field_has_cfp"] = serde_json::json!(false);
+        let off = host::create_conference(&pool, &items, "No CFP Yet Conf", None, fields).await;
+
+        let (cookies, _) = app.login_as_new_member(&["editor"]).await;
+        let path = format!("/item/{}/edit", off.id);
+        let form = app.get(&path, &cookies).await;
+        assert_eq!(form.status, 200, "{}", form.body);
+
+        // Both CFP inputs sit in one wrapper per field, each naming the switch
+        // and hidden while it is off; the switch itself is a plain checkbox.
+        for field in ["field_cfp_url", "field_cfp_end_date"] {
+            let wrapper = when_wrapper(&form.body, field);
+            assert!(
+                wrapper.contains(r#"data-visible-when-field="field_has_cfp""#)
+                    && wrapper.contains(r#"data-visible-when-equals="1""#),
+                "{field} is not conditional on the switch: {wrapper}"
+            );
+            assert!(
+                wrapper.contains(r#"hidden="hidden""#),
+                "{field} shows with the switch off: {wrapper}"
+            );
+        }
+        assert!(
+            widget_html(&form.body, "field_has_cfp").contains(r#"type="checkbox""#),
+            "{}",
+            form.body
+        );
+        assert!(
+            form.body.contains("form-states.js"),
+            "the edit page does not load the conditional-field script: {}",
+            form.body
+        );
+
+        // Saved with the switch still off: the posted CFP values are not kept.
+        let body = [
+            form_tokens(&form.body),
+            "title=No+CFP+Yet+Conf".to_string(),
+            "status=1".to_string(),
+            "field_start_date=2027-05-01".to_string(),
+            "field_end_date=2027-05-03".to_string(),
+            "field_cfp_url=https%3A%2F%2Fchanged.test%2Fcfp".to_string(),
+            "field_cfp_end_date=2027-04-01".to_string(),
+        ]
+        .join("&");
+        let saved = app.post_form(&path, &body, &cookies).await;
+        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        let stored: serde_json::Value = sqlx::query_scalar("SELECT fields FROM item WHERE id = $1")
+            .bind(off.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored["field_cfp_url"],
+            serde_json::json!("https://example.test/cfp")
+        );
+        assert_eq!(
+            stored["field_cfp_end_date"],
+            serde_json::json!("2027-03-01")
+        );
+        assert_eq!(stored["field_has_cfp"], serde_json::json!(false));
+
+        // The editor ticks the box and types the CFP: shown, and saved.
+        let form = app.get(&path, &cookies).await;
+        let body = [
+            form_tokens(&form.body),
+            "title=No+CFP+Yet+Conf".to_string(),
+            "status=1".to_string(),
+            "field_start_date=2027-05-01".to_string(),
+            "field_end_date=2027-05-03".to_string(),
+            "field_has_cfp=1".to_string(),
+            "field_cfp_url=https%3A%2F%2Fchanged.test%2Fcfp".to_string(),
+            "field_cfp_end_date=2027-04-01".to_string(),
+        ]
+        .join("&");
+        let saved = app.post_form(&path, &body, &cookies).await;
+        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        let stored: serde_json::Value = sqlx::query_scalar("SELECT fields FROM item WHERE id = $1")
+            .bind(off.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored["field_has_cfp"], serde_json::json!(true));
+        assert_eq!(
+            stored["field_cfp_url"],
+            serde_json::json!("https://changed.test/cfp")
+        );
+        assert_eq!(
+            stored["field_cfp_end_date"],
+            serde_json::json!("2027-04-01")
+        );
+
+        // Reopened with the switch on, the CFP fields are not hidden.
+        let form = app.get(&path, &cookies).await;
+        for field in ["field_cfp_url", "field_cfp_end_date"] {
+            assert!(
+                !when_wrapper(&form.body, field).contains(r#"hidden="hidden""#),
+                "{field} is hidden with the switch on"
+            );
+        }
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            conference_count(&pool).await,
+            0,
+            "the test left a conference behind"
+        );
+    });
+}
+
+/// Story 36.3's "Add another speaker" and topic autocomplete, for an editor.
+///
+/// "Add another" is the kernel's (Trovato `65cf830`, B71.4): the button posts
+/// to `/system/ajax`, which since that commit takes any editor who may open
+/// the form, and answers with the next widget for the field, built on the
+/// server. Ritrovo's `form/container.html` gives the speakers' button its
+/// label. Without JavaScript the form always carries one empty slot, so a
+/// speaker is added by filling it and saving. Topic autocomplete is the
+/// kernel's tags endpoint for the `topics` category (B72.3).
+#[test]
+fn an_editor_adds_another_speaker_and_gets_topic_suggestions() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let conference = host::create_conference(
+            &pool,
+            &items,
+            "Add Another Conf",
+            None,
+            conference_fields(&pool).await,
+        )
+        .await;
+
+        let (cookies, _) = app.login_as_new_member(&["editor"]).await;
+        let form = app
+            .get(&format!("/item/{}/edit", conference.id), &cookies)
+            .await;
+        assert_eq!(form.status, 200, "{}", form.body);
+
+        // The button, labelled for speakers; the other fields keep the kernel's.
+        let button = form
+            .body
+            .find(r#"data-ajax-trigger="add_field_speakers""#)
+            .map(|at| &form.body[at..at + form.body[at..].find("</button>").unwrap()])
+            .unwrap_or_else(|| panic!("no Add another on speakers: {}", form.body));
+        assert!(button.ends_with(">Add another speaker"), "{button}");
+        assert!(
+            form.body
+                .contains(r#"data-ajax-trigger="add_field_topics""#),
+            "{}",
+            form.body
+        );
+        // The no-JavaScript path: the stored speaker, then an empty slot.
+        assert!(
+            form.body.contains(r#"name="field_speakers[1]""#),
+            "{}",
+            form.body
+        );
+
+        // One click: what the kernel's trovato.js posts.
+        let token = ajax_token(&form.body);
+        let response = post_json(
+            app,
+            "/system/ajax",
+            serde_json::json!({
+                "form_build_id": hidden(&form.body, "_form_build_id"),
+                "trigger": "add_field_speakers",
+                "values": {},
+            }),
+            &cookies,
+            &token,
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        let answer: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let commands = answer["commands"].as_array().cloned().unwrap_or_default();
+        let append = commands
+            .iter()
+            .find(|c| c["selector"] == "#field_speakers-items")
+            .unwrap_or_else(|| panic!("no widget appended to the speakers: {answer}"));
+        let html = append.to_string();
+        assert!(
+            html.contains(r#"name=\"field_speakers[2]\""#),
+            "the next speaker slot is not field_speakers[2]: {html}"
+        );
+        assert!(html.contains("record-ref-autocomplete"), "{html}");
+
+        // Topic autocomplete: the editor types "Ru", the kernel suggests Rust.
+        let suggestions = app
+            .get("/api/v1/tags/autocomplete?category=topics&q=Ru", &cookies)
+            .await;
+        assert_eq!(suggestions.status, 200, "{}", suggestions.body);
+        let found: serde_json::Value = serde_json::from_str(&suggestions.body).unwrap();
+        let rust = host::topic_term(&pool, "Rust").await;
+        assert!(
+            found
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["title"] == "Rust" && t["id"] == serde_json::json!(rust)),
+            "no Rust among {found}"
+        );
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            conference_count(&pool).await,
+            0,
+            "the test left a conference behind"
+        );
+    });
+}
+
+/// Ritrovo's `form/container.html` is the kernel's, but for the button label.
+///
+/// It overrides a kernel form template to say "Add another speaker" (the
+/// kernel's label is one string for every field, `G-ADD-ANOTHER-LABEL-IS-ONE-STRING`).
+/// A copy drifts the day the kernel's changes; this fails that day.
+#[test]
+fn the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label() {
+    let kernel =
+        std::fs::read_to_string(host::kernel_source_dir().join("templates/form/container.html"))
+            .unwrap();
+    let ours = std::fs::read_to_string(
+        host::repo_root().join("docs/tutorial/templates/form/container.html"),
+    )
+    .unwrap();
+    let ours = &ours[ours.find("-#}\n").expect("the override's header comment") + 4..];
+    let label = r#"{% if name == "field_speakers" %}{{ t(s="Add another speaker") }}{% else %}{{ t(s="Add another") }}{% endif %}"#;
+    assert!(ours.contains(label), "the override lost its label");
+    assert_eq!(
+        ours.replace(label, r#"{{ t(s="Add another") }}"#),
+        kernel,
+        "the kernel's templates/form/container.html changed; carry the change over"
+    );
+}
+
+/// The wrapper the kernel renders a `visible_when` field in, opening tag only.
+fn when_wrapper<'a>(html: &'a str, field: &str) -> &'a str {
+    let marker = format!(r#"id="{field}--when-wrapper""#);
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{field} has no visible_when wrapper: {html}"));
+    let start = html[..at].rfind('<').unwrap();
+    let end = at + html[at..].find('>').unwrap();
+    &html[start..=end]
+}
+
+/// The token a kernel form gives its AJAX calls: `_ajax_token`, or `_token`
+/// for a form rendered without one, as `trovato.js` picks it.
+fn ajax_token(html: &str) -> String {
+    if html.contains(r#"name="_ajax_token" value=""#) {
+        hidden(html, "_ajax_token")
+    } else {
+        hidden(html, "_token")
+    }
+}
+
+async fn conference_count(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM item WHERE type = 'conference'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 /// Story 35.4 on the pinned kernel: an editor's save writes a revision with its
@@ -988,10 +1389,34 @@ async fn conference_fields(pool: &sqlx::PgPool) -> serde_json::Value {
         "field_language": "en",
         "field_source_id": "round-trip",
         "field_editor_notes": "Ask about the CFP deadline.",
+        "field_has_cfp": true,
         "field_topics": [host::topic_term(pool, "Rust").await],
         "field_speakers": ["0193a5a0-0005-7000-8000-000000000001"],
         "field_venue_photos": ["public://venue-a.jpg", "public://venue-b.jpg"],
     })
+}
+
+/// The opening tag of the input named `name` on a kernel-rendered form.
+fn widget_html<'a>(html: &'a str, name: &str) -> &'a str {
+    let marker = format!(r#"name="{name}""#);
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no {name} input in: {html}"));
+    let start = html[..at].rfind('<').unwrap();
+    let end = at + html[at..].find('>').unwrap();
+    &html[start..=end]
+}
+
+/// The visible text input of the reference widget whose value is `name`: it
+/// shows the target's label and carries the autocomplete's endpoint.
+fn autocomplete_html<'a>(html: &'a str, name: &str) -> &'a str {
+    let marker = format!(r#"id="{name}_autocomplete""#);
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no {name} autocomplete in: {html}"));
+    let start = html[..at].rfind('<').unwrap();
+    let end = at + html[at..].find('>').unwrap();
+    &html[start..=end]
 }
 
 /// One hidden input's value out of a kernel-rendered form.

@@ -92,17 +92,19 @@
             {% endif %}
             {% endif %}
         </div>
-        {# Topic pills. field_topics is an array of tag uuids and the kernel
-           resolves none of them for a template
-           (G-ITEM-ROUTE-DOES-NOT-RESOLVE-CATEGORY-TAGS), so the labels come from
-           includes/topics.html, generated from demo/config/tag.*.yml and held to
-           it by demo/checks/tests/topic_labels.rs. A uuid that names no term
-           renders nothing. #}
-        {% if item.fields.field_topics is defined and item.fields.field_topics is iterable and item.fields.field_topics | length > 0 %}
+        {# Topic pills, from the field. `field_topics` is a CategoryReference to
+           the `topics` category (STATUS 29.1), so the kernel resolves each tag
+           into `referenced_tags.field_topics` (Trovato 8e810b0, B72.3): id,
+           label, slug, the URL of the gather route that lists its category,
+           and its ancestors, in the field's order, leaving out any this viewer
+           may not read. The label is escaped here like any other value. The
+           URL is the kernel's when it has one, else the topic page every
+           Ritrovo topic has, /topics/{slug}. #}
+        {% set topic_tags = referenced_tags.field_topics | default(value=[]) %}
+        {% if topic_tags %}
         <ul class="topic-pills" aria-label="Topics">
-            {% for topic_id in item.fields.field_topics %}
-            {% set pill = topics::pill(id=topic_id) %}
-            {% if pill %}<li>{{ pill | safe }}</li>{% endif %} {# SAFE: generated from Ritrovo's own tag config, labels escaped by the generator #}
+            {% for tag in topic_tags %}
+            <li><a class="topic-pill" href="{% if tag.url %}{{ tag.url }}{% else %}/topics/{{ tag.slug }}{% endif %}">{{ tag.label }}</a></li>
             {% endfor %}
         </ul>
         {% endif %}

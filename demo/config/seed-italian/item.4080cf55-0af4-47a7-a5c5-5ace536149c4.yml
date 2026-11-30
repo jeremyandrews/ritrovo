@@ -29,4 +29,11 @@ fields:
   field_speakers:
   - e005a307-597a-5ae3-b0aa-38cfac177d34
   - 0201cb8e-7b4d-590f-9193-a303d9514f35
+  # Shipped files (STATUS 34.2): file.0193a5a0-0007-*.yml in ../seed-content,
+  # imported before this set. A File field holds a bare file id; the multi-value
+  # venue_photos holds an array of them.
+  field_logo: 0193a5a0-0007-7000-8000-000000000001
+  field_venue_photos:
+  - 0193a5a0-0007-7000-8000-000000000002
+  field_schedule_pdf: 0193a5a0-0007-7000-8000-000000000003
   field_editor_notes: "Community run. Worth featuring on the front page when it is close."

@@ -1275,6 +1275,12 @@ fn build_source_fields(
     }
     if let Some(ref cfp_url) = conf.cfp_url {
         fields["field_cfp_url"] = serde_json::json!(cfp_url);
+        // The switch the edit form shows the two CFP fields by
+        // (`settings.visible_when` in item_type.conference.yml, STATUS 36.3).
+        // Set when the feed gives a CFP and never cleared here: the update
+        // merges, so an editor's tick on a conference the feed gives no CFP
+        // for survives the next import, as the CFP fields themselves do.
+        fields["field_has_cfp"] = serde_json::json!(true);
     }
     if let Some(ref cfp_end_date) = conf.cfp_end_date {
         fields["field_cfp_end_date"] = serde_json::json!(cfp_end_date);
@@ -1387,10 +1393,11 @@ fn detect_language(locales: Option<&str>) -> (String, bool) {
 /// Italian is recorded as `en`, its record's language as far as the site can
 /// say, while `field_language` keeps `de`, the language it is held in.
 ///
-/// `field_topics` is the one field written here that the type does not declare,
-/// and deliberately so: the kernel has no category-reference field kind, and
-/// declaring it as anything else would put a widget on the edit form that
-/// destroys the array on save. The gathers read it straight from the JSONB.
+/// `field_topics` is written as the kernel's `CategoryReference` stores it, a
+/// JSON array of `topics` tag uuid strings (STATUS 29.1). The type declares it
+/// so since A12a; the shape is the one this importer always wrote, so declaring
+/// it migrated nothing. This raw insert bypasses the kernel's value check, so
+/// the uuids are only ever the ones `data/confs-tech-topics.json` maps to.
 ///
 /// The result says which happened, so the batch's counts do: a conference that
 /// another worker inserted first, and that this call therefore updated, is
@@ -2148,6 +2155,9 @@ mod tests {
         assert_eq!(fields["field_online"], false);
         assert_eq!(fields["field_topics"][0], "rust");
         assert!(fields.get("field_url").is_none());
+        // No CFP in the feed: the switch is not written, so an editor's tick
+        // survives the merge.
+        assert!(fields.get("field_has_cfp").is_none());
     }
 
     #[test]
@@ -2171,6 +2181,8 @@ mod tests {
         assert_eq!(fields["field_country"], "U.S.A.");
         assert_eq!(fields["field_cfp_url"], "https://rustconf.com/cfp");
         assert_eq!(fields["field_cfp_end_date"], "2026-06-01");
+        // A CFP in the feed ticks the switch that shows the CFP fields.
+        assert_eq!(fields["field_has_cfp"], true);
         // Normalised: the feed says "EN", the model stores ISO 639-1 lower case.
         assert_eq!(fields["field_language"], "en");
         // The feed carries twitter and codeOfConduct and the model has no field

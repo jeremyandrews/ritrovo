@@ -202,6 +202,12 @@ jobs:
             every_conference_and_speaker_link_keeps_the_visitor_s_language \
             with_the_providers_as_shipped_no_ai_request_leaves_the_site \
             the_kernel_queues_an_embed_job_on_save_with_no_usable_provider \
+            the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor \
+            the_cfp_fields_show_only_while_the_cfp_switch_is_ticked \
+            an_editor_adds_another_speaker_and_gets_topic_suggestions \
+            the_form_container_override_differs_from_the_kernel_s_only_in_the_button_label \
+            the_import_and_migration_005_tick_has_cfp_where_a_cfp_is_held \
+            with_the_cfp_switch_off_no_cfp_is_kept_and_a_topic_must_be_a_term \
             the_sdk_and_the_test_kernel_pin_the_same_trovato; do
             grep -q "^test .*${test} \.\.\. ok$" test.log \
               || { echo "::error::$test did not pass"; status=1; }

@@ -3,18 +3,25 @@
 # Ritrovo owns this file. It began as Trovato's tutorial copy and is no longer
 # compared against it; see demo/config/README.md.
 #
-# Three of the brief's fields are not here, or not here as the brief writes them,
-# and each was a kernel limit when it was written:
+# Notes on the fields that differ from a plain reading of the brief:
 #
-#   topics    The brief calls for a multi-value category reference. When this
-#             file was written the kernel had no field kind for one
-#             (G-NO-CATEGORY-REFERENCE-FIELD-KIND); it has had
-#             CategoryReference(category), with a tag picker on its forms, since
-#             Trovato 8e810b0 (B72.3, crates/plugin-sdk/src/types.rs). The value
-#             is written, read and queried — a JSONB array of tag uuids under
-#             `field_topics`, which is what the gathers' has_tag_or_descendants
-#             filter matches — and is still not declared here: declaring it with
-#             the new kind is STATUS row 29.1, buildable and not built.
+#   topics    A multi-value reference to the `topics` category
+#             (CategoryReference, Trovato 8e810b0, B72.3). Its value is a JSON
+#             array of tag uuid strings, the shape the importer, the seeds and
+#             the gathers' has_tag_or_descendants filter always used, so
+#             declaring it (STATUS 29.1, A12a) changed no stored value. The
+#             kernel checks every written value is a tag of `topics`, gives the
+#             item page `referenced_tags.field_topics`, and the edit form a tag
+#             picker with autocomplete (/api/v1/tags/autocomplete).
+#
+#   has_cfp   Not in the brief. Story 36.3 asks that the CFP fields appear only
+#             once an editor starts entering CFP information, and the kernel's
+#             conditional fields compare one field with one value
+#             (settings.visible_when: {field, equals}); it has no "is not
+#             empty". So this Boolean is that switch: the importer sets it when
+#             the feed gives a CFP, ritrovo_importer's migration 005 backfilled
+#             it, and `field_cfp_url` and `field_cfp_end_date` show only while
+#             it is ticked. While it is not, a save keeps their stored values.
 #
 #   logo      Declared, but optional. The brief makes it required on the Live
 #             stage; imports land on Live and the importer has no logos, so
@@ -22,12 +29,9 @@
 #             is why imports cannot land anywhere else yet.
 #
 #   cardinality
-#             venue_photos and speakers carry `cardinality: -1` because that is
-#             what the brief means and what the config format records. Nothing in
-#             the kernel reads it: no form renders a second widget, no submit
-#             handler collects one, and nothing validates a count. Seeded arrays
-#             work and render; the edit form cannot round-trip them.
-#             G-CARDINALITY-IS-INERT.
+#             topics, venue_photos and speakers carry `cardinality: -1`. Each
+#             renders one widget per value plus an empty one and an "Add
+#             another" button, and is stored as an array.
 type: conference
 label: Conference
 description: A tech conference or meetup event
@@ -62,14 +66,25 @@ settings:
     - field_name: field_online
       field_type: Boolean
       label: Online
+    - field_name: field_has_cfp
+      field_type: Boolean
+      label: This conference has a call for papers
     - field_name: field_cfp_url
       field_type:
         Text:
           max_length: null
       label: CFP URL
+      settings:
+        visible_when:
+          field: field_has_cfp
+          equals: "1"
     - field_name: field_cfp_end_date
       field_type: Date
       label: CFP End Date
+      settings:
+        visible_when:
+          field: field_has_cfp
+          equals: "1"
     # Blocks, not a filtered_html string. Blocks is the kernel's rich text: it is
     # the only kind the block editor edits, and render_blocks sanitizes its output
     # through ammonia on the way to the page, which is what the brief's
@@ -99,6 +114,11 @@ settings:
       field_type:
         RecordReference: speaker
       label: Speakers
+      cardinality: -1
+    - field_name: field_topics
+      field_type:
+        CategoryReference: topics
+      label: Topics
       cardinality: -1
     - field_name: field_language
       field_type:

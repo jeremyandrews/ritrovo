@@ -197,3 +197,8 @@ msgstr "%count in attesa"
 
 msgid "Drafted by %model; not reviewed."
 msgstr "Bozza di %model; non revisionata."
+
+# -- Conference edit form (A12a) --
+
+msgid "Add another speaker"
+msgstr "Aggiungi un altro relatore"

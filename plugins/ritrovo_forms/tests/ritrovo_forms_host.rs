@@ -430,13 +430,42 @@ fn the_three_steps_in_order_create_one_incoming_conference_with_every_field() {
             step2.body
         );
 
+        // Step 2 as served: the CFP switch, the two CFP inputs in the wrapper
+        // the kernel's conditional script reads, and a checkbox per topic.
+        let rust = host::topic_term(&pool, "Rust").await;
+        assert!(
+            step2.body.contains(r#"name="has_cfp" value="1""#),
+            "{}",
+            step2.body
+        );
+        assert!(
+            step2
+                .body
+                .contains(r#"data-visible-when-field="has_cfp" data-visible-when-equals="1""#),
+            "{}",
+            step2.body
+        );
+        assert!(
+            step2
+                .body
+                .contains(&format!(r#"name="topic" value="{rust}""#)),
+            "{}",
+            step2.body
+        );
+        // The page loads the kernel's conditional script for it, outside the form.
+        assert!(
+            step2.body.contains("/static/js/form-states.js"),
+            "{}",
+            step2.body
+        );
+
         // Step 2 posted, review rendered, with everything on it.
         let review = app
             .post_form(
                 SUBMIT,
                 &format!(
-                    "_token={}&step=2&draft={draft}&cfp_url={}&cfp_end_date=2027-03-01\
-                     &description={}",
+                    "_token={}&step=2&draft={draft}&has_cfp=1&cfp_url={}&cfp_end_date=2027-03-01\
+                     &topic={rust}&description={}",
                     token(&step2.body),
                     encode("https://example.org/cfp"),
                     encode("Two days of Rust in Torino."),
@@ -456,7 +485,8 @@ fn the_three_steps_in_order_create_one_incoming_conference_with_every_field() {
         // And it says what it could not ask for, rather than leaving a reader to
         // wonder where the logo field went.
         assert!(review.body.contains("logo"), "{}", review.body);
-        assert!(review.body.contains("topics"), "{}", review.body);
+        // The topic, by its place in the tree.
+        assert!(review.body.contains("Rust"), "{}", review.body);
 
         // Confirmed.
         let done = app
@@ -507,6 +537,14 @@ fn the_three_steps_in_order_create_one_incoming_conference_with_every_field() {
             serde_json::json!("2027-03-01")
         );
         assert_eq!(fields["field_online"], serde_json::json!("0"));
+        // The CFP switch, a JSON Boolean, and the topic as the array of tag
+        // uuids a CategoryReference holds (STATUS 29.1, 36.3).
+        assert_eq!(fields["field_has_cfp"], serde_json::json!(true));
+        assert_eq!(
+            fields["field_cfp_url"],
+            serde_json::json!("https://example.org/cfp")
+        );
+        assert_eq!(fields["field_topics"], serde_json::json!([rust]));
         // Written by the form, since a raw insert passes no presave tap: an
         // English description is English, and the item's own language says so.
         assert_eq!(fields["field_language"], serde_json::json!("en"));
@@ -739,7 +777,7 @@ fn a_cfp_closing_after_the_conference_is_refused_on_step_two() {
             .post_form(
                 SUBMIT,
                 &format!(
-                    "_token={}&step=2&draft={draft}&cfp_end_date=2027-05-04",
+                    "_token={}&step=2&draft={draft}&has_cfp=1&cfp_end_date=2027-05-04",
                     token(&step2.body)
                 ),
                 &cookies,
@@ -758,7 +796,7 @@ fn a_cfp_closing_after_the_conference_is_refused_on_step_two() {
             .post_form(
                 SUBMIT,
                 &format!(
-                    "_token={}&step=2&draft={draft}&cfp_end_date=2027-03-01",
+                    "_token={}&step=2&draft={draft}&has_cfp=1&cfp_end_date=2027-03-01",
                     token(&refused.body)
                 ),
                 &cookies,
@@ -766,6 +804,108 @@ fn a_cfp_closing_after_the_conference_is_refused_on_step_two() {
             .await;
         assert_eq!(fixed.status, 200, "{}", fixed.body);
         assert!(fixed.body.contains("Step 3 of 3"), "{}", fixed.body);
+    });
+}
+
+/// The CFP switch is the kernel's conditional-field rule on this form too
+/// (STATUS 36.3): with the box unticked the CFP inputs are not kept, whatever
+/// was posted for them, as `visible_when` keeps a hidden field out of a save.
+/// And a topic is checked against the `topics` category, because this form's
+/// insert is raw SQL that the kernel's CategoryReference check never sees.
+#[test]
+fn with_the_cfp_switch_off_no_cfp_is_kept_and_a_topic_must_be_a_term() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        clear_conferences(&pool).await;
+        let app = host::app().await;
+        let (cookies, _) = app.login_as_new_member(&[]).await;
+
+        let start = app.get(SUBMIT, &cookies).await;
+        let step2 = app
+            .post_form(
+                SUBMIT,
+                &format!(
+                    "_token={}&step=1&draft=&name=No+CFP+Conf\
+                     &start_date=2027-05-01&end_date=2027-05-03&country=Italy",
+                    token(&start.body)
+                ),
+                &cookies,
+            )
+            .await;
+        let draft = draft_id(&step2.body);
+
+        // A topic that is not a term: refused, nothing advanced.
+        let refused = app
+            .post_form(
+                SUBMIT,
+                &format!(
+                    "_token={}&step=2&draft={draft}&topic=0193a5a0-0000-7000-8000-000000000001",
+                    token(&step2.body)
+                ),
+                &cookies,
+            )
+            .await;
+        assert_eq!(refused.status, 422, "{}", refused.body);
+        assert!(
+            refused.body.contains("Choose topics from the list"),
+            "{}",
+            refused.body
+        );
+
+        // CFP values posted with the switch off: dropped.
+        let review = app
+            .post_form(
+                SUBMIT,
+                &format!(
+                    "_token={}&step=2&draft={draft}&cfp_url={}&cfp_end_date=2027-03-01",
+                    token(&refused.body),
+                    encode("https://example.org/cfp"),
+                ),
+                &cookies,
+            )
+            .await;
+        assert_eq!(review.status, 200, "{}", review.body);
+        assert!(
+            review.body.contains("Has a call for papers</th><td>No"),
+            "{}",
+            review.body
+        );
+        let done = app
+            .post_form(
+                SUBMIT,
+                &format!("_token={}&step=3&draft={draft}", token(&review.body)),
+                &cookies,
+            )
+            .await;
+        assert_eq!(done.status, 200, "{}", done.body);
+
+        let fields: serde_json::Value = sqlx::query_scalar(
+            "SELECT fields FROM item WHERE type = 'conference' AND title = 'No CFP Conf'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            fields["field_has_cfp"],
+            serde_json::json!(false),
+            "{fields}"
+        );
+        assert!(fields.get("field_cfp_url").is_none(), "{fields}");
+        assert!(fields.get("field_cfp_end_date").is_none(), "{fields}");
+        assert!(fields.get("field_topics").is_none(), "{fields}");
+
+        // Leave nothing behind, and show it.
+        clear_conferences(&pool).await;
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE type = 'conference') \
+                  + (SELECT count(*) FROM ritrovo_form_state)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "the test left a conference or a draft behind");
     });
 }
 

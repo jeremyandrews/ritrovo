@@ -283,10 +283,12 @@ else
     done
 fi
 
-# Topic pills, from the generated labels (includes/topics.html), each a link to
-# its listing. The marker is seeded under Web Platform.
+# Topic pills, from the field: the kernel resolves field_topics, a
+# CategoryReference since A12a (STATUS 29.1), into referenced_tags, and each
+# pill links to its listing. Tera writes the link's slashes as &#x2F;. The
+# marker is seeded under Web Platform.
 if [ -n "$conf_id" ]; then
-    pill_href="$(printf '%s' "$conf_page" | tr '\n' ' ' | grep -o 'class="topic-pill" href="[^"]*"' | head -n 1 | sed 's/.*href="//; s/"$//')"
+    pill_href="$(printf '%s' "$conf_page" | tr '\n' ' ' | grep -o 'class="topic-pill" href="[^"]*"' | head -n 1 | sed 's/.*href="//; s/"$//; s/&#x2F;/\//g')"
     if [ -z "$pill_href" ]; then
         bad "the conference page renders no topic pills"
     elif [ "$(code "$pill_href")" = "200" ]; then
@@ -796,6 +798,155 @@ else
     bad "nothing is on Incoming; the importer is landing conferences somewhere else"
 fi
 
+head_ "topics, shipped files and the conference form (A12a)"
+
+# STATUS 29.1, 34.2, D1, 36.3 and D23, each against the seeded conference whose
+# fields demo/config fixes: DevSecOps Day Milano 2026, which seed-italian gives
+# two topics, two speakers, and the logo, venue photo and schedule shipped in
+# seed-content/files. Its speaker Bruno Sala carries the shipped headshot.
+FILES_CONF="4080cf55-0af4-47a7-a5c5-5ace536149c4"
+FILES_SPEAKER="0201cb8e-7b4d-590f-9193-a303d9514f35"
+SHIPPED="$ROOT/demo/config/seed-content/files"
+sha_of() { shasum -a 256 | cut -d' ' -f1; }
+
+# 29.1: field_topics is a CategoryReference to `topics`. Every stored value,
+# whoever wrote it (the importer, the seeds, the submission form, an editor),
+# is an array of tags of that category, which is what the kernel's value check
+# demands of any new write.
+bad_topics="$(sql "select count(*) from item where type='conference' and fields ? 'field_topics' and (jsonb_typeof(fields->'field_topics') <> 'array' or exists (select 1 from jsonb_array_elements_text(fields->'field_topics') v where not exists (select 1 from category_tag t where t.category_id = 'topics' and t.id::text = v)))")"
+if [ -z "$bad_topics" ]; then
+    note "skipped the stored topic shape check: no database access"
+elif [ "$bad_topics" = "0" ]; then
+    ok "every conference's field_topics is an array of topics tags (29.1)"
+else
+    bad "$bad_topics conference(s) hold a field_topics that is not an array of topics tags"
+fi
+
+# The pills come from the field: the kernel's referenced_tags, one per stored
+# tag, labelled as the tag is.
+files_page="$(curl -s "$BASE/item/$FILES_CONF")"
+want_labels="$(sql_text "select string_agg(t.label, '|' order by t.label) from item i cross join jsonb_array_elements_text(i.fields->'field_topics') v join category_tag t on t.id::text = v where i.id = '$FILES_CONF'")"
+pills="$(printf '%s' "$files_page" | tr '\n' ' ' | grep -o '<ul class="topic-pills".*</ul>' | grep -o 'class="topic-pill" href="[^"]*">[^<]*' | sed 's/.*">//' | sort | paste -sd'|' -)"
+if [ -n "$want_labels" ] && [ "$pills" = "$want_labels" ]; then
+    ok "DevSecOps Day Milano shows its topics as pills from the field: $pills (29.1)"
+else
+    bad "DevSecOps Day Milano's pills are '${pills:-none}', its field_topics name '${want_labels:-nothing}'"
+fi
+
+# 34.2 and D1: the four shipped files are in file_managed under their declared
+# ids, Permanent (status 1), so the cron's temporary-file sweep never removes
+# them; they survived the bootstrap's config import.
+permanent="$(sql "select count(*) from file_managed where id in ('0193a5a0-0007-7000-8000-000000000001','0193a5a0-0007-7000-8000-000000000002','0193a5a0-0007-7000-8000-000000000003','0193a5a0-0007-7000-8000-000000000004') and status = 1")"
+if [ "$permanent" = "4" ]; then
+    ok "the four shipped files are imported and Permanent (34.2)"
+else
+    bad "${permanent:-no} of the four shipped files are in file_managed as Permanent"
+fi
+
+# Each renders where its template draws it, from referenced_files, and the URL
+# serves exactly the bytes the repository ships.
+served_file() {
+    # $1 label, $2 page html, $3 grep pattern for the URL, $4 shipped file, $5 type
+    local url got_type got_sha want_sha
+    url="$(printf '%s' "$2" | tr '\n' ' ' | grep -o "$3" | head -n 1 | sed -E 's/.*(src|href)="//; s/"$//; s/&#x2F;/\//g')"
+    if [ -z "$url" ]; then
+        bad "$1: not on the page"
+        return
+    fi
+    got_type="$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$BASE$url")"
+    got_sha="$(curl -s "$BASE$url" | sha_of)"
+    want_sha="$(sha_of <"$SHIPPED/$4")"
+    if [[ "$got_type" == "200 $5"* ]] && [ "$got_sha" = "$want_sha" ]; then
+        ok "$1: $url serves the shipped $4 ($5)"
+    else
+        bad "$1: $url answered '$got_type', sha ${got_sha:0:12} (want 200 $5, ${want_sha:0:12})"
+    fi
+}
+served_file "the conference logo" "$files_page" 'conf-detail__logo"> *<img src="[^"]*"' devsecops-day-milano-logo.png image/png
+served_file "the venue photo" "$files_page" 'conf-detail__gallery"> *<img src="[^"]*"' devsecops-day-milano-venue.jpg image/jpeg
+served_file "the schedule link" "$files_page" 'conf-detail__schedule"> *<a href="[^"]*"' devsecops-day-milano-schedule.pdf application/pdf
+speaker_files_page="$(curl -s "$BASE/item/$FILES_SPEAKER")"
+served_file "Bruno Sala's headshot" "$speaker_files_page" 'speaker-detail__photo"> *<img src="[^"]*"' bruno-sala-headshot.jpg image/jpeg
+
+# Upload validation, once, through the kernel's own upload route as an editor:
+# a text file renamed to .png and declared image/png is refused by the magic
+# byte check, and nothing is written.
+files_before="$(sql "select count(*) from file_managed")"
+upload_dir="$(mktemp -d)"
+printf 'This is plain text, not a PNG.\n' >"$upload_dir/not-an-image.png"
+upload_token="$(curl -s -b "$editor_jar" "$BASE/user/profile" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p' | head -1)"
+upload="$(curl -s -b "$editor_jar" -w ' %{http_code}' -X POST "$BASE/file/upload" \
+    -H "X-CSRF-Token: $upload_token" \
+    -F "file=@$upload_dir/not-an-image.png;type=image/png")"
+rm -rf "$upload_dir"
+upload_code="${upload##* }"
+files_after="$(sql "select count(*) from file_managed")"
+if [[ "$upload_code" =~ ^4[0-9][0-9]$ ]] && [ "$upload_code" != "403" ] && [ "$files_before" = "$files_after" ]; then
+    ok "a renamed non-image uploaded as image/png by editor_alice is refused ($upload_code) and stores nothing (34.2)"
+else
+    bad "the renamed non-image upload answered $upload_code; file_managed went from ${files_before:-?} to ${files_after:-?}: ${upload% *}"
+fi
+
+# 36.3 and D23, on the edit form as editor_alice, an editor and not an
+# administrator.
+files_form="$(curl -s -b "$editor_jar" "$BASE/item/$FILES_CONF/edit")"
+cfp_wrappers="$(printf '%s' "$files_form" | grep -o '<div[^>]*id="field_cfp_[a-z_]*--when-wrapper"[^>]*>' )"
+if [ "$(printf '%s\n' "$cfp_wrappers" | grep -c 'data-visible-when-field="field_has_cfp"')" = "2" ] \
+    && [ "$(printf '%s\n' "$cfp_wrappers" | grep -c 'hidden')" = "2" ] \
+    && grep -q 'name="field_has_cfp"' <<<"$files_form" \
+    && grep -q 'form-states.js' <<<"$files_form"; then
+    ok "editor_alice's edit form hides the two CFP fields behind the \"has a call for papers\" switch (36.3)"
+else
+    bad "editor_alice's edit form does not put the CFP fields behind field_has_cfp: ${cfp_wrappers:-no wrappers}"
+fi
+# Every conference that holds a CFP has the switch on, so no editor opens a
+# form with a CFP hidden from them: the importer sets it, migration 005 set it
+# on the rows written before.
+hidden_cfps="$(sql "select count(*) from item where type='conference' and coalesce(fields->>'field_cfp_url','') <> '' and not coalesce((fields->>'field_has_cfp')::boolean, false)")"
+with_cfps="$(sql "select count(*) from item where type='conference' and coalesce(fields->>'field_cfp_url','') <> ''")"
+if [ "$hidden_cfps" = "0" ] && [ "${with_cfps:-0}" -gt 0 ]; then
+    ok "all $with_cfps conferences with a CFP have the switch on, so their CFP fields show"
+else
+    bad "${hidden_cfps:-?} of ${with_cfps:-?} conferences with a CFP have the switch off"
+fi
+if grep -q 'data-ajax-trigger="add_field_speakers"' <<<"$files_form" \
+    && grep -q '>Add another speaker</button>' <<<"$files_form" \
+    && grep -q 'name="field_speakers\[2\]"' <<<"$files_form"; then
+    ok "the speakers field has \"Add another speaker\", and an empty slot for a browser without JavaScript"
+else
+    bad "the speakers field has no \"Add another speaker\" button or no empty slot"
+fi
+# One click, as trovato.js posts it: the server answers with the next slot.
+ajax_token="$(printf '%s' "$files_form" | sed -n 's/.*name="_ajax_token" value="\([^"]*\)".*/\1/p' | head -1)"
+[ -n "$ajax_token" ] || ajax_token="$(printf '%s' "$files_form" | sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | head -1)"
+build_id="$(printf '%s' "$files_form" | sed -n 's/.*name="_form_build_id" value="\([^"]*\)".*/\1/p' | head -1)"
+another="$(curl -s -b "$editor_jar" -X POST "$BASE/system/ajax" \
+    -H 'Content-Type: application/json' -H "X-CSRF-Token: $ajax_token" \
+    -d "{\"form_build_id\":\"$build_id\",\"trigger\":\"add_field_speakers\",\"values\":{}}")"
+if grep -q '#field_speakers-items' <<<"$another" && grep -q 'field_speakers\[3\]' <<<"$another"; then
+    ok "Add another speaker answers editor_alice with the next speaker slot, field_speakers[3]"
+else
+    bad "Add another speaker did not answer with a new slot: ${another:0:300}"
+fi
+# Topic autocomplete: the kernel's tags endpoint for `topics`, as the widget
+# asks it.
+if grep -q 'data-autocomplete-url="&#x2F;api&#x2F;v1&#x2F;tags&#x2F;autocomplete?category="' <<<"$files_form" \
+    && grep -q '"title":"DevOps"' <<<"$(curl -s -b "$editor_jar" "$BASE/api/v1/tags/autocomplete?category=topics&q=Dev")"; then
+    ok "the topics field autocompletes from the topics category (\"Dev\" suggests DevOps)"
+else
+    bad "the topics field has no tag autocomplete, or \"Dev\" suggests no DevOps"
+fi
+# D23's filters keep working without JavaScript: the listing's filter is a GET
+# form, and a topic picked there narrows the page server side.
+devops_id="$(sql "select id from category_tag where category_id='topics' and label='DevOps'")"
+all_cards="$(curl -s "$BASE/conferences" | grep -c 'card--conf')"
+devops_cards="$(curl -s "$BASE/conferences?field_topics=$devops_id" | grep -c 'card--conf')"
+if curl -s "$BASE/conferences" | grep -q '<form[^>]*method="get"' && [ "${devops_cards:-0}" -gt 0 ] && [ "$devops_cards" -le "$all_cards" ]; then
+    ok "the conference filters are a GET form; the DevOps topic narrows page one to $devops_cards card(s) of $all_cards"
+else
+    bad "the conference filters: no GET form, or the DevOps topic gave ${devops_cards:-nothing} of $all_cards"
+fi
+
 head_ "search and the cache, by stage"
 # Search is stage-aware: the Pagefind index is built from Live items only
 # (crates/kernel/src/cron/pagefind.rs:135-147) and server search reads the stage
@@ -874,8 +1025,10 @@ head_ "submit a conference"
 #
 # Every POST here is form-urlencoded with the token in a `_token` body field and
 # NO X-CSRF-Token header, because that is all a plain HTML <form> can send. If
-# this passes, the form works with JavaScript switched off; there is no separate
-# way to check that, because there is no JavaScript in it to switch off.
+# this passes, the form works with JavaScript switched off. The one script on
+# the page is the kernel's form-states.js, which only shows and hides step 2's
+# CFP inputs as the "has a call for papers" box is ticked (STATUS 36.3); a post
+# without it, like these, is what a browser without JavaScript sends.
 SUBMIT_PATH="/conferences/submit"
 
 # Pull the CSRF token out of a rendered form. Single-use, so every step reads the
@@ -918,8 +1071,10 @@ fi
 review_page="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data-urlencode "_token=$(token_from "$step2_page")" \
     --data 'step=2' --data-urlencode "draft=$draft" \
+    --data 'has_cfp=1' \
     --data-urlencode 'cfp_url=https://example.org/verify/cfp' \
     --data 'cfp_end_date=2029-04-01' \
+    --data "topic=$(sql "select id from category_tag where category_id='topics' and label='Rust'")" \
     --data-urlencode 'description=Submitted by <b id="verify-escape">verify-demo.sh</b>.')"
 if printf '%s' "$review_page" | grep -q "Step 3 of 3" \
     && printf '%s' "$review_page" | grep -q "$SUBMITTED_NAME"; then
@@ -967,6 +1122,24 @@ else
     bad "the submitted description is not on /item/$submitted_id for an editor"
 fi
 
+# Step 2 offers the CFP switch, the CFP inputs behind it for the kernel's
+# conditional script, and the topics; what was ticked is stored as the type
+# declares it: a JSON Boolean, and an array of topics tag uuids (29.1, 36.3).
+if grep -q 'name="has_cfp" value="1"' <<<"$step2_page" \
+    && grep -q 'data-visible-when-field="has_cfp" data-visible-when-equals="1"' <<<"$step2_page" \
+    && grep -q 'name="topic" value=' <<<"$step2_page" \
+    && grep -q 'form-states.js' <<<"$step2_page"; then
+    ok "step 2 has the CFP switch, the CFP inputs behind it, the topics, and the conditional script"
+else
+    bad "step 2 lacks the CFP switch, its conditional wrapper, the topics or form-states.js"
+fi
+submitted_shape="$(sql "select (fields->'field_has_cfp')::text || '/' || (fields->>'field_cfp_url') || '/' || (select string_agg(t.label, ',') from jsonb_array_elements_text(fields->'field_topics') v join category_tag t on t.id::text = v) from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
+if [ "$submitted_shape" = "true/https://example.org/verify/cfp/Rust" ]; then
+    ok "the submission stored its CFP switch, CFP and topic as the type declares them"
+else
+    bad "the submission stored has_cfp/cfp_url/topics as '${submitted_shape:-nothing}', expected true/https://example.org/verify/cfp/Rust"
+fi
+
 submitted_lang="$(sql "select coalesce(fields->>'field_language', '') || '/' || coalesce(language, '') from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
 if [ "$submitted_lang" = "en/en" ]; then
     ok "the submitted conference carries its detected language (en)"
@@ -989,7 +1162,7 @@ bad_draft="$(draft_from "$bad_step2")"
 refused="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data-urlencode "_token=$(token_from "$bad_step2")" \
     --data 'step=2' --data-urlencode "draft=$bad_draft" \
-    --data 'cfp_end_date=2029-06-04')"
+    --data 'has_cfp=1' --data 'cfp_end_date=2029-06-04')"
 if printf '%s' "$refused" | grep -q "cannot close after"; then
     ok "a CFP closing after the conference ends is refused on step 2"
 else

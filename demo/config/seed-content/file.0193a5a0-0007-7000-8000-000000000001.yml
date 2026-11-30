@@ -1,0 +1,13 @@
+# The logo of DevSecOps Day Milano 2026 (seed-italian/item.4080cf55-...), field_logo.
+#
+# Shipped with the demo (STATUS 34.2, A12a) through the kernel's file config
+# entity (Trovato ecb1eca, B72.2). Import validates the bytes as an upload is
+# validated and stores the file Permanent under this id; files import before
+# items, and this set is imported before seed-italian, whose conference names it.
+# Made for Ritrovo and distributed with it under GPL-2.0-or-later; where it
+# came from is in files/README.md.
+id: 0193a5a0-0007-7000-8000-000000000001
+filename: devsecops-day-milano-logo.png
+filemime: image/png
+alt_text: DevSecOps Day Milano logo
+path: files/devsecops-day-milano-logo.png
