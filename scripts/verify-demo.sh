@@ -890,7 +890,7 @@ fi
 # 36.3 and D23, on the edit form as editor_alice, an editor and not an
 # administrator.
 files_form="$(curl -s -b "$editor_jar" "$BASE/item/$FILES_CONF/edit")"
-cfp_wrappers="$(printf '%s' "$files_form" | grep -o '<div[^>]*id="field_cfp_[a-z_]*--when-wrapper"[^>]*>' )"
+cfp_wrappers="$(printf '%s' "$files_form" | tr '\n' ' ' | grep -o '<div[^>]*id="field_cfp_[a-z_]*--when-wrapper"[^>]*>')"
 if [ "$(printf '%s\n' "$cfp_wrappers" | grep -c 'data-visible-when-field="field_has_cfp"')" = "2" ] \
     && [ "$(printf '%s\n' "$cfp_wrappers" | grep -c 'hidden')" = "2" ] \
     && grep -q 'name="field_has_cfp"' <<<"$files_form" \
@@ -937,14 +937,18 @@ else
     bad "the topics field has no tag autocomplete, or \"Dev\" suggests no DevOps"
 fi
 # D23's filters keep working without JavaScript: the listing's filter is a GET
-# form, and a topic picked there narrows the page server side.
+# form, and a topic picked there narrows the page on the server to exactly the
+# upcoming Live conferences under that topic or below it.
 devops_id="$(sql "select id from category_tag where category_id='topics' and label='DevOps'")"
-all_cards="$(curl -s "$BASE/conferences" | grep -c 'card--conf')"
-devops_cards="$(curl -s "$BASE/conferences?field_topics=$devops_id" | grep -c 'card--conf')"
-if curl -s "$BASE/conferences" | grep -q '<form[^>]*method="get"' && [ "${devops_cards:-0}" -gt 0 ] && [ "$devops_cards" -le "$all_cards" ]; then
-    ok "the conference filters are a GET form; the DevOps topic narrows page one to $devops_cards card(s) of $all_cards"
+devops_want="$(sql "with recursive below(id) as (select '$devops_id'::uuid union select h.tag_id from category_tag_hierarchy h join below b on h.parent_id = b.id) select count(*) from item i where i.type='conference' and i.status = 1 and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') and exists (select 1 from jsonb_array_elements_text(i.fields->'field_topics') v join below b on b.id::text = v)")"
+listing="$(curl -s "$BASE/conferences")"
+devops_cards="$(curl -s "$BASE/conferences?fields.field_topics=$devops_id" | grep -c 'card--conf')"
+if grep -q '<form id="gather_exposed_filters" action="/conferences" method="get"' <<<"$listing" \
+    && grep -q 'name="fields.field_topics"' <<<"$listing" \
+    && [ -n "$devops_want" ] && [ "$devops_want" -le 20 ] && [ "$devops_cards" = "$devops_want" ]; then
+    ok "the conference filters are a GET form; the DevOps topic gives the $devops_cards upcoming Live conference(s) Postgres has under it"
 else
-    bad "the conference filters: no GET form, or the DevOps topic gave ${devops_cards:-nothing} of $all_cards"
+    bad "the conference filters: no GET form, or the DevOps topic gave ${devops_cards:-nothing} card(s), Postgres has ${devops_want:-?}"
 fi
 
 head_ "search and the cache, by stage"

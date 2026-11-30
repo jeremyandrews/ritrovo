@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `field_topics` is a `CategoryReference: topics` field with a topic autocomplete on the conference edit form; the conference page renders its pills from it ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- Ship a logo, venue photo, one-page schedule PDF and headshot as file config entities on DevSecOps Day Milano 2026 and Bruno Sala ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- Conference type gains `field_has_cfp`; the CFP URL and close date show only while it is ticked ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- `ritrovo_importer`: tick `field_has_cfp` on every conference with a CFP; migration `005_backfill_has_cfp.sql` ticks it on those already imported ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- The conference edit form's speaker button reads "Add another speaker" (override of `form/container.html`) ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- `ritrovo_forms`: step 2 asks for topics, stored as a category reference array ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- **behavior change** `ritrovo_forms`: step 2 keeps a CFP URL and close date only when "This conference has a call for papers" is ticked ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- **behavior change** `ritrovo_forms`: a topic that is not a term in the topics vocabulary is refused ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+- `verify-demo.sh`: topics, shipped files, upload refusal, conditional CFP fields, Add another speaker, topic autocomplete and the topic filter ([#42](https://github.com/jeremyandrews/ritrovo/pull/42))
+
 - Pin Trovato `main` `a611404` (image `nightly-a611404`, 0.106.0), past trovato PRs 371 and 372 ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - Remove `scripts/check-tutorial-templates.sh` and its CI and Kernel main jobs: Ritrovo owns every tutorial template, and the kernel's configuration copy is gone ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
 - Commit `Cargo.lock`; the one-command demo builds its plugins from it ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))

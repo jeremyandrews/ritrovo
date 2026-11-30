@@ -22,6 +22,12 @@ Subdirectories are NOT part of it. Import reads the `.yml` files in the director
 it is given and skips directories, which is why `seed-content/` and
 `seed-italian/` are separate imports, after the plugins are enabled.
 
+`seed-content/` also carries four files as file config entities
+(`file.0193a5a0-0007-…`), with the bytes under `seed-content/files/`: a logo, a
+venue photo and a one-page schedule PDF for DevSecOps Day Milano 2026, and a
+headshot for Bruno Sala. Import validates each as an upload and stores it
+Permanent. `seed-content/files/README.md` says where each came from.
+
 ## It used to be Trovato's
 
 Until 2026-09-18 this directory held two files the kernel image's
