@@ -1660,6 +1660,71 @@ fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
     }
 }
 
+/// D18. "Editorial queue", a `tap_menu` entry with `parent("/admin/content")`,
+/// is in the admin bar of an editor, who may open it, and the link opens; a
+/// member, who may not, has no admin bar entry for it. Ritrovo's `page.html`
+/// draws `menus_by_parent["/admin/content"]` (Trovato `0c0f5a2`) in its admin
+/// bar. Both accounts are deleted before the test ends.
+#[test]
+fn the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::clear_rate_limits().await;
+
+        let (editor, editor_id) = app.login_as_new_member(&["editor"]).await;
+        let (member, member_id) = app.login_as_new_member(&[]).await;
+        let admin_bar = |html: &str| -> String {
+            html.find(r#"<nav class="container admin-nav""#)
+                .map(|start| {
+                    let rest = &html[start..];
+                    rest[..rest.find("</nav>").unwrap_or(rest.len())].replace("&#x2F;", "/")
+                })
+                .unwrap_or_default()
+        };
+        let page = app.get("/search?q=wombat", &editor).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let bar = admin_bar(&page.body);
+        assert!(
+            bar.contains(r#"href="/admin/content/editorial""#)
+                && bar.contains(">Editorial queue</a>"),
+            "an editor's admin bar has no Editorial queue: {bar}"
+        );
+        let queue = app.get("/admin/content/editorial", &editor).await;
+        assert_eq!(queue.status, 200, "{}", queue.body);
+
+        let page = app.get("/search?q=wombat", &member).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            !admin_bar(&page.body).contains("/admin/content/editorial"),
+            "a member's page offers the editorial queue"
+        );
+
+        let made = vec![editor_id, member_id];
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM users WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($1))",
+        )
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
+    });
+}
+
 /// POST `/admin/stage/switch` as the session in `cookies`, with that session's
 /// own CSRF token (taken from the kernel's edit form at `form_path`, or from the
 /// search page when the session may not open an edit form). `stage` is a stage

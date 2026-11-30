@@ -2399,13 +2399,13 @@ the viewer, weight ordered, with `{uid}` made the viewer's own id
 `{uid}` rule; inserted at `crates/kernel/src/routes/helpers.rs:406`). Ritrovo's
 `page.html` draws `menus_by_parent["/user"]` in its account menu, so
 `ritrovo_forms`' "Your profile" and `ritrovo_notify`'s "Your subscriptions" come
-from `tap_menu` and the hand-written profile link is gone.
-`your_subscriptions_is_in_a_member_s_account_menu_with_their_own_id` and
-`verify-demo.sh` (as viewer_carol, followed to 200) assert it. The two entries
-under `/admin/content` ("Editorial queue", "Translations") are in
-`menus_by_parent["/admin/content"]` too; Ritrovo's admin bar still draws root
-entries only, which is a choice of this repository's template and not a kernel
-gap. The history follows as it was written.
+from `tap_menu` and the hand-written profile link is gone. Its admin bar draws
+`menus_by_parent["/admin/content"]`, so "Editorial queue", "Translations" and the
+kernel's "Comments" reach it for whoever may open them.
+`your_subscriptions_is_in_a_member_s_account_menu_with_their_own_id`,
+`the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s` and
+`verify-demo.sh` (as viewer_carol and editor_alice, followed to 200) assert it.
+The history follows as it was written.
 
 
 A plugin's `tap_menu` entries reach templates in exactly one variable, `menus`,

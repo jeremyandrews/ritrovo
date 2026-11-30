@@ -32,7 +32,10 @@
      "Your subscriptions" (/user/{uid}/subscriptions), weight ordered. Until A12c
      this file read only `menus`, so those two rendered nowhere and "Your profile"
      was written here by hand (FRICTION.md,
-     G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE, fixed).
+     G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE, fixed). The entries
+     under /admin/content (ritrovo_access's "Editorial queue", ritrovo_translate's
+     "Translations", the kernel's comment moderation "Comments") join the admin
+     bar the same way, each for whoever may open it.
    - The navigation region is its own block, so the front page can put the tiles
      placed there inside the page instead of under the header.
    - A content template that draws its own topic breadcrumb (a conference, a
@@ -104,6 +107,7 @@
     {% if user_authenticated and (user_can_access_admin or menus is defined) %}
     {% set_global admin_links = [] %}
     {% if menus is defined %}{% for menu in menus %}{% if menu.plugin is starting_with("ritrovo_") and menu.path is starting_with("/admin") and not menu.path is containing(":") and not menu.path is containing("{") %}{% set_global admin_links = admin_links | concat(with=menu) %}{% endif %}{% endfor %}{% endif %}
+    {% if menus_by_parent is defined %}{% for entry in menus_by_parent | get(key="/admin/content", default=[]) %}{% if entry.path is starting_with("/admin") and not entry.path is containing(":") and not entry.path is containing("{") %}{% set_global admin_links = admin_links | concat(with=entry) %}{% endif %}{% endfor %}{% endif %}
     {% if user_can_access_admin or admin_links | length > 0 %}
     <div class="admin-bar">
         <nav class="container admin-nav" aria-label="Administration">
