@@ -8,6 +8,9 @@
 //!   `item` by raw SQL (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the importer
 //!   includes the same [`detect`] module and applies it itself.
 //! - **Badge and switcher.** `tap_item_view`, from the item's own language.
+//! - **The language selector.** `tap_form_alter` turns the conference form's
+//!   free-text `field_language` into a `<select>` of languages (STATUS P16).
+//!   See [`form`].
 //! - **The translation queue.** `/admin/content/translations`, for anyone
 //!   holding the kernel's `translate content`: upcoming conferences with no
 //!   translation in the site's other language, each linked to the kernel's own
@@ -24,6 +27,7 @@ use trovato_sdk::prelude::*;
 
 pub mod assist;
 pub mod detect;
+pub mod form;
 pub mod queue;
 mod web;
 
@@ -86,6 +90,16 @@ pub fn tap_item_presave(input: serde_json::Value) -> serde_json::Value {
         .unwrap_or("");
     let language = detect::detect(&conference_text(title, fields)).unwrap_or(DEFAULT_LANGUAGE);
     serde_json::json!({ "fields": { "field_language": language } })
+}
+
+/// The language selector on the conference add and edit forms. See [`form`].
+///
+/// The kernel sends every content form through `FormService::build`, which
+/// dispatches this tap to each implementing plugin before it saves the form's
+/// state (Trovato `044c5dc`, `crates/kernel/src/form/service.rs:73`).
+#[plugin_tap]
+pub fn tap_form_alter(form: serde_json::Value) -> serde_json::Value {
+    form::alter(form)
 }
 
 /// The language a conference is held in, as the item says it.

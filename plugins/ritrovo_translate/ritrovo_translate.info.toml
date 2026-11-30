@@ -12,6 +12,7 @@ dependencies = ["trovato_content_translation"]
 implements = [
     "tap_item_presave",
     "tap_item_view",
+    "tap_form_alter",
     "tap_menu",
     "tap_api",
     "tap_cron",

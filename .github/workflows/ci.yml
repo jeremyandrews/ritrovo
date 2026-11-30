@@ -162,6 +162,7 @@ jobs:
             a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks \
             an_italian_conference_is_marked_for_translation_and_an_english_one_is_not \
             each_deadline_renders_the_badge_for_its_distance \
+            the_edit_form_offers_a_language_selector_and_saving_it_writes_field_language \
             saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render \
             an_editor_lists_previews_compares_and_reverts_revisions \
             the_kernel_saves_contradictory_cfp_dates_because_no_tap_can_refuse \
