@@ -10,14 +10,15 @@
 # authoritative, so removing a line here revokes that permission on the next
 # import.
 #
-# TWO OF THE BRIEF'S PERMISSIONS ARE NOT HERE AND CANNOT BE:
+# TWO OF THE BRIEF'S PERMISSIONS ARE NOT HERE:
 #   - view incoming conferences   (declared by ritrovo_access)
 #   - view curated conferences    (declared by ritrovo_access)
-# Both are declared by `ritrovo_access` through `tap_perm`, and the kernel at
-# the pinned release never dispatches `tap_perm`, so its permissions exist
-# nowhere the kernel looks. Config import rejects a permission string it has
-# never seen rather than granting one that matches nothing, and the permission
-# grid cannot render one either. `FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`.
+# Both are declared by `ritrovo_access` through `tap_perm`. When this file was
+# written the kernel never dispatched `tap_perm`, so they existed nowhere the
+# kernel looked (`FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`). The kernel has
+# dispatched it at boot since 0.103.0 (`crates/kernel/src/state.rs`, the
+# `tap_perm` dispatch that builds the plugin permission registry), so they can
+# be granted now; listing them here is STATUS row 35.2's work and not done.
 #
 # The consequence for this role is not a workaround but a real limitation: a
 # viewer genuinely cannot see the internal stages in this demo, which is what

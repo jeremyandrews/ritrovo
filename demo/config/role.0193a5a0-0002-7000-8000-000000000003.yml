@@ -8,13 +8,14 @@
 # authoritative, so removing a line here revokes that permission on the next
 # import.
 #
-# FOUR OF THE BRIEF'S PERMISSIONS ARE NOT HERE AND CANNOT BE:
+# FOUR OF THE BRIEF'S PERMISSIONS ARE NOT HERE:
 #   - view incoming conferences   (declared by ritrovo_access)
 #   - view curated conferences    (declared by ritrovo_access)
 #   - edit conferences            (declared by ritrovo_access)
 #   - publish conferences         (declared by ritrovo_access)
-# `tap_perm` is not dispatched at the pinned release. `FRICTION.md`,
-# `G-PERM-TAP-NOT-DISPATCHED`. The editor role's file explains the substitution
+# `tap_perm` was not dispatched when this file was written (`FRICTION.md`,
+# `G-PERM-TAP-NOT-DISPATCHED`); it has been since 0.103.0, and listing them is
+# STATUS row 35.2's work, not done. The editor role's file explains the substitution
 # in full; the short version is that `edit any content` is the editorial signal
 # `ritrovo_access` reads instead.
 #

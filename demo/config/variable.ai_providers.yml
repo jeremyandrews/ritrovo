@@ -8,9 +8,21 @@
 # NO KEY IS HERE, OR ANYWHERE IN THIS REPOSITORY. `api_key_env` is the NAME of
 # an environment variable the kernel reads when it makes a call, and the value
 # is never stored. docker-compose.demo.yml passes both through to the kernel,
-# empty by default; docs/AI.md says how to set them. With neither set, every AI
-# feature degrades without an error page, and the provider screen says
-# "(not set)".
+# empty by default; docs/AI.md says how to set them.
+#
+# BOTH SHIP SWITCHED OFF (`enabled: false`). The kernel sends a request to an
+# enabled provider whether or not its key is set: it checks `enabled` and
+# nothing else (`crates/kernel/src/services/ai_provider.rs:1114-1117`), resolves
+# the key afterwards and sends the request without one (:1121,
+# G-AI-REQUESTS-SENT-WITHOUT-A-KEY). A provider entry has no "only when its key
+# is set" setting. So a demo started without keys asks no provider anything:
+# chat, the search AI stages and AI Assist answer without a provider, the
+# similar-conferences page is empty, and the provider screen says "(not set)".
+# To use AI, set the key and switch the provider on at
+# /admin/system/ai-providers (docs/AI.md). The kernel still queues an
+# embedding job on every save while no provider is usable
+# (G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER); with the providers off, none of those
+# jobs sends anything.
 #
 # The Anthropic `base_url` ends in `/v1` because the kernel appends `/messages`
 # to it (`crates/kernel/src/host/ai.rs`, `build_anthropic_request`).
@@ -34,7 +46,7 @@ value:
   - operation: chat
     model: claude-haiku-5-5
   rate_limit_rpm: 30
-  enabled: true
+  enabled: false
 - id: 0193a5a0-0005-7000-8000-000000000002
   label: OpenAI
   protocol: open_ai_compatible
@@ -44,4 +56,4 @@ value:
   - operation: embedding
     model: text-embedding-3-small
   rate_limit_rpm: 60
-  enabled: true
+  enabled: false

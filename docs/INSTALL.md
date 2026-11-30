@@ -21,7 +21,7 @@ image rather than a release, because no release carried what Ritrovo needed
 (`kernel-release.toml`):
 
 <!-- kernel-release:begin image -->
-    ghcr.io/jeremyandrews/trovato:nightly-3a3572d
+    ghcr.io/jeremyandrews/trovato:nightly-a611404
 <!-- kernel-release:end image -->
 
 It then completes the installer over HTTP, imports the tutorial config set,
@@ -83,7 +83,7 @@ just has fewer conferences in it than it will have. `serve-demo.sh` waits for th
 <!-- kernel-release:begin api -->
 Each plugin declares `api_version = "0.106"` in its `.info.toml`, matching the
 `KERNEL_API_VERSION` of (0, 106) at the commit the SDK is pinned to,
-`3a3572d3a2c2605a5606ba55adedb8432d077d08` (Trovato 0.106.0).
+`a611404df9dfeeafe7370baf21d2d0feef0d1c85` (Trovato 0.106.0).
 <!-- kernel-release:end api -->
 
 That value lives in the manifest, not the compiled `.wasm`, and the kernel reads
@@ -159,35 +159,36 @@ export UPLOADS_DIR="/var/tmp/ritrovo-uploads"
 #    (admin password minimum is 12 characters, not the 8 INSTALL.md claims).
 ./target/release/trovato
 
-# 5. Import the config set BEFORE enabling the plugins — see the note below.
-./target/release/trovato config import docs/tutorial/config --dry-run
-./target/release/trovato config import docs/tutorial/config
+# 5. Import Ritrovo's configuration set BEFORE enabling the plugins — see the
+#    note below. It is the only copy: Trovato's tutorial imports this same
+#    directory (`docs/tutorial/config` was deleted from the kernel in f3daf40).
+./target/release/trovato config import $RITROVO/demo/config --dry-run
+./target/release/trovato config import $RITROVO/demo/config
 
 # 6. Enable the six plugins. They install automatically but stay disabled,
 #    because each declares default_enabled = false.
-for p in ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_notify ritrovo_translate; do
+for p in ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritrovo_notify ritrovo_translate; do
     ./target/release/trovato plugin enable $p
 done
 
-# 7. Restart, then drain the import queue. There is no internal scheduler, and
-#    the worker handles 100 batches per run, so one cron call is not enough:
-#    repeat until the queue is empty or the site has no upcoming conferences.
+# 7. Restart. The kernel runs cron on its own timer (every 300 seconds by
+#    default; `cron_interval_secs` on the cron report, or the CRON_INTERVAL_SECS
+#    environment variable, where 0 turns it off), and each run drains at most
+#    100 import batches. To drain the first import faster, call cron yourself
+#    until the queue is empty:
 curl -X POST http://localhost:3000/cron/$CRON_KEY
 
-# 8. Italian seed content, imported as its own set.
-./target/release/trovato config import docs/tutorial/config/seed-italian
-
-# 9. Ritrovo's own two-file config set: the front page, and the Italian aliases
-#    stored the way the language middleware asks for them. See demo/config/README.md.
-./target/release/trovato config import $RITROVO/demo/config
+# 8. The seeded content: Ritrovo's speakers, pages and welcome page, then the
+#    Italian translations, each its own import because import does not recurse.
+./target/release/trovato config import $RITROVO/demo/config/seed-content
+./target/release/trovato config import $RITROVO/demo/config/seed-italian
 ```
 
-Step 9 is what the tutorial does by hand at `/admin/config/site`. The kernel
-renders a front page in place only when it names an item, and redirects for any
-other path. Since A9 the demo's front page is the welcome page item in
-`demo/config/seed-content`, so `/` renders Ritrovo's `page--front.html` once that
-seed is imported (`scripts/demo-bootstrap.sh` does it); until then `/` shows the
-kernel's promoted listing.
+The front page is `variable.site_front_page.yml` in the configuration set: the
+welcome page item in `demo/config/seed-content`, so `/` renders Ritrovo's
+`page--front.html` once that seed is imported; until then `/` shows the
+kernel's promoted listing. The kernel serves the configured front page in place,
+whatever local path it names (`crates/kernel/src/routes/front.rs`, `dispatch`).
 
 ### Checking the install
 
@@ -225,35 +226,18 @@ imports them. The reasoning is in `demo/config/README.md`.
 
 ## Templates and static assets
 
-Nine template files under `docs/tutorial/templates` are Trovato's, not Ritrovo's:
-`page--front.html`, two item templates, and the six gather templates that give
-the conference and speaker listings their card layout. They are the tutorial's
-own assets and they layer over the kernel's `templates/` by the same search-path
-mechanism as everything else. `ritrovo.css` under `docs/tutorial/static` is the
-only asset this repository authored.
+Every template under `docs/tutorial/templates` is Ritrovo's: the page, item,
+gather and tile templates that give the site its layout, layered over the
+kernel's `templates/` by the same search-path mechanism as everything else.
+`ritrovo.css` under `docs/tutorial/static` is the stylesheet.
 
-**They are vendored here, copied from the release.** This is the one thing the
-container demo forced a decision on, so the reasoning is written down rather than
-left in the compose file.
-
-The released image ships `templates/`, `static/` and `docs/tutorial/config/`, and
-stops there — `docs/tutorial/templates` is not in it. A demo that runs on the
-image alone therefore has to get those nine files from somewhere, and there were
-three somewheres:
-
-| | |
-|---|---|
-| mount them from a Trovato checkout | rejected: it reintroduces the checkout the demo exists to do without |
-| fetch the release tarball at start-up | rejected: it adds a network failure mode between a stranger and their first look, and the demo already has to pull four images |
-| copy them into this repository | chosen |
-
-Earlier revisions of this file argued the opposite — that referencing them in
-place from a Trovato checkout beat "keeping a duplicate in sync for no gain". The
-gain is what changed: a stranger with only Docker can now see Ritrovo work. The
-cost is the copy going stale, and it is paid rather than hoped away:
-`scripts/check-tutorial-templates.sh` diffs the vendored files against
-`docs/tutorial/templates` in the Trovato release the demo runs, and CI fails on a
-difference. `--update` takes the release's version.
+Some of them started as copies of the Trovato tutorial's own templates, vendored
+so a demo running on the kernel image alone needed nothing but Docker, and
+`scripts/check-tutorial-templates.sh` held the copies to the pinned kernel. The
+direction has since flipped: Trovato's tutorial now mounts this repository and
+reads these templates (`TEMPLATES_DIR=/app/templates:/ritrovo/docs/tutorial/templates`,
+Part 2 of the tutorial), and no kernel file is the source of any of them, so
+there is nothing left to diff and the script is gone (A18).
 
 The overlay itself is still plugins and nothing else. These files sit in
 `docs/`, on `TEMPLATES_DIR`, where a reader can see whose they are.

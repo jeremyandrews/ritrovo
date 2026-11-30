@@ -60,7 +60,7 @@
 //! that would refuse them, which is the rule this design exists to keep.
 
 use trovato_sdk::host;
-use trovato_sdk::types::{ApiRequest, ApiResponse};
+use trovato_sdk::types::{ApiRequest, ApiResponse, LIVE_STAGE_UUID};
 
 use crate::web;
 
@@ -177,7 +177,7 @@ fn write(request: &ApiRequest, subscribing: bool) -> ApiResponse {
     }
 
     // Resolve the title first, which is also the existence and eligibility
-    // check: a member may only subscribe to a published conference. Without it
+    // check: a member may only subscribe to a published conference on Live. Without it
     // this endpoint would accept any uuid, and a row naming an item the member
     // cannot see would put its title on their list the day it was published.
     let Some(title) = conference_title(&item_id) else {
@@ -251,8 +251,9 @@ fn refused() -> ApiResponse {
 /// Every conference this member subscribes to, newest first.
 ///
 /// Joined to `item` so the list reads as conference names rather than uuids,
-/// and filtered to published conferences so a withdrawn one leaves the list
-/// rather than sitting on it as a dead link. The row stays in the table: the
+/// and filtered to published conferences on Live so a withdrawn one, or one an
+/// editor pulled back to an internal stage, leaves the list rather than naming
+/// a conference the member may not see. The row stays in the table: the
 /// kernel's cascade is what removes it when the item is really deleted, and a
 /// conference pulled back to an internal stage may well come back.
 fn list(user_id: &str) -> Vec<Row> {
@@ -261,8 +262,12 @@ fn list(user_id: &str) -> Vec<Row> {
          FROM user_subscriptions s \
          JOIN item i ON i.id = s.item_id \
          WHERE s.user_id = $1::uuid AND i.type = 'conference' AND i.status = 1 \
+           AND i.stage_id = $2::uuid \
          ORDER BY s.created DESC",
-        &[serde_json::json!(user_id)],
+        &[
+            serde_json::json!(user_id),
+            serde_json::json!(LIVE_STAGE_UUID),
+        ],
     ) {
         Ok(raw) => raw,
         Err(code) => {
@@ -287,12 +292,18 @@ fn list(user_id: &str) -> Vec<Row> {
         .collect()
 }
 
-/// The title of a published conference, or `None` when there is no such thing.
+/// The title of a published conference on Live, or `None` when there is no
+/// such thing. Incoming and Curated conferences are published and are not
+/// Live: a member cannot see one, so this answers as if it did not exist.
 fn conference_title(item_id: &str) -> Option<String> {
     let raw = host::query_raw(
         "SELECT title FROM item \
-         WHERE id = $1::uuid AND type = 'conference' AND status = 1",
-        &[serde_json::json!(item_id)],
+         WHERE id = $1::uuid AND type = 'conference' AND status = 1 \
+           AND stage_id = $2::uuid",
+        &[
+            serde_json::json!(item_id),
+            serde_json::json!(LIVE_STAGE_UUID),
+        ],
     )
     .ok()?;
 

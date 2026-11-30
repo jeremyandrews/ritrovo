@@ -11,7 +11,6 @@
 #                                       block
 #   plugins/*/*.info.toml               api_version, the major.minor of version
 #   docker-compose.demo.yml             the kernel image tag, on both services
-#   scripts/check-tutorial-templates.sh RELEASE, the git tag
 #   README.md, docs/INSTALL.md          the kernel-release marker blocks
 #
 # demo/checks/tests/demo_wiring.rs checks every one of them against
@@ -40,8 +39,8 @@
 # multi-arch image the kernel's Docker Publish workflow pushes for every `main`
 # commit (`nightly-<7-char sha>`); `version` is then the kernel's workspace
 # version at that commit, which is what `KERNEL_API_VERSION` is read from, and
-# there is no release tag, so the tutorial templates are diffed against the
-# commit itself. `--set-version` removes the `image` field again.
+# there is no release tag, so the docs name the commit itself. `--set-version`
+# removes the `image` field again.
 
 set -euo pipefail
 
@@ -281,8 +280,8 @@ minor="${version#*.}"
 minor="${minor%%.*}"
 api="$major.$minor"
 api_pair="($major, $minor)"
-# `source` is the git ref the tutorial templates are diffed against and the one
-# the docs name: the release tag, or for a nightly pin the commit itself.
+# `source` is the git ref the docs name: the release tag, or for a nightly pin
+# the commit itself.
 if [ -n "$image_tag" ]; then
     case "$image_tag" in
         nightly-[0-9a-f]*) ;;
@@ -349,9 +348,6 @@ done
 
 sub "$ROOT/docker-compose.demo.yml" "image: $IMAGE_REPO:" \
     "s|image: $IMAGE_REPO:.*\$|image: $image|"
-
-sub "$ROOT/scripts/check-tutorial-templates.sh" '^RELEASE=' \
-    "s|^RELEASE=\".*\"\$|RELEASE=\"$source\"|"
 
 if [ -n "$image_tag" ]; then
     cat > "$work/readme-pin" <<EOF

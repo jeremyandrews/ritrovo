@@ -4,19 +4,17 @@
 # compared against it; see demo/config/README.md.
 #
 # Three of the brief's fields are not here, or not here as the brief writes them,
-# and each is a kernel limit rather than a decision:
+# and each was a kernel limit when it was written:
 #
-#   topics    The brief calls for a multi-value category reference. The kernel
-#             has no field kind for one: FieldType is Text, TextLong, Integer,
-#             Float, Boolean, RecordReference, File, Date, Email, Compound,
-#             Blocks, PageBuilder, and none of them is taxonomic. The value is
-#             still written, read and queried — it is a JSONB array of tag uuids
-#             under `field_topics`, which is exactly what the gathers'
-#             has_tag_or_descendants filter matches — but it is DELIBERATELY not
-#             declared here. Declaring it as Text would put a single-line text
-#             widget on the edit form over a JSON array, and saving that form
-#             would replace the array with a string, which is worse than the
-#             field being invisible. G-NO-CATEGORY-REFERENCE-FIELD-KIND.
+#   topics    The brief calls for a multi-value category reference. When this
+#             file was written the kernel had no field kind for one
+#             (G-NO-CATEGORY-REFERENCE-FIELD-KIND); it has had
+#             CategoryReference(category), with a tag picker on its forms, since
+#             Trovato 8e810b0 (B72.3, crates/plugin-sdk/src/types.rs). The value
+#             is written, read and queried — a JSONB array of tag uuids under
+#             `field_topics`, which is what the gathers' has_tag_or_descendants
+#             filter matches — and is still not declared here: declaring it with
+#             the new kind is STATUS row 29.1, buildable and not built.
 #
 #   logo      Declared, but optional. The brief makes it required on the Live
 #             stage; imports land on Live and the importer has no logos, so

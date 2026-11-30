@@ -1,0 +1,31 @@
+{# The front page's upcoming conferences (tile front_upcoming), as cards.
+
+   A `gather_query` tile over `ritrovo.upcoming_conferences`, rendered by the
+   kernel on the server as the viewer, in the page's language, with the first
+   `items` rows of the gather (Trovato `crates/kernel/src/services/tile.rs`,
+   `render_gather_tile`). It used to be a `custom_html` tile whose body
+   ritrovo_importer's cron wrote from SQL, one body for every language, so a
+   card on /it/ linked the English page.
+
+   Each card links `row.url`, the address the kernel gives every item gather
+   row: the item's alias when it has one, `/item/{id}` otherwise, with the
+   language prefix on a page in another language (`gather_service.rs`
+   `resolve_row_urls`, `models/url_alias.rs` `canonical_urls_for_ids`).
+
+   Context: `tile`, `rows`, `empty_text`, `more_url`, `page_root`. #}
+<div class="front-upcoming">
+{% for row in rows %}
+    {% set starts = row.fields.field_start_date | default(value="") %}
+    {% set ends = row.fields.field_end_date | default(value="") %}
+    {% set city = row.fields.field_city | default(value="") %}
+    {% set country = row.fields.field_country | default(value="") %}
+    {% set language = row.fields.field_language | default(value="") | lower %}
+    <article class="front-card"><h3 class="front-card__title"><a href="{{ row.url }}">{{ row.title }}</a></h3>
+        <p class="front-card__meta"><span class="front-card__dates">{{ starts }}{% if ends and ends != starts %} &ndash; {{ ends }}{% endif %}</span>
+        <span class="front-card__place">{{ city }}{% if city and country %}, {% endif %}{{ country }}</span>
+        {% if language | length == 2 %}<span class="lang-badge" lang="{{ language }}">{{ language | upper }}</span>{% endif %}</p></article>
+{% else %}
+    <p class="tile-list__empty">{{ empty_text | default(value="No upcoming conferences yet.") }}</p>
+{% endfor %}
+</div>
+{% if more_url %}<p class="tile-more"><a href="{{ more_url }}">Every upcoming conference &rarr;</a></p>{% endif %}

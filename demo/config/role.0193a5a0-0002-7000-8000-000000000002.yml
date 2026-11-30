@@ -8,12 +8,14 @@
 # authoritative, so removing a line here revokes that permission on the next
 # import.
 #
-# THREE OF THE BRIEF'S PERMISSIONS ARE NOT HERE AND CANNOT BE:
+# THREE OF THE BRIEF'S PERMISSIONS ARE NOT HERE:
 #   - view incoming conferences   (declared by ritrovo_access)
 #   - view curated conferences    (declared by ritrovo_access)
 #   - edit conferences            (declared by ritrovo_access)
-# `tap_perm` is not dispatched at the pinned release, so no role can hold a
-# plugin's permission. `FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`.
+# When this file was written `tap_perm` was not dispatched, so no role could
+# hold a plugin's permission (`FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`). The
+# kernel has dispatched it at boot since 0.103.0, so they can be granted now;
+# listing them here is STATUS row 35.2's work and not done.
 #
 # WHAT STANDS IN FOR THEM: `edit any content`, a kernel permission, is this
 # role's editorial signal. `ritrovo_access` treats it as equivalent to
@@ -21,8 +23,8 @@
 # /admin/content/editorial is gated on it. That is a deliberate, documented
 # substitution, not an accident, and it is coarser than the brief asks for:
 # `edit any content` is site-wide, so an editor can edit any item type, not
-# only a conference. The moment the kernel dispatches `tap_perm`, the four
-# permissions above can be listed here and the substitution can be dropped;
+# only a conference. With `tap_perm` dispatched, the permissions above can be
+# listed here and the substitution dropped;
 # `ritrovo_access` already declares them and already prefers them when present.
 #
 # THE MODERATION QUEUE IS THIS ROLE'S, AS OF 0.103.0.

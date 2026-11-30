@@ -293,6 +293,7 @@ mod tests {
             created: 0,
             changed,
             language: None,
+            comment_mode: None,
         }
     }
 

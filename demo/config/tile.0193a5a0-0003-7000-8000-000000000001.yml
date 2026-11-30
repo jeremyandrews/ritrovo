@@ -1,10 +1,10 @@
 # Conferences This Month (machine_name: conferences_this_month), sidebar.
 #
-# The tutorial set made this a gather_query tile, and the kernel renders a
-# gather_query tile as an empty <div data-query-id> that nothing fills
-# (FRICTION.md, G-TILE-GATHER-QUERY-RENDERS-NOTHING, still open). So it is a
-# custom_html tile, the one type the kernel renders, and the body below is a
-# placeholder: ritrovo_importer's cron rewrites it from the Live conferences
+# The tutorial set made this a gather_query tile, which the kernel rendered as
+# an empty <div data-query-id> when this was built (FRICTION.md,
+# G-TILE-GATHER-QUERY-RENDERS-NOTHING; fixed at Trovato 62cfe45, B74.3, and
+# moving this tile back is STATUS row D12). So it is a custom_html tile, and the
+# body below is a placeholder: ritrovo_importer's cron rewrites it from the Live conferences
 # starting this calendar month (plugins/ritrovo_importer/src/tiles.rs). Placement,
 # weight and visibility stay here and in /admin/structure/tiles.
 #

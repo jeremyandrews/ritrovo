@@ -20,10 +20,10 @@
 # entry is where the kernel writes the generated Pagefind search index, so it has
 # to be a writable volume. Both other entries are read-only mounts.
 #
-# TEMPLATES_DIR points at templates vendored into this repository from the Trovato
-# release. They are Trovato's own tutorial assets and the image does not ship
-# them; the tradeoff, and why they are copied rather than fetched, is written up
-# in docs/INSTALL.md under "Templates and static assets".
+# TEMPLATES_DIR layers Ritrovo's own templates, docs/tutorial/templates, over the
+# kernel's. They are this repository's: Trovato's tutorial mounts them from here,
+# and the image does not ship them. docs/INSTALL.md, "Templates and static
+# assets", has the history.
 #
 # To throw it all away:  docker compose -f docker-compose.demo.yml down -v
 
@@ -104,6 +104,10 @@ services:
   # before building, so a container running as root cannot leave root-owned
   # artifacts in the host checkout. target/ and the cargo registry live on volumes
   # too, so the second run of this demo is fast.
+  #
+  # Cargo.lock is staged with the sources, so the demo builds the same
+  # dependency versions CI builds and tests; without it Cargo would resolve the
+  # newest compatible versions on every fresh volume.
   plugin-builder:
     image: rust:1-bookworm
     working_dir: /build/src
@@ -120,7 +124,7 @@ services:
       - |
         echo "==> staging sources (the checkout is read-only)"
         rm -rf /build/src && mkdir -p /build/src
-        cp -R /src/Cargo.toml /src/rust-toolchain.toml /src/plugins /src/demo /src/scripts /build/src/
+        cp -R /src/Cargo.toml /src/Cargo.lock /src/rust-toolchain.toml /src/plugins /src/demo /src/scripts /build/src/
         echo "==> cargo build --target wasm32-wasip1 --release"
         cd /build/src && cargo build --target wasm32-wasip1 --release
         echo "==> assembling the overlay"
@@ -128,7 +132,7 @@ services:
         ls -la /overlay/plugins
 
   trovato:
-    image: ghcr.io/jeremyandrews/trovato:nightly-3a3572d
+    image: ghcr.io/jeremyandrews/trovato:nightly-a611404
     depends_on:
       postgres:
         condition: service_healthy
@@ -159,9 +163,12 @@ services:
       retries: 60
       start_period: 30s
 
-  # There is no scheduler in the kernel. This is it.
+  # The cron poker. The kernel runs cron on its own timer (every 300 seconds by
+  # default, CRON_INTERVAL_SECS to change it, 0 to turn it off), which drains
+  # the first import's thousands of batches 100 at a time; this calls the cron
+  # route every few seconds until the queue is empty, then once a minute.
   cron:
-    image: ghcr.io/jeremyandrews/trovato:nightly-3a3572d
+    image: ghcr.io/jeremyandrews/trovato:nightly-a611404
     depends_on:
       trovato:
         condition: service_started

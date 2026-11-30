@@ -687,8 +687,8 @@ fn importer_config() -> ApiResponse {
          <dt>Failed batches</dt><dd>{failed_batches}</dd>\n\
          <dt>Minimum interval between runs</dt><dd>{interval} seconds</dd>\n\
          </dl>\n\
-         <p>Imports run from cron. There is no internal scheduler, so this only \
-         advances when something calls the cron route.</p>\n",
+         <p>Imports run from cron: the kernel's own timer (every 300 seconds unless \
+         the site sets another interval) or a call to the cron route.</p>\n",
         last = escape_html(&last_import),
         per_cycle = TOPICS_PER_CYCLE,
         total_topics = TOPICS.len(),

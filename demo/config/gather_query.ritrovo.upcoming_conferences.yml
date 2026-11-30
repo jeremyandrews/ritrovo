@@ -50,6 +50,9 @@ definition:
   - direction: asc
     field: fields.field_start_date
     nulls: null
+  - direction: asc
+    field: title
+    nulls: null
   stage_aware: true
 display:
   canonical_url: /conferences

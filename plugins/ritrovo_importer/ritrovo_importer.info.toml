@@ -39,6 +39,8 @@ host_interfaces = ["db", "http", "logging", "queue", "user-api"]
 # names each comment's author, and `users` is a table no plugin may read.
 user_directory = true
 
-# Uses the raw-SQL host functions (query-raw/execute-raw). WASM-2 field
-# (declared now, enforced later); inert under WASM-1.
+# Uses the raw-SQL host functions (query-raw/execute-raw). Enforced: the kernel
+# refuses both calls to a plugin that does not declare this
+# (crates/kernel/src/plugin/db_policy.rs, `check_raw_sql`, called from
+# crates/kernel/src/host/db.rs).
 raw_sql = true

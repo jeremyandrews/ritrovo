@@ -467,10 +467,11 @@ for page in "/about:confs.tech" "/data-sources:confs.tech" "/privacy:cookie" "/c
 done
 
 head_ "the front page and its tiles"
-# The tiles are custom_html tiles whose bodies ritrovo_importer's cron renders
-# from SQL (plugins/ritrovo_importer/src/tiles.rs), because the kernel's
-# gather_query tile renders nothing (G-TILE-GATHER-QUERY-RENDERS-NOTHING). Each is
-# held to the same query run here against Postgres: right rows, right count.
+# front_upcoming is a kernel gather_query tile, rendered per request in the
+# page's language. The sidebar tiles are custom_html tiles whose bodies
+# ritrovo_importer's cron renders from SQL (plugins/ritrovo_importer/src/tiles.rs),
+# until STATUS row D12 moves them. Each is held to the same query run here
+# against Postgres: right rows, right count.
 LIVE_STAGE="0193a5a0-0000-7000-8000-000000000001"
 WELCOME="7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06"
 front_page="$(curl -s "$BASE/" | tr '\n' ' ')"
@@ -497,14 +498,35 @@ fi
 
 upcoming_ids="$(sql "select string_agg(id::text, ',' order by fields->>'field_start_date', title) from (select id, title, fields from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and fields->>'field_start_date' >= to_char(current_date,'YYYY-MM-DD') order by fields->>'field_start_date', title limit 6) s")"
 upcoming_tile="$(tile_html front_upcoming "$front_page")"
+upcoming_tile_it="$(tile_html front_upcoming "$italian_front")"
+# The first card's link: the kernel's address for the item, which is the alias
+# it prefers for the page's language (one in that language first, then the
+# newest), else /item/{id}, and on /it/ that address with the /it prefix, so an
+# Italian visitor lands on the Italian page of the same conference
+# (crates/kernel/src/models/url_alias.rs, canonical_aliases_for_stages and
+# canonical_urls_for_ids).
+# The template writes each `/` in an attribute as `&#x2F;` (Tera's escaping),
+# which a browser reads as `/`; so does this.
+first_card_href() { printf '%s' "$1" | grep -o 'class="front-card__title"><a href="[^"]*"' | head -n 1 | sed -e 's/.*href="\([^"]*\)"/\1/' -e 's|&#x2F;|/|g'; }
 if [ -n "$upcoming_ids" ]; then
     want="$(printf '%s' "$upcoming_ids" | tr ',' '\n' | grep -c .)"
     have="$(count_in 'class="front-card"' "$upcoming_tile")"
+    have_it="$(count_in 'class="front-card"' "$upcoming_tile_it")"
     first="${upcoming_ids%%,*}"
-    if [ "$have" = "$want" ] && [[ "$upcoming_tile" == *"/item/$first\""* ]]; then
-        ok "front page: upcoming conferences shows the next $have, starting with /item/$first"
+    card_url() { sql "select coalesce((select alias from url_alias where source='/item/$first' and stage_id='$LIVE_STAGE' order by (language='$1') desc, created desc, id desc limit 1), '/item/$first')"; }
+    first_url="$(card_url en)"
+    first_url_it="/it$(card_url it)"
+    href="$(first_card_href "$upcoming_tile")"
+    href_it="$(first_card_href "$upcoming_tile_it")"
+    if [ "$have" = "$want" ] && [ "$href" = "$first_url" ]; then
+        ok "front page: upcoming conferences shows the next $have, starting with $first_url"
     else
-        bad "front page: upcoming conferences shows $have card(s), want $want starting with /item/$first"
+        bad "front page: upcoming conferences shows $have card(s) starting with ${href:-nothing}, want $want starting with $first_url"
+    fi
+    if [ "$have_it" = "$want" ] && [ "$href_it" = "$first_url_it" ] && [ "$(code "$href_it")" = "200" ]; then
+        ok "/it/: the upcoming conference cards link the Italian page, first $href_it"
+    else
+        bad "/it/: the first upcoming conference card links ${href_it:-nothing} ($have_it card(s)), want $want starting with $first_url_it"
     fi
 else
     note "skipped the upcoming-conferences comparison: no database access"

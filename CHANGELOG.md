@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Pin Trovato `main` `a611404` (image `nightly-a611404`, 0.106.0), past trovato PRs 371 and 372 ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- Remove `scripts/check-tutorial-templates.sh` and its CI and Kernel main jobs: Ritrovo owns every tutorial template, and the kernel's configuration copy is gone ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- Commit `Cargo.lock`; the one-command demo builds its plugins from it ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- `verify-demo.sh`: the first card on `/it/` must link the Italian address of the first upcoming conference ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- Correct stale comments and docs: the kernel's cron timer, `CategoryReference`, `gather_query` tiles, `raw_sql`, `tap_perm` in the role files, the front page redirect, the kernel's configuration copy, `allow_user_registration`, the hand install recipe ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- `ritrovo_forms`: the submit form asks for "an end date" ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- **behavior change** `ritrovo_notify`: a conference that is not on Live cannot be subscribed to and leaves the subscriptions list ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- **behavior change** The front page's conference cards are a kernel `gather_query` tile; cards, listings and speaker links keep the visitor's language ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- **behavior change** AI providers ship switched off; switch one on at `/admin/system/ai-providers` after setting its key ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+- Host harness routes like the kernel's server: its alias fallback and `scope_theme` layer ([#41](https://github.com/jeremyandrews/ritrovo/pull/41))
+
 - **Ritrovo runs on Trovato `main` `3a3572d` (A17b).** The pin moves from `e2877ad` (0.107.0) to `3a3572d` (0.106.0), image `nightly-3a3572d`, the newest kernel `main` commit whose kernel CI is green, with `scripts/sync-kernel-release.sh --set-nightly 3a3572d`. The `Kernel main` workflow had been red on it (#37). The root causes:
   - **The kernel's version went down.** Trovato `61f72a13` ("Trovato 0.105.0") renumbered the workspace from 0.107.0, and `main` is now 0.106.0, so `KERNEL_API_VERSION` is `(0, 106)` and the kernel refuses every plugin declaring `api_version = "0.107"` at load (`crates/kernel/src/plugin/info_parser.rs:922`). The sync script already derives the manifests from the pinned kernel's own workspace version, so the sync writes `0.106`. New guard: `the_pinned_kernel_accepts_every_plugin_manifest` in `demo/checks/tests/demo_wiring.rs` holds `kernel-release.toml` to the compiled kernel's `KERNEL_API_VERSION` and runs the kernel's own `check_api_compatibility` on every manifest, so a renumber fails `cargo test`, not the demo. `demo/checks` takes `trovato-kernel` as a dev-dependency for it.
   - **An SDK signature change.** Trovato `99f7a68` (BG10, migrations under one advisory lock) changed `plugin::migration::get_applied_migrations` from `&PgPool` to `&mut PgConnection`. The shared host helper `applied_migrations` (`tests/host/mod.rs`) now acquires a connection. This was every E0308 in the host suites, and the only clippy failure.

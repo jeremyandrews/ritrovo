@@ -30,11 +30,12 @@ const IMAGE_REPO: &str = "ghcr.io/jeremyandrews/trovato";
 
 /// Every template on the demo's `TEMPLATES_DIR` search path.
 ///
-/// Some are vendored from the Trovato release and some are Ritrovo's own;
-/// `scripts/check-tutorial-templates.sh` holds the first kind to the release and
-/// names the second kind as owned. This list is what must EXIST, either way: a
-/// gather whose template is missing falls back to the kernel's generic table,
-/// which prints every column of every row including `search_vector`.
+/// Every one is Ritrovo's own: the kernel's tutorial mounts this repository's
+/// `docs/tutorial/templates` (`TEMPLATES_DIR=/app/templates:/ritrovo/docs/tutorial/templates`
+/// in its Part 2), so nothing flows from Trovato to here any more. This list is
+/// what must EXIST: a gather whose template is missing falls back to the
+/// kernel's generic table, which prints every column of every row including
+/// `search_vector`.
 const TUTORIAL_TEMPLATES: &[&str] = &[
     "page.html",
     "page--front.html",
@@ -43,6 +44,7 @@ const TUTORIAL_TEMPLATES: &[&str] = &[
     "elements/item--conference.html",
     "elements/item--page.html",
     "elements/item--speaker.html",
+    "elements/tile--gather_query--front_upcoming.html",
     "includes/topics.html",
     "gather/includes/conf-card.html",
     "gather/query--ritrovo.all_speakers.html",
@@ -760,15 +762,6 @@ fn kernel_release_is_named_consistently() {
         );
     }
 
-    let declaration = format!("RELEASE=\"{}\"", release.source());
-    assert!(
-        read("scripts/check-tutorial-templates.sh")
-            .lines()
-            .any(|line| line == declaration),
-        "scripts/check-tutorial-templates.sh must diff the vendored templates \
-         against the same release the demo runs ({declaration}); {fix}"
-    );
-
     // The documentation, block by block rather than "the string appears
     // somewhere in the file". A dated sentence about a release the pin has since
     // moved past is history and is correct forever; only what is inside the
@@ -809,7 +802,6 @@ fn demo_scripts_are_executable() {
             "scripts/demo-bootstrap.sh",
             "scripts/demo-cron.sh",
             "scripts/verify-demo.sh",
-            "scripts/check-tutorial-templates.sh",
         ] {
             let path = repo_root().join(script);
             let mode = fs::metadata(&path)
@@ -830,6 +822,40 @@ fn compose_runs_the_bootstrap_and_the_cron_poker() {
     for script in ["demo-bootstrap.sh", "demo-cron.sh"] {
         assert!(compose.contains(script), "{COMPOSE} never runs {script}");
     }
+}
+
+/// The demo's plugin builder compiles from a copy of the sources, and that copy
+/// carries the committed `Cargo.lock`. Without it Cargo resolves the newest
+/// compatible version of every dependency on each fresh volume, so the demo
+/// could run plugins built against versions CI never built or tested.
+#[test]
+fn the_demo_builds_the_plugins_from_the_committed_lockfile() {
+    let compose = read(COMPOSE);
+    let staging: Vec<&str> = compose
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("cp ") && line.ends_with("/build/src/"))
+        .collect();
+    assert_eq!(
+        staging.len(),
+        1,
+        "{COMPOSE} should stage the sources into /build/src with one cp: {staging:?}"
+    );
+    assert!(
+        staging[0]
+            .split_whitespace()
+            .any(|arg| arg == "/src/Cargo.lock"),
+        "{COMPOSE} stages the sources without Cargo.lock: {}",
+        staging[0]
+    );
+    assert!(
+        compose.contains("cd /build/src && cargo build --target wasm32-wasip1 --release"),
+        "{COMPOSE} no longer builds the plugins in the staged copy"
+    );
+    assert!(
+        fs::metadata(repo_root().join("Cargo.lock")).is_ok(),
+        "Cargo.lock is not committed"
+    );
 }
 
 /// The contract names the API the pinned kernel actually serves, and the kernel
@@ -869,4 +895,36 @@ fn the_pinned_kernel_accepts_every_plugin_manifest() {
              tested against; {fix}"
         );
     }
+}
+
+/// On `/it/`, the first upcoming conference card must link the Italian page of
+/// the conference Postgres says comes first, not merely some `/it/` address
+/// that answers 200: a card linking another conference, or `/it/` itself,
+/// would pass a prefix test.
+#[test]
+fn verify_demo_ties_the_italian_front_card_to_the_first_conference() {
+    let script = read("scripts/verify-demo.sh");
+    let start = script
+        .find("upcoming_ids=")
+        .expect("no upcoming conferences check");
+    let section = &script[start..];
+    let section = &section[..section
+        .find("check_list_tile()")
+        .expect("no list tile checks after the upcoming conferences check")];
+    assert!(
+        section.contains("first_url_it=\"/it$(card_url it)\""),
+        "the Italian card's expected address is not the first conference's Italian address:\n{section}"
+    );
+    assert!(
+        section.contains("source='/item/$first'"),
+        "the expected address is not looked up for the first conference:\n{section}"
+    );
+    assert!(
+        section.contains("[ \"$href_it\" = \"$first_url_it\" ]"),
+        "the Italian card's link is not compared with the expected address:\n{section}"
+    );
+    assert!(
+        !section.contains("\"$href_it\" == /it/*"),
+        "a prefix test passes a card that links the wrong conference:\n{section}"
+    );
 }

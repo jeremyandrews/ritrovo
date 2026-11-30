@@ -10,10 +10,12 @@
 # What it does instead: the next five conferences, soonest first. In a month with
 # five or more conferences that is the same list the brief describes; in a quiet
 # month it reaches past the month end rather than showing an empty tile. The row
-# in docs/ritrovo/STATUS.md stays blocked and names the entry above, and the tile
-# itself renders nothing on this kernel either
-# (G-TILE-GATHER-QUERY-RENDERS-NOTHING), which is why this gather has a canonical
-# url of its own: it can be seen, and verified, through its own route.
+# in docs/ritrovo/STATUS.md stays blocked and names the entry above. The sidebar
+# tile is ritrovo_importer's custom_html tile, built when a gather_query tile
+# rendered nothing (G-TILE-GATHER-QUERY-RENDERS-NOTHING, fixed at Trovato
+# 62cfe45, B74.3; moving the tile is STATUS row D12), which is why this gather
+# has a canonical url of its own: it can be seen, and verified, through its own
+# route.
 query_id: ritrovo.conferences_this_month
 label: Conferences This Month
 description: The next five conferences, soonest first. Bounded by count, not by month; see the file comment.

@@ -1,11 +1,13 @@
 # Ritrovo: Friction Log
 
 Produced by running Ritrovo's six plugins on the kernel they ship against. Since
-A17b that is Trovato `main` at `rev 3a3572d3a2c2605a5606ba55adedb8432d077d08`
+A18 that is Trovato `main` at `rev a611404df9dfeeafe7370baf21d2d0feef0d1c85`
 (workspace version 0.106.0, `KERNEL_API_VERSION (0, 106)`, image
-`ghcr.io/jeremyandrews/trovato:nightly-3a3572d`), the same revision the workspace
-pins for `trovato-sdk`, the test-only `trovato-kernel` and `trovato-mcp`. Entries
-marked **FIXED at main 3a3572d** and the A17b paragraph below cite that revision.
+`ghcr.io/jeremyandrews/trovato:nightly-a611404`), the same revision the workspace
+pins for `trovato-sdk`, the test-only `trovato-kernel` and `trovato-mcp`. The A18
+paragraph below and the entries it adds cite that revision. Entries
+marked **FIXED at main 3a3572d** and the A17b paragraph below cite
+`3a3572d3a2c2605a5606ba55adedb8432d077d08`.
 Entries written in A13 cite `e2877ad35a19a54f44663bfb735d250c252b6ad9`. Entries written
 from A11 through A9b cite `main` at `rev 81290cc862b2c8302bc0a99d270f2571405c51ef`,
 and their `file:line` evidence is at that revision. Entries written before A11 cite Trovato `v0.103.0`, `rev 496b8f113be66102830723c1e2a968cad2ec1e0d`,
@@ -149,6 +151,24 @@ entry, `G-CONTENT-TYPE-LIST-EMPTY-AT-THE-CACHE-TTL`, found by running the MCP ho
 test in a loop. The three other breaks the move caused (the migration helper's
 signature, the installer's and the comment form's CSRF and form state) are the
 kernel tightening a contract Ritrovo was not meeting, and are fixed in Ritrovo.
+
+**A18, 2026-11-30, Trovato `main` at `a611404`.** The pin moved from `3a3572d`
+to `a611404` (image `nightly-a611404`, still 0.106.0), past Trovato PR 371
+(`f3daf40`) and PR 372 (`cad74d6`), which fix six Ritrovo forms in the browser and
+delete the kernel's copy of the configuration set and its committed importer.
+The newest `main` commit, `a611404`, was taken: every kernel CI job passed on it
+except Coverage, which ran out of disk on the runner ("No space left on
+device"), as it has on every `main` commit since `cad74d6`. Two entries are
+**FIXED**: `G-TILE-GATHER-QUERY-RENDERS-NOTHING` (Trovato `62cfe45`, B74.3, checked
+by a host test through the front page's conference cards, which are a
+`gather_query` tile now) and `G-NO-CATEGORY-REFERENCE-FIELD-KIND` (Trovato
+`8e810b0`, B72.3, read from the source and not exercised: declaring
+`field_topics` with it is STATUS 29.1). Two new entries, found fixing links and
+the AI configuration: `G-ITEM-REFERENCES-CARRY-NO-URL` and
+`G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`. `G-NO-REQUEST-LANGUAGE` is re-confirmed:
+`ApiRequest` still carries no language
+(`crates/plugin-sdk/src/types.rs:1049-1160`), so the item links on
+`ritrovo_notify`'s subscriptions page keep `/item/{id}` in every language.
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -735,7 +755,18 @@ no caller. The `trans` filter is registered only when the locale service exists
 prints language codes and no words. `demo/config/locale/it.po` carries the strings A8 adds
 for the day this closes.
 
-### G-TILE-GATHER-QUERY-RENDERS-NOTHING: **[Medium, NEW]** `gather_query` and `menu` tiles render an empty placeholder that nothing fills
+### G-TILE-GATHER-QUERY-RENDERS-NOTHING: **[FIXED at main a611404]** `gather_query` and `menu` tiles render an empty placeholder that nothing fills
+
+**Fixed by Trovato `62cfe45` (B74.3), verified 2026-11-30 (A18).** A `gather_query`
+tile renders its gather's first `items` rows on the server, as the viewer and in
+the page's language, through `elements/tile--gather_query[--{machine_name}].html`
+(`crates/kernel/src/services/tile.rs:203-283`). The front page's conference cards
+(`front_upcoming`) are such a tile now, and
+`every_conference_and_speaker_link_keeps_the_visitor_s_language` renders them on
+an English and an Italian page. The four sidebar data tiles are still
+`ritrovo_importer`'s `custom_html` tiles; moving them is STATUS D12. What follows
+is the entry as written.
+
 
 `render_tile` writes `<div class="tile-gather" data-query-id="...">` for a
 `gather_query` tile and `<nav class="tile-menu" data-menu="...">` for a `menu` tile,
@@ -991,7 +1022,17 @@ bootstrap). `verify-demo.sh` follows every main and footer menu link as rendered
 content model lives"), the fixes land in Ritrovo and the kernel keeps a fixture.
 Otherwise correct the three files in the kernel.
 
-### G-NO-CATEGORY-REFERENCE-FIELD-KIND: **[High, NEW]** a taxonomy reference cannot be declared as a field, so the one field the brief's model turns on is invisible to every form
+### G-NO-CATEGORY-REFERENCE-FIELD-KIND: **[FIXED at main a611404]** a taxonomy reference cannot be declared as a field, so the one field the brief's model turns on is invisible to every form
+
+**Fixed by Trovato `8e810b0` (B72.3), read 2026-11-30 (A18) and not exercised.**
+`FieldType::CategoryReference(category)` (`crates/plugin-sdk/src/types.rs:280`),
+a tag picker on the item forms (`crates/kernel/src/content/form.rs:466`) backed by
+an autocomplete endpoint (`crates/kernel/src/routes/api_v1.rs:394`), and resolved
+tags in an item template's context (`crates/kernel/src/routes/item.rs:625-656`).
+Ritrovo's `conference` type still does not declare `field_topics`; declaring it
+with this kind is STATUS 29.1, buildable and not built. What follows is the entry
+as written.
+
 
 `FieldType` has twelve variants and none of them is taxonomic: `Text`, `TextLong`,
 `Integer`, `Float`, `Boolean`, `RecordReference(String)`, `File`, `Date`, `Email`,
@@ -2591,6 +2632,17 @@ budgets are.
 
 ### G-AI-REQUESTS-SENT-WITHOUT-A-KEY: **[Medium, NEW]** with the key variable unset, the kernel still sends every AI request, content and all, without credentials
 
+**A18, 2026-11-30, at `a611404`: still open.** `resolve_provider` checks
+`enabled` and nothing else (`crates/kernel/src/services/ai_provider.rs:1114-1117`)
+and resolves the key after (`:1121`), and a provider entry has no setting for
+"only when its key is set". Ritrovo now ships both providers switched off
+(`demo/config/variable.ai_providers.yml`), so a demo started without keys sends
+nothing (`with_the_providers_as_shipped_no_ai_request_leaves_the_site`); the
+kernel behaviour below is unchanged for any provider an operator switches on, and
+`with_no_key_the_kernel_still_sends_a_member_s_message_to_the_provider` still pins
+it.
+
+
 Found at `81290cc` (A9b). A provider whose `api_key_env` names a variable that is
 not set resolves with `api_key: None` (`crates/kernel/src/services/ai_provider.rs:750-756`),
 and every send path adds the credential header only `if let Some(key)`
@@ -3071,6 +3123,52 @@ recording such grants and reporting them on import), or have import warn when
 it revokes a permission the kernel added since the set was written. At least,
 name the new permission in the release notes as one every role configuration
 has to list.
+
+### G-ITEM-REFERENCES-CARRY-NO-URL: **[Low, NEW]** an item template's referenced and referring items come with an id and a title and no address
+
+Found at `a611404` (A18). The item route resolves each `RecordReference` field's
+targets into `referenced_items` and every item pointing at this one into
+`reverse_references`, each as `{"id", "title", "type"}` and nothing else
+(`crates/kernel/src/routes/item.rs:594-598` and `:692-697`). A gather row gets a
+`url`, the item's alias in the page's language with the language prefix
+(`crates/kernel/src/gather/gather_service.rs:1574-1599`, through
+`UrlAlias::canonical_urls_for_ids`, `crates/kernel/src/models/url_alias.rs:417-447`),
+and a page builder reference gets one too (`crates/kernel/src/routes/helpers.rs:1605-1622`);
+these two do not. A template therefore writes `/item/{{ spk.id }}`, which skips the
+alias, and on an Italian page lands on the English one.
+
+**Impact for Ritrovo.** A conference page's speakers and a speaker page's
+conferences link `/item/{id}`. Ritrovo's templates add the page's language prefix
+themselves (`language_prefix` where the context carries it, else the one
+`active_language` implies), so the visitor stays in their language, and the link
+still skips the alias. Pinned by
+`every_conference_and_speaker_link_keeps_the_visitor_s_language`.
+
+**Recommendation.** Resolve a `url` for both, in one `canonical_urls_for_ids`
+call per page, exactly as `resolve_row_urls` does for a gather.
+
+### G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER: **[Low, NEW]** every save queues an embedding job, whether or not any embedding provider is usable
+
+Found at `a611404` (A18). `ItemService::index_item` queues a kernel embed job on
+every save of an item with text, gated only on an AI provider service and a
+vector store existing (`crates/kernel/src/content/item_service.rs:1861-1893`), not
+on an embedding provider resolving. The admin backfill does check
+(`crates/kernel/src/routes/admin_embed.rs:219-223`, `embedding_model()`), so the
+two disagree. With no usable provider the embed drain claims each job, finds no
+provider and marks it succeeded without retrying (`crates/kernel/src/cron/mod.rs:953-957`),
+so the queue does not grow without bound. The cost is one queue write per save
+and one drain pass per job for nothing, which an import of thousands of
+conferences multiplies.
+
+**Impact for Ritrovo.** Ritrovo's providers ship switched off
+(`G-AI-REQUESTS-SENT-WITHOUT-A-KEY`), so on a demo with no keys every conference the
+importer writes queues a job that sends nothing and does nothing. Pinned by
+`the_kernel_queues_an_embed_job_on_save_with_no_usable_provider`, which fails when
+the kernel stops queuing.
+
+**Recommendation.** Queue the job only when `embedding_model()` resolves, as the
+backfill does; the backfill picks up anything saved before a provider was
+switched on.
 
 ## No-friction findings (surfaces that just worked)
 

@@ -12,9 +12,9 @@
 #            dispatcher, item service, queue drain and router against Postgres and
 #            Redis. The job fails if any of the five suites did not actually run.
 #   demo     the one-command demo's wiring still matches the repository it
-#            demonstrates, and the tutorial files vendored for the demo and for the
-#            tests still match the Trovato release. Both are shell and YAML, which
-#            nothing else would catch. The demo itself runs weekly, in demo.yml.
+#            demonstrates: the compose file, the scripts and the templates the
+#            demo mounts. That is shell and YAML, which nothing else would catch.
+#            The demo itself runs weekly, in demo.yml.
 #   lint     fmt, clippy with warnings as errors, and shellcheck over the scripts.
 #
 # The toolchain pin is duplicated here because dtolnay/rust-toolchain does not
@@ -197,6 +197,11 @@ jobs:
             ai_request_refuses_a_caller_without_use_ai_before_asking_any_provider \
             a_draft_goes_through_ai_request_with_ritrovo_s_model_no_temperature_and_a_priced_usage_row \
             the_daily_budget_stops_a_member_at_20000_tokens_and_lets_an_editor_past_it \
+            a_missing_date_is_asked_for_with_the_right_article \
+            a_conference_not_on_live_cannot_be_subscribed_to_and_is_not_listed \
+            every_conference_and_speaker_link_keeps_the_visitor_s_language \
+            with_the_providers_as_shipped_no_ai_request_leaves_the_site \
+            the_kernel_queues_an_embed_job_on_save_with_no_usable_provider \
             the_sdk_and_the_test_kernel_pin_the_same_trovato; do
             grep -q "^test .*${test} \.\.\. ok$" test.log \
               || { echo "::error::$test did not pass"; status=1; }
@@ -208,13 +213,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-
-      # Nine files in docs/tutorial/templates are copies of Trovato's, vendored
-      # so the demo needs nothing but Docker, and tests/host/tutorial-config holds
-      # the slice of its tutorial config the host-in-the-loop suites import. This
-      # is what keeps both copies honest.
-      - name: Vendored tutorial files match the release
-        run: scripts/check-tutorial-templates.sh
 
       # Pinned. ubuntu-latest's shellcheck moves with the runner image, and the
       # versions disagree about real findings: 0.9.0 reports SC2015 on a

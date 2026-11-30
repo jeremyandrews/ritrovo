@@ -84,11 +84,12 @@ Three of the brief's fields do not survive this form, and it is worth being
 precise about why, because they fail for three different reasons.
 
 **`field_topics` is not on the form at all.** The brief wants a multi-value
-category reference. The kernel's `FieldType` has twelve variants and none of them
-is taxonomic, so the field cannot be declared
-(`G-NO-CATEGORY-REFERENCE-FIELD-KIND`). It is deliberately left undeclared: as
-`Text` it would render a one-line box over a JSON array, which is worse than
-being invisible. The value is still written, read and queried — the topic
+category reference. When this was written the kernel had no taxonomic field kind
+(`G-NO-CATEGORY-REFERENCE-FIELD-KIND`), and as `Text` the field would have
+rendered a one-line box over a JSON array, so it was left undeclared. The kernel
+has had `FieldType::CategoryReference`, with a tag picker on its forms, since
+Trovato `8e810b0` (B72.3); declaring the field with it is STATUS row 29.1,
+buildable and not built. The value is still written, read and queried — the topic
 gathers match on it — it simply has no widget.
 
 **`field_speakers` and `field_venue_photos` render one widget each, over an
@@ -331,10 +332,10 @@ should own this rather than each plugin reinventing it.
 `tap_api` hands over a body string rather than a parsed multipart request.
 `G-FILE-NO-HOST-API`.
 
-**No topics.** There is nothing to collect into. The kernel has no taxonomic
-`FieldType`, so a topic cannot be declared as a field, no widget can be rendered
-for one, and nothing can autocomplete against the category tree.
-`G-NO-CATEGORY-REFERENCE-FIELD-KIND`.
+**No topics.** There is nothing to collect into yet: the `conference` type does
+not declare `field_topics`. The kernel's `CategoryReference` field kind (Trovato
+`8e810b0`) is what it would be declared with; that is STATUS row 29.1, buildable
+and not built.
 
 The review step says both out loud, and says an editor adds them afterwards. A
 form that quietly omits two of the things the brief promised reads as an
@@ -511,11 +512,11 @@ Named so that their absence is a decision on the record rather than an oversight
 | The brief asks for | Why it is not here |
 | :- | :- |
 | `tap_form_alter` altering the edit form | `G-FORM-TAPS-UNREACHABLE` |
-| Topic autocomplete against the category tree | `G-NO-CATEGORY-REFERENCE-FIELD-KIND` |
+| Topic autocomplete against the category tree | STATUS 29.1, not built (the kernel's `CategoryReference` kind, `8e810b0`, has it) |
 | "Add another speaker" | `G-CARDINALITY-IS-INERT`, `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS` |
 | Conditional CFP fields via AJAX | `G-AJAX-ADMIN-ONLY-NO-CONDITIONAL-FIELDS` |
 | A logo on the submission form | `G-FILE-NO-HOST-API` |
-| Topics on the submission form | `G-NO-CATEGORY-REFERENCE-FIELD-KIND` |
+| Topics on the submission form | STATUS 29.1, not built |
 | Form state owned by the kernel | `G-NO-FORM-STATE-HOST-API` |
 | Avatar upload | `G-FILE-NO-HOST-API` |
 | Bio with a WYSIWYG | `G-NO-TEXT-FORMAT-HOST-API` |

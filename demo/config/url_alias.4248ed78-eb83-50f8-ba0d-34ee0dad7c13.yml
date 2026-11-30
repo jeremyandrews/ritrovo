@@ -3,9 +3,8 @@
 # A gather's canonical_url only makes the kernel keep a redirect from
 # /gather/{query_id} to it; it does not create the path. The path is this alias.
 # Without it the tile gather is reachable only at /gather/ritrovo.conferences_this_month,
-# and since the tile itself renders nothing on this kernel
-# (G-TILE-GATHER-QUERY-RENDERS-NOTHING) that would leave it with no address a
-# visitor or a check could use.
+# which is no address a visitor or a check would use. (The sidebar tile is
+# ritrovo_importer's custom_html tile, not this gather.)
 id: '4248ed78-eb83-50f8-ba0d-34ee0dad7c13'
 source: /gather/ritrovo.conferences_this_month
 alias: /conferences/this-month

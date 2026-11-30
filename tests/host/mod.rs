@@ -630,7 +630,7 @@ pub async fn app() -> &'static App {
     .await
     .expect("create session layer");
 
-    let router = axum::Router::new()
+    let routes = axum::Router::new()
         .merge(trovato_kernel::routes::auth::router())
         // The kernel's own item routes, `/item/{id}/edit` among them. A6 tests
         // what that form preserves and what it destroys, and the only honest way
@@ -659,7 +659,25 @@ pub async fn app() -> &'static App {
         .merge(trovato_kernel::routes::admin::router())
         .merge(trovato_kernel::routes::plugin_api::build_plugin_api_router(
             &state.menu_registry().all().cloned().collect::<Vec<_>>(),
-        ))
+        ));
+    // A request no route matches goes to the kernel's own fallback, as the
+    // server's does (crates/kernel/src/main.rs, `path_alias_fallback`): it
+    // resolves an alias, and it routes again after `negotiate_language` has
+    // taken a language prefix off. `Router::layer` middleware runs after route
+    // matching, so without this `/it/item/{id}` matches nothing and is a 404.
+    let shared = Arc::new(routes.clone().with_state(state.clone()));
+    let fallback_state = state.clone();
+    let router = routes
+        .fallback(
+            move |session: tower_sessions::Session, request: axum::extract::Request| {
+                let router = shared.clone();
+                let state = fallback_state.clone();
+                async move {
+                    trovato_kernel::middleware::path_alias_fallback(state, session, router, request)
+                        .await
+                }
+            },
+        )
         // The item routes read a `ResolvedLanguage` extension and answer 500
         // without it, so a suite that GETs an item page has to layer the
         // kernel's own language middleware. It must sit INSIDE the session
@@ -670,6 +688,14 @@ pub async fn app() -> &'static App {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             trovato_kernel::middleware::negotiate_language,
+        ))
+        // Each request's theme, CSRF, flash and language scopes, inside the
+        // session layer as the server has it (crates/kernel/src/main.rs,
+        // `scope_theme`). Without it the language negotiation records has
+        // nowhere to go, and a link the kernel writes on an Italian page, a
+        // gather row's `url` among them, loses its `/it` prefix.
+        .layer(axum::middleware::from_fn(
+            trovato_kernel::middleware::scope_theme,
         ))
         .layer(session_layer)
         .layer(axum::middleware::from_fn_with_state(
@@ -1070,6 +1096,7 @@ pub async fn create_demo_users(pool: &PgPool) {
                     password: password.to_string(),
                     mail: format!("{name}@ritrovo.example"),
                     is_admin: false,
+                    display_name: String::new(),
                 },
             )
             .await
