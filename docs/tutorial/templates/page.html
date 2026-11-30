@@ -22,9 +22,20 @@
      with a concrete path: the list also holds the kernel's own plugins' roots
      (Home, Blog, Media, a blog post at /blog/:slug) and admin routes with a
      placeholder in them (/admin/content/:id/translate), which are not pages a
-     menu can link to. An entry WITH a parent is in no list a page is
-     given, which is why ritrovo_notify's "Your subscriptions" (parent /user)
-     appears in no menu (FRICTION.md, G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE).
+     menu can link to.
+   - The entries WITH a parent of /user arrive as `menus_by_parent["/user"]`
+     (Trovato 0c0f5a2, B74.2: crates/kernel/src/menu/navigation.rs:546,
+     `plugin_trees`, inserted at crates/kernel/src/routes/helpers.rs:406), filtered
+     to this viewer and with `{uid}` already made the viewer's own id
+     (crates/kernel/src/menu/registry.rs:359-371). They are the account menu's
+     own entries: ritrovo_forms' "Your profile" (/user/bio) and ritrovo_notify's
+     "Your subscriptions" (/user/{uid}/subscriptions), weight ordered. Until A12c
+     this file read only `menus`, so those two rendered nowhere and "Your profile"
+     was written here by hand (FRICTION.md,
+     G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE, fixed). The entries
+     under /admin/content (ritrovo_access's "Editorial queue", ritrovo_translate's
+     "Translations", the kernel's comment moderation "Comments") join the admin
+     bar the same way, each for whoever may open it.
    - The navigation region is its own block, so the front page can put the tiles
      placed there inside the page instead of under the header.
    - A content template that draws its own topic breadcrumb (a conference, a
@@ -75,7 +86,13 @@
             {% endif %}
             {% endfor %}
             {% endif %}
-            <a href="/user/bio" class="user-nav__link{% if active_path == "/user/bio" %} user-nav__link--active{% endif %}"{% if active_path == "/user/bio" %} aria-current="page"{% endif %}>Your profile</a>
+            {% if menus_by_parent is defined %}
+            {% for entry in menus_by_parent | get(key="/user", default=[]) %}
+            {% if not entry.path is containing(":") and not entry.path is containing("{") %}
+            <a href="{{ entry.path }}" class="user-nav__link{% if entry.active %} user-nav__link--active{% endif %}"{% if entry.active %} aria-current="page"{% endif %}>{{ entry.title }}</a>
+            {% endif %}
+            {% endfor %}
+            {% endif %}
             <a href="/user/profile" class="user-nav__link{% if active_path == "/user/profile" %} user-nav__link--active{% endif %}"{% if active_path == "/user/profile" %} aria-current="page"{% endif %}>Account</a>
             <form method="post" action="/user/logout" class="site-nav__logout-form">
                 <input type="hidden" name="_token" value="{{ csrf_token }}">
@@ -90,6 +107,7 @@
     {% if user_authenticated and (user_can_access_admin or menus is defined) %}
     {% set_global admin_links = [] %}
     {% if menus is defined %}{% for menu in menus %}{% if menu.plugin is starting_with("ritrovo_") and menu.path is starting_with("/admin") and not menu.path is containing(":") and not menu.path is containing("{") %}{% set_global admin_links = admin_links | concat(with=menu) %}{% endif %}{% endfor %}{% endif %}
+    {% if menus_by_parent is defined %}{% for entry in menus_by_parent | get(key="/admin/content", default=[]) %}{% if entry.path is starting_with("/admin") and not entry.path is containing(":") and not entry.path is containing("{") %}{% set_global admin_links = admin_links | concat(with=entry) %}{% endif %}{% endfor %}{% endif %}
     {% if user_can_access_admin or admin_links | length > 0 %}
     <div class="admin-bar">
         <nav class="container admin-nav" aria-label="Administration">

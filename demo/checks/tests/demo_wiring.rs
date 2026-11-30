@@ -508,6 +508,30 @@ fn tutorial_templates_win_the_template_search_path() {
     );
 }
 
+/// The demo keeps the kernel's item cache lifetime (STATUS 39.1).
+///
+/// It used to set `CACHE_TTL_ITEMS: 10`, because a plugin's raw write could not
+/// empty the item cache and a promoted conference stayed stale on its own page
+/// for the cache's lifetime. Since Trovato `1dc0467` a plugin's raw write bumps
+/// the item cache generation (`crates/kernel/src/host/db.rs:306`), and
+/// `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks` and
+/// `scripts/verify-demo.sh` show the write on the page at once. A shortened
+/// lifetime here would hide a regression of that, so none may come back.
+#[test]
+fn the_demo_keeps_the_kernel_s_item_cache_lifetime() {
+    let compose = read(COMPOSE);
+    let set: Vec<&str> = compose
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.starts_with("CACHE_TTL"))
+        .collect();
+    assert!(
+        set.is_empty(),
+        "{COMPOSE} shortens a kernel cache lifetime, which would hide a plugin write \
+         that does not reach the page: {set:?}"
+    );
+}
+
 #[test]
 fn pagefind_index_dir_is_first_and_is_not_a_read_only_mount() {
     // The first STATIC_DIR entry receives the generated Pagefind index, so it has

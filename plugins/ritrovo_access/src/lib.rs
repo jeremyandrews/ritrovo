@@ -780,10 +780,10 @@ fn editorial_move(request: &ApiRequest) -> ApiResponse {
     if failed > 0 {
         notice.push_str(&format!(" {failed} failed; see the log."));
     }
-    notice.push_str(
-        " A conference promoted to Live can take up to the item cache's lifetime to appear \
-         on its own page, because a plugin cannot invalidate the kernel's item cache.",
-    );
+    // No note about the item cache: `host::execute_raw` bumps the item
+    // cache's generation (Trovato `1dc0467`, `crates/kernel/src/host/db.rs:306`),
+    // so the move is on the conference's own page within the kernel's 250 ms
+    // poll. `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`.
 
     editorial_queue(request, Some(&notice))
 }

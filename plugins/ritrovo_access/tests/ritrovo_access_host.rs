@@ -1604,29 +1604,40 @@ fn search_titles(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// Search is stage-aware, and nobody reaches an editorial stage through it but
-/// an administrator who has switched to that stage.
+/// `use stages` is held by the roles whose members edit conferences, and by no
+/// other.
 ///
-/// One conference on each of the three stages, all three titled with the same
-/// unusual word, then the kernel's own search route asked for it:
-///
-/// - **anonymous**: the Live one only;
-/// - **an editor** (the demo's real `editor` role, which may read Incoming and
-///   Curated through `ritrovo_access`): the Live one only as well. Server search
-///   reads the stage from the session (`crates/kernel/src/routes/search.rs:26-46`)
-///   and only an administrator may set it (`routes/admin.rs:55`); the editor's
-///   attempt is refused, and search never offers the stages the editor may read
-///   (FRICTION.md, G-STAGE-SWITCH-IS-ADMIN-ONLY);
-/// - **an administrator switched to Incoming**: the Incoming one and the Live
-///   one, and still never the Curated one, because the stage set is the active
-///   stage plus Live, not every stage.
-///
-/// The browser's search is the Pagefind index, which the kernel builds from Live
-/// items only (`crates/kernel/src/cron/pagefind.rs:135-147`), so it has no
-/// editor view at all; `scripts/verify-demo.sh` holds the demo's index to the
-/// Live count and queries it for an Incoming and a Curated title.
+/// The kernel's one stage resolver (`crates/kernel/src/routes/helpers.rs`,
+/// `read_stages`) lets a holder of `use stages` read the stage they asked for
+/// with Live beneath it, whatever that stage is. So the grant is the whole of
+/// the decision about who searches an editorial stage, and it belongs only on a
+/// role that may edit what is on those stages: in this demo, a role holding
+/// `edit any content` (the editorial signal `ritrovo_access` reads, see the
+/// editor role file). Visitors, members and viewers never hold it.
 #[test]
-fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on_it() {
+fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
+    let editor = "0193a5a0-0002-7000-8000-000000000002".to_string();
+    let publisher = "0193a5a0-0002-7000-8000-000000000003".to_string();
+    assert_eq!(
+        demo_role_ids_granting("use stages"),
+        vec![editor, publisher],
+        "use stages must be granted to the editor and the publisher, and to no other role"
+    );
+    for role in demo_role_ids_granting("use stages") {
+        assert!(
+            demo_role_ids_granting("edit any content").contains(&role),
+            "role {role} may search an editorial stage but may not edit what is on it"
+        );
+    }
+}
+
+/// D18. "Editorial queue", a `tap_menu` entry with `parent("/admin/content")`,
+/// is in the admin bar of an editor, who may open it, and the link opens; a
+/// member, who may not, has no admin bar entry for it. Ritrovo's `page.html`
+/// draws `menus_by_parent["/admin/content"]` (Trovato `0c0f5a2`) in its admin
+/// bar. Both accounts are deleted before the test ends.
+#[test]
+fn the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -1634,13 +1645,137 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
         let app = host::app().await;
         host::clear_rate_limits().await;
 
+        let (editor, editor_id) = app.login_as_new_member(&["editor"]).await;
+        let (member, member_id) = app.login_as_new_member(&[]).await;
+        let admin_bar = |html: &str| -> String {
+            html.find(r#"<nav class="container admin-nav""#)
+                .map(|start| {
+                    let rest = &html[start..];
+                    rest[..rest.find("</nav>").unwrap_or(rest.len())].replace("&#x2F;", "/")
+                })
+                .unwrap_or_default()
+        };
+        let page = app.get("/search?q=wombat", &editor).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let bar = admin_bar(&page.body);
+        assert!(
+            bar.contains(r#"href="/admin/content/editorial""#)
+                && bar.contains(">Editorial queue</a>"),
+            "an editor's admin bar has no Editorial queue: {bar}"
+        );
+        let queue = app.get("/admin/content/editorial", &editor).await;
+        assert_eq!(queue.status, 200, "{}", queue.body);
+
+        let page = app.get("/search?q=wombat", &member).await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(
+            !admin_bar(&page.body).contains("/admin/content/editorial"),
+            "a member's page offers the editorial queue"
+        );
+
+        let made = vec![editor_id, member_id];
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM users WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($1))",
+        )
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
+    });
+}
+
+/// POST `/admin/stage/switch` as the session in `cookies`, with that session's
+/// own CSRF token (taken from the kernel's edit form at `form_path`, or from the
+/// search page when the session may not open an edit form). `stage` is a stage
+/// id, or `None` to go back to Live.
+async fn switch_stage(
+    app: &host::App,
+    cookies: &str,
+    token_page: &str,
+    stage: Option<&str>,
+) -> host::Response {
+    let page = app.get(token_page, cookies).await;
+    let body = match stage {
+        Some(id) => format!(r#"{{"stage_id":"{id}"}}"#),
+        None => r#"{"stage_id":null}"#.to_string(),
+    };
+    app.send(
+        axum::http::Request::post("/admin/stage/switch")
+            .header("content-type", "application/json")
+            .header("x-csrf-token", csrf(&page.body))
+            .header(axum::http::header::COOKIE, cookies)
+            .body(axum::body::Body::from(body))
+            .unwrap(),
+    )
+    .await
+}
+
+/// The titles `/api/v1/search?q=quokkafest` answers this session, sorted.
+async fn quokkafest_titles(app: &host::App, cookies: &str) -> Vec<String> {
+    let response = app.get("/api/v1/search?q=quokkafest", cookies).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    let mut titles = search_titles(&response.body);
+    titles.sort();
+    titles
+}
+
+/// Search is stage-aware: everyone searches Live, and an editor searches the
+/// editorial stage they are on as well (D14).
+///
+/// One conference on each of the three stages, all three titled with the same
+/// unusual word, then the kernel's own search route asked for it:
+///
+/// - **anonymous**, **a member** with no named role and **a viewer**: the Live
+///   one only, and a member's or a viewer's attempt to switch stage is refused
+///   for want of `use stages`, not for its token;
+/// - **an editor** (the demo's real `editor` role): the Live one until they
+///   switch; on Incoming, the Incoming one and the Live one and never the
+///   Curated one; on Curated, which the editor role may edit (the edit form of
+///   the Curated conference opens for them), the Curated one and the Live one;
+///   back on Live, the Live one only. The JSON search and the search page agree;
+/// - **a publisher** on Incoming: the Incoming one and the Live one;
+/// - **an administrator switched to Incoming**: the Incoming one and the Live
+///   one, never the Curated one, as before.
+///
+/// The stage is per session: the anonymous answer is Live throughout. The
+/// browser's search is the Pagefind index, which the kernel builds from Live
+/// items only (`crates/kernel/src/cron/pagefind.rs`), so it has no editor view;
+/// `scripts/verify-demo.sh` holds the demo's index to the Live count.
+///
+/// Everything the test writes, the three conferences and every account it
+/// signs in, is deleted before it ends, and a leftover count proves it.
+#[test]
+fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::clear_rate_limits().await;
+
+        let users_before: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM users")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         sqlx::query("DELETE FROM item WHERE type = 'conference'")
             .execute(&pool)
             .await
             .unwrap();
         let items = host::items(&pool, &host::dispatcher(PLUGIN));
         let mut fields = conference_fields(&pool).await;
-        let mut live_id = None;
+        let mut ids = Vec::new();
         for (title, stage, source) in [
             ("Quokkafest Live", None, "stage-search-live"),
             (
@@ -1656,13 +1791,12 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
         ] {
             fields["field_source_id"] = serde_json::json!(source);
             let item = host::create_conference(&pool, &items, title, stage, fields.clone()).await;
-            if stage.is_none() {
-                live_id = Some(item.id);
-            }
+            ids.push(item.id);
         }
+        let (live_id, curated_id) = (ids[0], ids[2]);
         // A session's CSRF token, from the kernel's own edit form for the Live
-        // conference, which both an editor and an administrator may open.
-        let edit_path = format!("/item/{}/edit", live_id.unwrap());
+        // conference, which an editor, a publisher and an administrator may open.
+        let edit_path = format!("/item/{live_id}/edit");
         // The fixture really is on three stages, and the tsvector trigger has
         // indexed all three: what search leaves out, it leaves out by stage.
         let indexed: i64 = sqlx::query_scalar(
@@ -1677,69 +1811,131 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
             indexed, 3,
             "the three fixtures are not indexed on three stages"
         );
+        let live_only = vec!["Quokkafest Live".to_string()];
+        let incoming_and_live = vec![
+            "Quokkafest Incoming".to_string(),
+            "Quokkafest Live".to_string(),
+        ];
+        let curated_and_live = vec![
+            "Quokkafest Curated".to_string(),
+            "Quokkafest Live".to_string(),
+        ];
 
-        let anonymous = app.get("/api/v1/search?q=quokkafest", "").await;
-        assert_eq!(anonymous.status, 200, "{}", anonymous.body);
-        assert_eq!(search_titles(&anonymous.body), vec!["Quokkafest Live"]);
+        // Anonymous: Live.
+        assert_eq!(quokkafest_titles(app, "").await, live_only);
 
+        // A member and a viewer: Live, and their switch is refused.
+        let (member, _) = app.login_as_new_member(&[]).await;
+        let (viewer, _) = app.login_as_new_member(&["viewer"]).await;
+        for (who, cookies) in [("a member", &member), ("a viewer", &viewer)] {
+            assert_eq!(quokkafest_titles(app, cookies).await, live_only, "{who}");
+            let switch =
+                switch_stage(app, cookies, "/search?q=quokkafest", Some(INCOMING_STAGE)).await;
+            assert_eq!(
+                switch.status, 403,
+                "{who}'s stage switch was not refused: {}",
+                switch.body
+            );
+            assert!(
+                !switch.body.contains("CSRF"),
+                "{who}'s switch failed on its token, which proves nothing: {}",
+                switch.body
+            );
+            assert_eq!(
+                quokkafest_titles(app, cookies).await,
+                live_only,
+                "{who} reached an editorial stage"
+            );
+        }
+
+        // An editor: Live until they switch.
         let (editor, _) = app.login_as_new_member(&["editor"]).await;
-        let as_editor = app.get("/api/v1/search?q=quokkafest", &editor).await;
-        assert_eq!(search_titles(&as_editor.body), vec!["Quokkafest Live"]);
+        assert_eq!(quokkafest_titles(app, &editor).await, live_only);
 
-        // The editor asks for Incoming and is refused.
-        let page = app.get(&edit_path, &editor).await;
-        let switch = app
-            .send(
-                axum::http::Request::post("/admin/stage/switch")
-                    .header("content-type", "application/json")
-                    .header("x-csrf-token", csrf(&page.body))
-                    .header(axum::http::header::COOKIE, &editor)
-                    .body(axum::body::Body::from(format!(
-                        r#"{{"stage_id":"{INCOMING_STAGE}"}}"#
-                    )))
-                    .unwrap(),
-            )
-            .await;
-        // Refused for being an editor, not for the token: the same kind of
-        // token, taken the same way, is accepted for the administrator below.
+        // On Incoming: Incoming and Live, never Curated.
+        let switch = switch_stage(app, &editor, &edit_path, Some(INCOMING_STAGE)).await;
         assert_eq!(
-            switch.status, 403,
-            "an editor's stage switch was not refused: {}",
+            switch.status, 200,
+            "an editor may not switch to Incoming: {}",
             switch.body
         );
+        assert_eq!(quokkafest_titles(app, &editor).await, incoming_and_live);
+        let page = app.get("/search?q=quokkafest", &editor).await;
+        assert_eq!(page.status, 200, "{}", page.body);
         assert!(
-            !switch.body.contains("CSRF"),
-            "the editor's switch failed on its token, which proves nothing: {}",
-            switch.body
+            page.body.contains("Quokkafest Incoming")
+                && page.body.contains("Quokkafest Live")
+                && !page.body.contains("Quokkafest Curated"),
+            "the search page does not show an editor on Incoming the Incoming and Live \
+             conferences and only those"
         );
-        let still = app.get("/api/v1/search?q=quokkafest", &editor).await;
-        assert_eq!(search_titles(&still.body), vec!["Quokkafest Live"]);
+
+        // On Curated, which the editor role may edit: Curated and Live.
+        let curated_edit = app.get(&format!("/item/{curated_id}/edit"), &editor).await;
+        assert_eq!(
+            curated_edit.status, 200,
+            "the editor role may not edit the Curated conference, so it must not search Curated"
+        );
+        let switch = switch_stage(app, &editor, &edit_path, Some(CURATED_STAGE)).await;
+        assert_eq!(switch.status, 200, "{}", switch.body);
+        assert_eq!(quokkafest_titles(app, &editor).await, curated_and_live);
+
+        // Back on Live: Live only.
+        let switch = switch_stage(app, &editor, &edit_path, None).await;
+        assert_eq!(switch.status, 200, "{}", switch.body);
+        assert_eq!(quokkafest_titles(app, &editor).await, live_only);
+
+        // A publisher on Incoming: Incoming and Live.
+        let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
+        let switch = switch_stage(app, &publisher, &edit_path, Some(INCOMING_STAGE)).await;
+        assert_eq!(switch.status, 200, "{}", switch.body);
+        assert_eq!(quokkafest_titles(app, &publisher).await, incoming_and_live);
 
         // An administrator on Incoming sees Incoming and Live, never Curated.
         let admin = app.login_as_new_admin().await;
-        let page = app.get(&edit_path, &admin).await;
-        let switch = app
-            .send(
-                axum::http::Request::post("/admin/stage/switch")
-                    .header("content-type", "application/json")
-                    .header("x-csrf-token", csrf(&page.body))
-                    .header(axum::http::header::COOKIE, &admin)
-                    .body(axum::body::Body::from(format!(
-                        r#"{{"stage_id":"{INCOMING_STAGE}"}}"#
-                    )))
-                    .unwrap(),
-            )
-            .await;
+        let switch = switch_stage(app, &admin, &edit_path, Some(INCOMING_STAGE)).await;
         assert_eq!(switch.status, 200, "{}", switch.body);
-        let mut on_incoming =
-            search_titles(&app.get("/api/v1/search?q=quokkafest", &admin).await.body);
-        on_incoming.sort();
-        assert_eq!(on_incoming, vec!["Quokkafest Incoming", "Quokkafest Live"]);
+        assert_eq!(quokkafest_titles(app, &admin).await, incoming_and_live);
 
-        // And the anonymous answer did not change while an administrator was
-        // looking at Incoming: the stage is per session, never shared.
-        let anonymous = app.get("/api/v1/search?q=quokkafest", "").await;
-        assert_eq!(search_titles(&anonymous.body), vec!["Quokkafest Live"]);
+        // And the anonymous answer did not change while others looked at an
+        // editorial stage: the stage is per session, never shared.
+        assert_eq!(quokkafest_titles(app, "").await, live_only);
+
+        // Clean up: the three conferences and every account signed in above.
+        sqlx::query("DELETE FROM item WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let made: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE NOT (id = ANY($1))")
+                .bind(&users_before)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM item_revision WHERE item_id = ANY($1)) \
+                  + (SELECT count(*) FROM users WHERE NOT (id = ANY($2))) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($3))",
+        )
+        .bind(&ids)
+        .bind(&users_before)
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
     });
 }
 
@@ -1748,28 +1944,45 @@ fn search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on
 ///
 /// - **A kernel edit** (the edit form, as an editor) is on the page at once:
 ///   `ItemService::update` invalidates its own entry.
-/// - **A raw SQL write**, which is how `ritrovo_importer` updates a conference it
-///   has already landed (and how the submission form and config import write),
-///   is NOT: the page keeps the cached title until the entry expires
-///   (`CACHE_TTL_ITEMS`, 300 seconds by default and 10 on the demo), because no
-///   host call reaches `ItemService::invalidate`
-///   (FRICTION.md, G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE). The test then
-///   invalidates the entry the way only the kernel can, and the page catches up:
-///   the staleness is the cache's and nothing else's.
+/// - **A Ritrovo plugin's raw SQL write** is on the page at once too. The
+///   write here is `ritrovo_access`'s editorial screen moving a conference off
+///   Live and back, an `UPDATE item` through `host::execute_raw`, the same host
+///   call `ritrovo_importer` updates a conference through. Since Trovato
+///   `1dc0467` (B95) that host call bumps the item cache's generation for every
+///   table the statement names (`crates/kernel/src/host/db.rs:306`), and every
+///   server's watcher, this one included, clears the item cache on its next
+///   250 ms poll (`crates/kernel/src/cache/generation.rs`). "At once" is that
+///   poll: the page is read every 50 ms and has to change inside the kernel's
+///   own settle bound, `cache::generation::SETTLE` (one second), against a
+///   default item cache lifetime of 300 seconds that no setting here shortens.
+/// - **A write from outside the kernel and every plugin** (`psql`, here
+///   `sqlx`) still waits for the cache: nothing bumps a generation for it
+///   (`trovato cache clear --kind items` is the operator's way to clear it). It
+///   is the control, made immediately before the plugin's write, so the test
+///   knows the entry the plugin's write is measured against really is cached;
+///   when the plugin's write has gone through, the page carries the control's
+///   title too, so it was the whole cached entry that was cleared.
 /// - **An editor's view of a Curated conference never reaches an anonymous
 ///   visitor.** The cache holds Items, not pages, and the access check runs on
 ///   every request after the cache is read, so an editor loading the Curated
 ///   item (and so caching it) changes nothing for the next anonymous request.
 ///   There is no page cache for it to leak through: the kernel caches no
 ///   rendered HTML (docs/CACHING.md).
+///
+/// Every account the test signs in and both conferences are deleted before it
+/// ends, and a leftover count proves it.
 #[test]
-fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks() {
+fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
         host::import_demo_config(&pool).await;
         let app = host::app().await;
         host::clear_rate_limits().await;
+        let users_before: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM users")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
 
         sqlx::query("DELETE FROM item WHERE type = 'conference'")
             .execute(&pool)
@@ -1826,26 +2039,69 @@ fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks
             "a kernel edit did not reach the page at once"
         );
 
-        // A raw write, the importer's path.
-        sqlx::query("UPDATE item SET title = 'Wombatcon Imported' WHERE id = $1")
+        // The publisher who will make the plugin's write, signed in first so
+        // nothing between the control below and that write touches the item.
+        let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
+
+        // A write outside the kernel and every plugin: no generation is
+        // bumped, so the cached entry is still served. This is the control,
+        // made immediately before the plugin's write: the entry that write is
+        // measured against is cached, and holds the old title.
+        sqlx::query("UPDATE item SET title = 'Wombatcon Psql' WHERE id = $1")
             .bind(live.id)
             .execute(&pool)
             .await
             .unwrap();
-        let after_raw = app.get(&page, "").await;
+        let after_psql = app.get(&page, "").await;
         assert!(
-            after_raw.body.contains("Wombatcon Edited")
-                && !after_raw.body.contains("Wombatcon Imported"),
-            "a raw write reached the page before the cache expired; \
-             G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE may be fixed, so update \
-             docs/CACHING.md rather than relaxing this"
+            after_psql.status == 200
+                && after_psql.body.contains("Wombatcon Edited")
+                && !after_psql.body.contains("Wombatcon Psql"),
+            "a write from outside the kernel reached the page without any \
+             invalidation, so the cache this test measures is not in play"
         );
-        app.state.items().invalidate(live.id);
-        let after_invalidate = app.get(&page, "").await;
+
+        // A Ritrovo plugin's raw write: the publisher unpublishes the
+        // conference to Curated on ritrovo_access's editorial screen.
+        let moved = editorial_move(app, &publisher, "live", "curated", live.id).await;
         assert!(
-            after_invalidate.body.contains("Wombatcon Imported"),
-            "the page did not catch up once the entry was invalidated"
+            moved.contains("Moved 1 conference(s) from live to curated."),
+            "the editorial screen did not move the conference: {moved}"
         );
+        let elapsed = until_page(app, &page, |r| {
+            r.status != 200 && !r.body.contains("Wombatcon Psql")
+        })
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "a plugin's raw write that took a conference off Live was not on \
+                 the page within the kernel's settle bound: an anonymous visitor \
+                 still reads it from the item cache"
+            )
+        });
+        eprintln!("unpublished by the plugin, off the anonymous page after {elapsed:?}");
+
+        // And back: the publisher publishes it again, and the anonymous page
+        // has it as soon, with the title the uncached write above gave it:
+        // the plugin's write cleared the cached entry, not only the stage.
+        let moved = editorial_move(app, &publisher, "curated", "live", live.id).await;
+        assert!(
+            moved.contains("Moved 1 conference(s) from curated to live."),
+            "the editorial screen did not move the conference back: {moved}"
+        );
+        let elapsed = until_page(app, &page, |r| {
+            r.status == 200
+                && r.body.contains("Wombatcon Psql")
+                && !r.body.contains("Wombatcon Edited")
+        })
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "a plugin's raw write that published a conference was not on the \
+                 page within the kernel's settle bound"
+            )
+        });
+        eprintln!("published by the plugin, on the anonymous page after {elapsed:?}");
 
         // The editor reads the Curated conference, which caches it...
         let curated_page = format!("/item/{}", curated.id);
@@ -1859,7 +2115,89 @@ fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks
             !as_anonymous.body.contains("Wombatcon Curated Secret"),
             "an editor's view of a Curated conference reached an anonymous visitor"
         );
+
+        // Clean up: both conferences and every account signed in above.
+        let ids = vec![live.id, curated.id];
+        sqlx::query("DELETE FROM item WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let made: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE NOT (id = ANY($1))")
+                .bind(&users_before)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM item_revision WHERE item_id = ANY($1)) \
+                  + (SELECT count(*) FROM users WHERE NOT (id = ANY($2))) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($3))",
+        )
+        .bind(&ids)
+        .bind(&users_before)
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
     });
+}
+
+/// Move one conference on `ritrovo_access`'s editorial screen, as the session
+/// in `cookies`, the way the screen's own form posts: its CSRF token, `from`,
+/// the button's `to`, and the conference's id. Returns the page the move
+/// answers with, which carries the outcome.
+async fn editorial_move(
+    app: &host::App,
+    cookies: &str,
+    from: &str,
+    to: &str,
+    id: uuid::Uuid,
+) -> String {
+    let path = format!("/admin/content/editorial?stage={from}");
+    let screen = app.get(&path, cookies).await;
+    assert_eq!(screen.status, 200, "{}", screen.body);
+    let body = format!(
+        "_token={}&from={from}&to={to}&id={id}",
+        hidden(&screen.body, "_token")
+    );
+    let moved = app.post_form(&path, &body, cookies).await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    moved.body
+}
+
+/// Read `page` anonymously every 50 ms until `done` holds, for no longer than
+/// the kernel's own bound on a cache generation reaching every server
+/// (`trovato_kernel::cache::generation::SETTLE`, four 250 ms polls). How long
+/// it took, or `None` if it never did.
+async fn until_page(
+    app: &host::App,
+    page: &str,
+    done: impl Fn(&host::Response) -> bool,
+) -> Option<std::time::Duration> {
+    let start = std::time::Instant::now();
+    loop {
+        let response = app.get(page, "").await;
+        if done(&response) {
+            return Some(start.elapsed());
+        }
+        if start.elapsed() > trovato_kernel::cache::generation::SETTLE {
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 // ===========================================================================
@@ -2803,6 +3141,202 @@ fn trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have() {
             error.contains("column \"name\" does not exist"),
             "the query fails for another reason: {error}"
         );
+    });
+}
+
+/// Today's follow-up sentiment counters, satisfied, confused and unmet, after
+/// the kernel has flushed what it holds in memory.
+async fn sentiment_today(app: &host::App, pool: &sqlx::PgPool) -> (i64, i64, i64) {
+    app.state.search().analytics().flush().await.unwrap();
+    sqlx::query_as(
+        "SELECT COALESCE(SUM(satisfied), 0)::bigint, COALESCE(SUM(confused), 0)::bigint, \
+                COALESCE(SUM(unmet), 0)::bigint \
+         FROM search_daily WHERE day = (now() AT TIME ZONE 'UTC')::date",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 30.6. A member's follow-up on the search page is answered, and then, off the
+/// request path, classified and counted: the kernel's one worker sends the
+/// visitor's message and the answer before it to Ritrovo's chat provider with
+/// the classifier prompt (Trovato `bae2013`, B75.3,
+/// `crates/kernel/src/search/sentiment.rs`), parses the one-word label and adds
+/// it to today's counters, which the administrator's search report shows
+/// (`/admin/reports/search`, "Follow-up sentiment").
+///
+/// The provider is the kernel's scripted provider (`tests/host/ai.rs`), so no
+/// model is called. Ritrovo ships the follow-up stage off (STATUS 30.4 and
+/// 30.5, `demo/config/variable.search.yml`) and sentiment off (the kernel's
+/// default): this test switches follow-up, analytics and sentiment on for its
+/// own run only, and puts the search settings, the provider settings and
+/// today's counters back as it found them, which a last read proves.
+#[test]
+fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
+    serial(async {
+        let (app, pool, recorder) = ai_app().await;
+        let cache = app.state.cache();
+        let keys = ["search", "ai_providers", "ai_defaults"];
+        let saved: Vec<Option<serde_json::Value>> = {
+            let mut saved = Vec::new();
+            for key in keys {
+                saved.push(
+                    sqlx::query_scalar("SELECT value FROM site_config WHERE key = $1")
+                        .bind(key)
+                        .fetch_optional(&pool)
+                        .await
+                        .unwrap(),
+                );
+            }
+            saved
+        };
+        // Today's whole counter row, as it was.
+        let today_row = "SELECT to_jsonb(d) FROM search_daily d \
+                          WHERE day = (now() AT TIME ZONE 'UTC')::date";
+        let day_row: Option<serde_json::Value> = sqlx::query_scalar(today_row)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+
+        let mut settings = trovato_kernel::search::SearchSettings::load(&pool, cache).await;
+        settings.followup = true;
+        settings.analytics_enabled = true;
+        settings.sentiment_enabled = true;
+        settings.save(&pool, cache).await.unwrap();
+        ai::set_fake_keys();
+        let before = sentiment_today(app, &pool).await;
+
+        // The follow-up's answer, then the classifier's one word.
+        recorder.push(Scripted::ok(ai::anthropic_reply(
+            "RustConf Europe is in Berlin, in September.",
+            60,
+            12,
+        )));
+        recorder.push(Scripted::ok(ai::anthropic_reply("satisfied", 30, 1)));
+        let (member, token) = member_session(app).await;
+        let answer = post_json(
+            app,
+            "/api/v1/search/followup",
+            serde_json::json!({"messages": [
+                {"role": "user", "content": "Search query: rust conferences in europe"},
+                {"role": "assistant", "content": "RustConf Europe, Berlin."},
+                {"role": "user", "content": "Great, when is it?"},
+            ]}),
+            &member,
+            &token,
+        )
+        .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert!(answer.body.contains("in September"), "{}", answer.body);
+
+        // Counted once the worker has its reply, up to ten seconds.
+        let mut after = before;
+        for _ in 0..100 {
+            after = sentiment_today(app, &pool).await;
+            if after != before {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let requests = recorder.requests();
+        assert_eq!(
+            after,
+            (before.0 + 1, before.1, before.2),
+            "the follow-up was not counted as satisfied; the provider saw {} request(s): {requests:?}",
+            requests.len()
+        );
+        let classifier = requests[1].to_string();
+        assert!(
+            classifier.contains("satisfied")
+                && classifier.contains("Great, when is it?")
+                && classifier.contains("RustConf Europe, Berlin."),
+            "the classifier was not sent the follow-up and the answer before it: {classifier}"
+        );
+
+        // Where it shows: the administrator's search report.
+        let admin = app.login_as_new_admin().await;
+        let report = app.get("/admin/reports/search", &admin).await;
+        assert_eq!(report.status, 200, "{}", report.body);
+        let section = &report.body[report
+            .body
+            .find(r#"id="search-sentiment""#)
+            .expect("the report has no sentiment section")..];
+        assert!(
+            section.contains(&format!(
+                "<th scope=\"row\">Satisfied</th><td>{}</td>",
+                after.0
+            )),
+            "the report does not show the count: {}",
+            &section[..section.len().min(1200)]
+        );
+
+        // Put back what the test changed: the three settings, today's counters.
+        ai::unset_keys();
+        for (key, value) in keys.iter().zip(&saved) {
+            match value {
+                Some(value) => {
+                    sqlx::query("UPDATE site_config SET value = $2 WHERE key = $1")
+                        .bind(key)
+                        .bind(value)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                None => {
+                    sqlx::query("DELETE FROM site_config WHERE key = $1")
+                        .bind(key)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        cache
+            .invalidate(trovato_kernel::search::settings::SETTINGS_CACHE_KEY)
+            .await;
+        app.state.search().analytics().flush().await.unwrap();
+        match &day_row {
+            Some(row) => {
+                sqlx::query(
+                    "UPDATE search_daily d SET expansion_hits = r.expansion_hits, \
+                            expansion_misses = r.expansion_misses, satisfied = r.satisfied, \
+                            confused = r.confused, unmet = r.unmet \
+                       FROM jsonb_populate_record(NULL::search_daily, $1) r \
+                      WHERE d.day = r.day",
+                )
+                .bind(row)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            None => {
+                sqlx::query(
+                    "DELETE FROM search_daily WHERE day = (now() AT TIME ZONE 'UTC')::date",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        let mut restored = Vec::new();
+        for key in keys {
+            restored.push(
+                sqlx::query_scalar::<_, serde_json::Value>(
+                    "SELECT value FROM site_config WHERE key = $1",
+                )
+                .bind(key)
+                .fetch_optional(&pool)
+                .await
+                .unwrap(),
+            );
+        }
+        assert_eq!(restored, saved, "the settings were not put back");
+        let day_after: Option<serde_json::Value> = sqlx::query_scalar(today_row)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert_eq!(day_after, day_row, "today's counters were not put back");
     });
 }
 
