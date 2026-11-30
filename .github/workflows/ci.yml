@@ -156,7 +156,8 @@ jobs:
             cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights \
             the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator \
             incoming_and_curated_conferences_are_gated_by_permission \
-            search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on_it \
+            search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it \
+            use_stages_is_granted_to_the_roles_that_edit_and_to_no_other \
             a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks \
             an_italian_conference_is_marked_for_translation_and_an_english_one_is_not \
             each_deadline_renders_the_badge_for_its_distance \
