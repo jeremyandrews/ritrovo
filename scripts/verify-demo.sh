@@ -976,6 +976,53 @@ if grep -q 'data-autocomplete-url="&#x2F;api&#x2F;v1&#x2F;tags&#x2F;autocomplete
 else
     bad "the topics field has no tag autocomplete, or \"Dev\" suggests no DevOps"
 fi
+# P16: ritrovo_translate's tap_form_alter puts a language selector on the
+# conference edit form, in place of the free-text field_language box, and a
+# plain form post (no JavaScript, no X-CSRF-Token header) saves the choice.
+# On a conference made for the check and deleted after it, so no real
+# conference gains a revision.
+lang_uid="$(sql "SELECT id FROM users WHERE name = 'editor_alice'")"
+lang_id="$(sql "INSERT INTO item (id, type, title, status, author_id, stage_id, created, changed, fields, language) VALUES (gen_random_uuid(), 'conference', 'Ritrovo Language Check $RUN_TAG', 1, '${lang_uid:-00000000-0000-0000-0000-000000000000}', '$LIVE_STAGE', extract(epoch from now())::bigint, extract(epoch from now())::bigint, '{\"field_start_date\":\"2099-03-01\",\"field_end_date\":\"2099-03-02\",\"field_source_id\":\"ritrovo-language-check-$RUN_TAG\",\"field_language\":\"en\"}'::jsonb, 'en') RETURNING id" | head -c 36)"
+if [ -n "$lang_id" ]; then
+    lang_form="$(curl -s -b "$editor_jar" "$BASE/item/$lang_id/edit")"
+    lang_select="$(printf '%s' "$lang_form" | tr '\n' ' ' | grep -o '<select[^>]*name="field_language"[^>]*>.*' | sed 's#</select>.*##')"
+    if [[ "$lang_select" == *'<option value="en" selected>English (en)</option>'* ]] \
+        && [[ "$lang_select" == *'<option value="it">Italiano (it)</option>'* ]] \
+        && [[ "$lang_select" != *'value=""'* ]] \
+        && ! grep -q 'type="text"[^>]*name="field_language"\|name="field_language"[^>]*type="text"' <<<"$lang_form"; then
+        ok "editor_alice's conference edit form has a language selector (ritrovo_translate's tap_form_alter), English chosen, Italiano offered"
+    else
+        bad "the conference edit form has no language selector: ${lang_select:0:300}"
+    fi
+    lang_token="$(printf '%s' "$lang_form" | sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | head -1)"
+    lang_build="$(printf '%s' "$lang_form" | sed -n 's/.*name="_form_build_id" value="\([^"]*\)".*/\1/p' | head -1)"
+    lang_post="$(curl -s -b "$editor_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/item/$lang_id/edit" \
+        -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data-urlencode "_token=$lang_token" --data-urlencode "_form_build_id=$lang_build" \
+        --data-urlencode "title=Ritrovo Language Check $RUN_TAG" --data-urlencode "status=1" \
+        --data-urlencode "_status_rendered=1" \
+        --data-urlencode "field_start_date=2099-03-01" --data-urlencode "field_end_date=2099-03-02" \
+        --data-urlencode "field_source_id=ritrovo-language-check-$RUN_TAG" \
+        --data-urlencode "field_language=it")"
+    lang_stored="$(sql "SELECT fields->>'field_language' FROM item WHERE id = '$lang_id'")"
+    lang_page="$(curl -s "$BASE/item/$lang_id")"
+    if [ "$lang_stored" = "it" ] && [[ "$lang_page" == *'lang-badge" lang="it"'* ]]; then
+        ok "a plain form post choosing Italiano saves field_language = it (HTTP $lang_post), and the conference page's badge says so at once"
+    else
+        bad "the language selector's post (HTTP $lang_post) stored '${lang_stored:-nothing}'"
+    fi
+    sql "DELETE FROM url_alias WHERE source = '/item/$lang_id'" >/dev/null
+    sql "DELETE FROM item WHERE id = '$lang_id'" >/dev/null
+    lang_left="$(sql "SELECT (SELECT count(*) FROM item WHERE id = '$lang_id') + (SELECT count(*) FROM item_revision WHERE item_id = '$lang_id') + (SELECT count(*) FROM url_alias WHERE source = '/item/$lang_id')")"
+    if [ "$lang_left" = "0" ]; then
+        ok "the language check's conference, its revisions and its alias are gone"
+    else
+        bad "the language check left $lang_left row(s) for /item/$lang_id"
+    fi
+else
+    note "skipped the language selector check: no database access"
+fi
+
 # D23's filters keep working without JavaScript: the listing's filter is a GET
 # form, and a topic picked there narrows the page on the server to exactly the
 # upcoming Live conferences under that topic or below it.

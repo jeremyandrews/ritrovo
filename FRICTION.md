@@ -196,6 +196,17 @@ found doing the work, at the end of the findings:
 (Low), `G-NO-PER-VIEWER-TILE` (Medium), `G-PLUGIN-HAS-NO-SITE-URL` (Low) and
 `G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO` (Medium).
 
+**A12c, 2026-11-30, same revision.** Building STATUS 39.1, D14, D18, P16 and
+30.6. Two entries are **FIXED at main a611404**, each now shown by a host test
+and a `verify-demo.sh` check: `G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`
+(Trovato `1dc0467`, B95; the demo's `CACHE_TTL_ITEMS: 10` is gone) and
+`G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE` (`0c0f5a2`, B74.2).
+`G-STAGE-SWITCH-IS-ADMIN-ONLY` is **narrowed** (`20bd30a`, B69.3: the switch
+works for a holder of `use stages`). Three new entries, found doing the work, at
+the end of the findings: `G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`
+(Medium, which keeps D14 from being done), `G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH`
+(Low) and `G-SENTIMENT-HAS-NO-TEST-PROVIDER-AND-NO-SURFACE` (Low, 30.6).
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -2550,7 +2561,19 @@ asserts the landmarks and labels on the front page.
 **Recommendation.** Ship an axe or pa11y run over the default theme in CI, usable
 against a site's own.
 
-### G-STAGE-SWITCH-IS-ADMIN-ONLY: **[Medium, NEW]** search answers from Live for everyone but an administrator, so an editor cannot search the stages they edit
+### G-STAGE-SWITCH-IS-ADMIN-ONLY: **[narrowed at main a611404]** search answers from Live for everyone but an administrator, so an editor cannot search the stages they edit
+
+**Narrowed, A12c (2026-11-30).** The switch is no longer administrator only:
+since Trovato `20bd30a` (B69.3) `/admin/stage/switch` asks for the kernel's
+`use stages` (`crates/kernel/src/routes/admin.rs`, `require_use_stages`), and the
+one stage resolver gives its holder the stage they asked for with Live beneath it
+(`crates/kernel/src/routes/helpers.rs:1137`, `read_stages`). Ritrovo grants
+`use stages` to the editor and the publisher, and their switch now succeeds. The
+search half is still not there, for a different reason, recorded as
+`G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`: search leaves every internal
+stage out for everyone but an administrator, so an editor on Incoming still
+searches Live. The history follows as it was written.
+
 
 Server search takes its stage set from the session: Live, or the session's active
 stage plus Live (`crates/kernel/src/routes/search.rs:26-46`). Only
@@ -3590,4 +3613,61 @@ permission, or may perform an operation on an item (the kernel's own
 `tap_item_access` chain, run as that user), for plugins that act on a member's
 behalf in the background; or have `mail.send-to-user` take an item id and
 refuse a member the kernel would not show it to.
+
+### G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER: **[Medium, NEW]** a holder of `use stages` who switched to an internal stage still searches Live only, so an editor cannot search the stages they edit
+
+Found in A12c at `a611404`. B69.3 (Trovato `20bd30a`) made the stage a holder of
+`use stages` reads the one stage resolver's decision, search included: the
+search routes ask `read_stages` (`crates/kernel/src/routes/search.rs:200` and
+`:355`), which answers `[the session's stage, Live]` for such a holder
+(`crates/kernel/src/routes/helpers.rs:1137-1156`). B248 (Trovato `8adfb998`,
+later) then built search's visibility once per request, and for anyone but an
+administrator or the background principal it drops every requested stage whose
+visibility is `internal` before the query
+(`crates/kernel/src/content/item_service.rs:2438-2449`,
+`ItemService::search_visibility`; the doc comment at `:2397-2420` says so, and
+`UPGRADING.md` lists "a non-superuser who searched internal stages" as
+affected). Incoming and Curated are internal stages, as an editorial stage
+should be (`demo/config/stage.*.yml`), so the resolver's answer is thrown away
+and an editor on Incoming searches Live. The kernel's own test of the feature
+makes its stage `accessible` first to get round this
+(`crates/kernel/tests/stage_read_test.rs:320-330`).
+
+Observed, in `search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it`
+(`plugins/ritrovo_access/tests/ritrovo_access_host.rs`), with `use stages`
+granted to the editor: the editor's switch to Incoming is 200, and the search
+that follows answers `["Quokkafest Live"]`, not
+`["Quokkafest Incoming", "Quokkafest Live"]`. With the two stages set to
+`accessible` in a local, uncommitted run the whole test passes, so this predicate
+is the only thing in the way. Ritrovo does not make its editorial stages
+`accessible` to get past it: that would put them in reach of every path that
+treats `accessible` as "by direct URL", to hide a search rule.
+
+**Blocks.** D14's editor half; the test stays red until the kernel moves.
+
+**Recommendation.** Keep an internal stage in a search's stage set for a viewer
+who holds `use stages` and may view items on it (the same `check_access` view
+rule the per-page filter applies, `filter_search_results`), or let
+`search_visibility` take the stages `read_stages` already decided as given.
+
+### G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH: **[Low, NEW]** an item's own `language` can be set when it is created and never changed through the kernel, so a language chosen on the edit form cannot reach it
+
+Found in A12c at `a611404`. The kernel's content translation reads the item's
+`language` column as the language it is written in: the translate screen refuses
+a translation into it (`crates/kernel/src/routes/admin_translation.rs:403`).
+`CreateItem` carries a language; `UpdateItem` does not
+(`crates/kernel/src/models/item.rs:164-188`), and a presave tap can return only
+`fields` (`crates/kernel/src/content/item_service.rs:1714-1726`). So no form, and
+no plugin through the item service, can change it after the item exists.
+
+**Ritrovo's side.** The language selector `ritrovo_translate` puts on the
+conference edit form (STATUS P16) writes `field_language`, which is what the
+importer, the badge, the language filter and the translation queue read. The
+importer keeps the column in step with the field on every import
+(`plugins/ritrovo_importer/src/update_conference.sql`); an editor's change on the
+form leaves the column as it was, so the kernel's translate screen can still
+believe the conference is in its old language.
+
+**Recommendation.** A `language` on `UpdateItem`, written by the edit form's own
+language element and settable by presave, as `status` is.
 
