@@ -1726,7 +1726,25 @@ does not appear in the admin sidebar, which is hardcoded
 label, the permission and the handler declared together; or dispatch a tap over
 the selected ids so a plugin can offer an action without owning a screen.
 
-### G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE: **[Medium, NEW]** a plugin's write to an item is invisible for up to five minutes, and nothing it can call fixes that
+### G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE: **[FIXED at main a611404]** a plugin's write to an item is invisible for up to five minutes, and nothing it can call fixes that
+
+**Fixed, measured through a plugin in A12c (2026-11-30).** Since Trovato
+`1dc0467` (B95) the `db` host interface bumps the cache generation of every cache
+holding rows of a table the statement names, after it commits
+(`crates/kernel/src/host/db.rs:306`, `bump_tables` at `:314`; `item` maps to the
+item cache at `crates/kernel/src/cache/generation.rs:124`), and every server
+clears that cache on its next 250 ms poll. The host test
+`a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks` moves a
+Live conference off Live and back on `ritrovo_access`'s editorial screen and finds
+each change on the conference's anonymous page within about 250 ms, on the
+default 300-second lifetime, after a `psql` control write that shows the entry
+was cached. `verify-demo.sh` does the same for an importer update through the
+importer's own queue worker. The demo no longer sets `CACHE_TTL_ITEMS`, and
+`the_demo_keeps_the_kernel_s_item_cache_lifetime` keeps it out. A write from
+outside the kernel and every plugin (`psql`) still bumps nothing, by design;
+`trovato cache clear --kind items` is the operator's way. The history follows
+as it was written.
+
 
 `ItemService` caches Items in process, keyed by uuid, with a TTL from
 `CACHE_TTL_ITEMS` defaulting to 300 seconds

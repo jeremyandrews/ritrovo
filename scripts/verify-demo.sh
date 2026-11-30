@@ -1006,27 +1006,85 @@ for stage_pair in incoming:0193a5a0-0000-7000-8000-000000000002 curated:0193a5a0
     fi
 done
 
-# The cache after a write that bypasses ItemService, the importer's path. The
-# demo's item cache lives CACHE_TTL_ITEMS (10) seconds, and no plugin can
-# invalidate it (G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE), so a raw title
-# change is NOT on the item's page at once and IS once the entry has expired.
+# The cache after an importer update, on the kernel's default item cache
+# lifetime (300 s; the demo no longer shortens it). ritrovo_importer writes a
+# conference it has already landed with raw SQL through host::execute_raw, and
+# since Trovato 1dc0467 that host call bumps the item cache generation
+# (crates/kernel/src/host/db.rs:306), which every server clears on its next
+# 250 ms poll. So the update is on the conference's own page at once.
+#
+# Driven through the importer itself: one batch on its own queue, carrying a
+# Live conference as the feed would, rebuilt from the stored fields with its
+# name upper-cased (the source id slugs the name, so it is the same conference
+# and the importer updates it rather than adding one), then one cron call to
+# drain the queue. A psql write is made first as the control: nothing bumps a
+# generation for it, so the page keeps the cached title, which shows the entry
+# the importer's write is measured against really is cached. Afterwards the row
+# is put back exactly as it was, the item cache is cleared the operator's way
+# (`trovato cache clear --kind items`), and the queue row is deleted.
 # docs/CACHING.md walks through the same thing by hand.
-cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and title ~ '^[A-Za-z0-9 ]+\$' order by title limit 1")"
+cache_cron_key="${CRON_KEY:-ritrovo-demo-cron-key}"
+cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and title ~ '^[A-Za-z0-9 ]+\$' and title ~ '[a-z]' and fields->>'field_start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' and fields->>'field_end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' order by title limit 1")"
 if [ -n "$cache_id" ]; then
     cache_title="$(sql_text "select title from item where id='$cache_id'")"
+    cache_upper="$(sql_text "select upper(title) from item where id='$cache_id'")"
+    cache_row="$(sql "select md5(row(title, fields, language, changed, stage_id, status)::text) from item where id='$cache_id'")"
+    cache_count="$(sql "select count(*) from item where type='conference'")"
+    sql "create table if not exists verify_demo_cache_snapshot as select id, title, fields, language, changed from item where false" >/dev/null
+    sql "delete from verify_demo_cache_snapshot; insert into verify_demo_cache_snapshot select id, title, fields, language, changed from item where id='$cache_id'" >/dev/null
     curl -s -o /dev/null "$BASE/item/$cache_id"
-    sql "update item set title = title || ' Rewritten' where id='$cache_id'" >/dev/null
-    stale="$(curl -s "$BASE/item/$cache_id")"
-    t0=$SECONDS
-    until [ $((SECONDS - t0)) -ge 12 ]; do sleep 1; done
-    fresh="$(curl -s "$BASE/item/$cache_id")"
-    sql "update item set title = '$cache_title' where id='$cache_id'" >/dev/null
-    if [[ "$stale" != *"$cache_title Rewritten"* ]] && [[ "$fresh" == *"$cache_title Rewritten"* ]]; then
-        ok "a raw SQL title change is served stale from the item cache, and fresh once the 10s entry expires"
-    elif [[ "$stale" == *"$cache_title Rewritten"* ]]; then
-        note "a raw SQL title change was on the page at once; re-check G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE and docs/CACHING.md"
+    # The control: a psql write, which bumps nothing.
+    sql "update item set title = title || ' Psql' where id='$cache_id'" >/dev/null
+    control="$(curl -s "$BASE/item/$cache_id")"
+    # The importer's write, through its own queue and worker.
+    sql "insert into plugin_queue (plugin_name, queue_name, payload, created_at)
+         select 'ritrovo_importer', 'ritrovo_import',
+                jsonb_build_object('topic', 'verify-demo', 'year', 2026, 'verify_demo_held', '$RUN_TAG',
+                  'conferences', jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+                    'name', upper(s.title),
+                    'url', s.fields->>'field_url',
+                    'startDate', s.fields->>'field_start_date',
+                    'endDate', s.fields->>'field_end_date',
+                    'city', s.fields->>'field_city',
+                    'country', s.fields->>'field_country',
+                    'online', (s.fields->>'field_online')::boolean,
+                    'cfpUrl', s.fields->>'field_cfp_url',
+                    'cfpEndDate', s.fields->>'field_cfp_end_date')))::text),
+                extract(epoch from now())::bigint
+           from verify_demo_cache_snapshot s" >/dev/null
+    curl -s -o /dev/null -X POST "$BASE/cron/$cache_cron_key"
+    stored="$(sql_text "select title from item where id='$cache_id'")"
+    # Read every tenth of a second, for no longer than the kernel's own bound on
+    # a generation reaching every server (cache::generation::SETTLE, one second).
+    fresh=""
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        fresh="$(curl -s "$BASE/item/$cache_id")"
+        [[ "$fresh" == *"$cache_upper"* ]] && break
+        sleep 0.1
+    done
+    after_count="$(sql "select count(*) from item where type='conference'")"
+    # Put it back exactly, clear the cache the operator's way, drop the batch.
+    sql "update item i set title = s.title, fields = s.fields, language = s.language, changed = s.changed from verify_demo_cache_snapshot s where i.id = s.id" >/dev/null
+    (cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
+        ./trovato cache clear --kind items >/dev/null 2>&1) || true
+    sql "delete from plugin_queue where plugin_name = 'ritrovo_importer' and payload->>'verify_demo_held' = '$RUN_TAG'" >/dev/null
+    sql "drop table verify_demo_cache_snapshot" >/dev/null
+    # Inserted by the batch if the source id did not match, and so never wanted.
+    sql "delete from item where type='conference' and upper(title) = '$cache_upper' and id <> '$cache_id'" >/dev/null
+    restored_page="$(curl -s "$BASE/item/$cache_id")"
+    if [[ "$control" == *"$cache_title Psql"* ]]; then
+        bad "a psql title change reached /item/$cache_id with nothing bumped, so the item cache is not in play"
+    elif [ "$stored" = "$cache_upper" ] && [ "$after_count" = "$cache_count" ] && [[ "$fresh" == *"$cache_upper"* ]]; then
+        ok "an importer update (\"$cache_upper\") is on the conference's page within a second of the cron call, on the default item cache lifetime"
     else
-        bad "a raw SQL title change never reached /item/$cache_id"
+        bad "an importer update of /item/$cache_id: stored \"$stored\", conferences $cache_count -> $after_count, on the page: $([[ "$fresh" == *"$cache_upper"* ]] && echo yes || echo no)"
+    fi
+    restored_row="$(sql "select md5(row(title, fields, language, changed, stage_id, status)::text) from item where id='$cache_id'")"
+    cache_left="$(sql "select count(*) from plugin_queue where payload->>'verify_demo_held' = '$RUN_TAG'")"
+    if [ "$restored_row" = "$cache_row" ] && [ "$cache_left" = "0" ] && [[ "$restored_page" == *"$cache_title"* ]] && [[ "$restored_page" != *"$cache_upper"* || "$cache_title" = "$cache_upper" ]]; then
+        ok "the conference is restored exactly, on the page too, and the batch is gone"
+    else
+        bad "the cache check left /item/$cache_id changed (row restored: $([ "$restored_row" = "$cache_row" ] && echo yes || echo no), queue rows left: $cache_left)"
     fi
 else
     note "skipped the cache check: no database access"

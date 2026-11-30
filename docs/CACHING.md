@@ -1,13 +1,17 @@
 # Caching on the Ritrovo demo
 
 What is cached when a page is served, what empties each cache, and the commands
-that show a hit and a miss. Everything here was checked against Trovato 0.103.0 and
-re-checked on Trovato `main` `81290cc` (A11), with the changes marked. Every claim about invalidation is also asserted:
+that show a hit and a miss. Everything here was checked against Trovato 0.103.0,
+re-checked on Trovato `main` `81290cc` (A11) and again at the pin `a611404`
+(A12c), with the changes marked. Every claim about invalidation is also asserted:
 
 - by `scripts/verify-demo.sh`, section "search and the cache, by stage";
 - by the host test
-  `a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks`
-  in `plugins/ritrovo_access/tests/ritrovo_access_host.rs`.
+  `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`
+  in `plugins/ritrovo_access/tests/ritrovo_access_host.rs`;
+- by `the_demo_keeps_the_kernel_s_item_cache_lifetime` in
+  `demo/checks/tests/demo_wiring.rs`, which keeps a shortened lifetime out of
+  the demo.
 
 The commands assume the demo is running from `scripts/serve-demo.sh` on
 `http://localhost:3000`; set `BASE` for another port.
@@ -21,7 +25,7 @@ psql_demo() { docker compose -f docker-compose.demo.yml exec -T postgres psql -U
 
 | Cache | Where | Keyed by | Lifetime | Emptied by |
 | :- | :- | :- | :- | :- |
-| **Item cache** | in process, `ItemService` (`crates/kernel/src/content/item_service.rs:323-331`) | item uuid | `CACHE_TTL_ITEMS`: 300 s by default, **10 s on the demo** (`docker-compose.demo.yml`) | `ItemService::update` (`:736`), `delete` (`:910`) and expiry. Not by a raw SQL write. |
+| **Item cache** | in process, `ItemService` (`crates/kernel/src/content/item_service.rs:323-331`) | item uuid | `CACHE_TTL_ITEMS`: 300 s by default, on the demo too (A12c; it was 10 s) | `ItemService::update` and `delete`; a plugin's raw SQL write, through the item cache generation (`crates/kernel/src/host/db.rs:306`, every server within its 250 ms poll); `trovato cache clear --kind items`; expiry. Not by a write from outside the kernel and every plugin (`psql`). |
 | Cache layer | L1 in process, L2 Redis (`crates/kernel/src/cache/mod.rs`) | string key, with tags | per entry | tag and stage invalidation. Ritrovo reads nothing through it; the kernel's only reader on this site is AI search expansion, which is off. |
 | Static files | the browser | URL | `Cache-Control: public, max-age=86400` on `/static/*`, including the Pagefind index | a new deployment of the file. The index is rebuilt by cron when Live content is newer than the last build. |
 | Rendered pages | **none** | | | Every page, gather listing and tile is rendered per request. No HTML is cached on the server, and a page carries no `Cache-Control`. |
@@ -44,10 +48,15 @@ TITLE=$(psql_demo "select title from item where id='$ID'")
 curl -s "$BASE/item/$ID" -o /dev/null                    # MISS: loads the item and caches it
 psql_demo "update item set title = title || ' (raw)' where id='$ID'"
 curl -s "$BASE/item/$ID" | grep -c "(raw)"               # HIT: 0, the cached title
-sleep 11                                                  # the demo's TTL is 10 s
+docker compose -f docker-compose.demo.yml exec -T trovato ./trovato cache clear --kind items
 curl -s "$BASE/item/$ID" | grep -c "(raw)"               # MISS: 1, reloaded from the database
 psql_demo "update item set title = '$TITLE' where id='$ID'"
+docker compose -f docker-compose.demo.yml exec -T trovato ./trovato cache clear --kind items
 ```
+
+`psql` is the one writer nothing tells the cache about, which is what makes it
+the way to see a hit. Without the `cache clear`, the miss comes when the entry
+expires, up to `CACHE_TTL_ITEMS` (300 s) later.
 
 And the counters, labelled per cache since Trovato `ff0257a`. At 0.103.0 nothing
 incremented them (`G-CACHE-METRICS-NEVER-COUNT`, fixed). `verify-demo.sh` asserts the
@@ -65,29 +74,40 @@ the admin content form and `ItemService` in general invalidate the item's entry
 when they write. Edit a Live conference's title as `admin` and reload its page:
 the new title is there on the first request.
 
-**An importer update is not, for up to `CACHE_TTL_ITEMS`.** `ritrovo_importer`
+**So is an importer update, since Trovato `1dc0467` (A12c).** `ritrovo_importer`
 writes conferences with raw SQL through `host::execute_raw`, and so do
-`ritrovo_forms`' submission form, `ritrovo_importer`'s search text and tiles, and
-config import. No host call reaches `ItemService::invalidate`, and a plugin's
-cache keys are namespaced under the plugin's own name, so it cannot reach the
-kernel's entries even by key (FRICTION.md,
-`G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`). The commands above are this path.
+`ritrovo_access`'s editorial screen, `ritrovo_forms`' submission form and
+`ritrovo_importer`'s search text and tiles. That host call now bumps the cache
+generation of every cache holding rows of a table the statement names
+(`crates/kernel/src/host/db.rs:306`; `item` is the item cache,
+`crates/kernel/src/cache/generation.rs`), and every server, the one that ran the
+plugin included, clears that whole cache on its next 250 ms poll. Measured:
 
-**What Ritrovo does about it.** It sets `CACHE_TTL_ITEMS: 10` on the demo, which
-bounds the staleness at ten seconds. That bounds the gap and does not fix it: on
-a default install the same import is invisible on the item's own page for up to
-five minutes. Listings, tiles and search are not affected, because they read the
-database or the index, never the item cache. There is nothing more Ritrovo can do
-without a host call.
+- `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`
+  moves a Live conference off Live and back on `ritrovo_access`'s editorial
+  screen and reads its page anonymously every 50 ms: it leaves the page and
+  comes back, with a title a `psql` write gave it meanwhile, within about 250
+  ms each time, inside the kernel's one-second settle bound, on the default
+  300-second lifetime;
+- `scripts/verify-demo.sh` puts one batch on the importer's own queue that
+  carries a Live conference with its name upper-cased, pokes cron, and finds the
+  new title on the conference's page within a second; then it puts the row back
+  exactly.
 
-**A11: the pinned kernel may have closed this for plugin writes.** On Trovato `main`
-`81290cc` a plugin's `execute_raw` bumps the item cache generation
-(`crates/kernel/src/host/db.rs:306`, from `1dc0467`), so an importer write would empty
-the item cache on every server. That has not been measured from here: the commands
-above, `verify-demo.sh` and the host test all write with `psql` or `sqlx` directly,
-not through a plugin, so they still show the TTL, and the demo still sets
-`CACHE_TTL_ITEMS: 10`. Measuring it through `ritrovo_importer` is buildable and not
-built (`docs/ritrovo/STATUS.md`, 39.1).
+**What is left of the old gap.** A write from outside the kernel and every
+plugin (`psql`, a migration, a script) still bumps nothing, and its row is
+stale on its own page until the entry expires or an operator runs
+`trovato cache clear --kind items`. Both checks above make such a write first,
+as the control that shows the entry is really cached.
+
+**History.** Until Trovato `1dc0467` no host call reached the item cache, and a
+plugin's cache keys were namespaced under the plugin's own name, so an importer
+update or a promotion on the editorial screen was invisible on the item's own
+page for up to five minutes (FRICTION.md,
+`G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`, now fixed). The demo set
+`CACHE_TTL_ITEMS: 10` to bound that at ten seconds. A12c measured the fix
+through a plugin and removed the setting (**behavior change**: the demo's item
+cache lives 300 seconds again).
 
 ## An editor's view never reaches a visitor
 
