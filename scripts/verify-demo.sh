@@ -65,6 +65,19 @@ sql_text() {
         psql -U trovato -d ritrovo -tAc "$1" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*$//')
 }
 
+# The cache check's snapshot of the conference it changes (section "search and
+# the cache, by stage"), put back and dropped if one is there.
+restore_cache_snapshot() {
+    [ "$(sql "select to_regclass('verify_demo_cache_snapshot') is not null")" = "t" ] || return 0
+    sql "update item i set title = s.title, fields = s.fields, language = s.language, changed = s.changed from verify_demo_cache_snapshot s where i.id = s.id" >/dev/null
+    sql "drop table verify_demo_cache_snapshot" >/dev/null
+    (cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
+        ./trovato cache clear --kind items >/dev/null 2>&1) || true
+}
+# Milliseconds since the epoch: bash 3.2, which macOS ships, has no
+# EPOCHREALTIME and BSD date has no %N.
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+
 head_ "kernel"
 release="$(curl -s "$BASE/health" >/dev/null 2>&1 && echo up || echo down)"
 if [ "$release" = "up" ]; then ok "/health answers"; else bad "/health does not answer at $BASE"; fi
@@ -682,7 +695,9 @@ EDITORIAL_PATH="/admin/content/editorial"
 editor_jar="$(mktemp)"
 publisher_jar="$(mktemp)"
 viewer_jar="$(mktemp)"
-trap 'rm -f "$JAR" "$editor_jar" "$publisher_jar" "$viewer_jar"' EXIT
+# A cache check that stops part way (an interrupt, a failed command) leaves the
+# conference it changed in its snapshot table; put it back on the way out.
+trap 'restore_cache_snapshot; rm -f "$JAR" "$editor_jar" "$publisher_jar" "$viewer_jar"' EXIT
 
 # Log in, retrying past the rate limiter.
 #
@@ -725,6 +740,43 @@ for account in \
         bad "$name could not log in (the account, or its password, is wrong)"
     fi
 done
+
+# D18: a plugin menu entry with a parent. ritrovo_notify's "Your subscriptions"
+# is registered under /user with a {uid} path; the kernel hands a page every
+# entry under a parent as menus_by_parent, filtered to the viewer and with {uid}
+# made the viewer's own id (Trovato 0c0f5a2), and Ritrovo's page.html draws
+# menus_by_parent["/user"] in the account menu. As viewer_carol, a member: the
+# link is hers, and it opens. A visitor's account menu has no such link.
+carol_menu_uid="$(sql "SELECT id FROM users WHERE name = 'viewer_carol'")"
+carol_nav="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+carol_subs_link="$(printf '%s' "$carol_nav" | grep -o '<a href="[^"]*"[^>]*>Your subscriptions</a>' | sed 's/<a href="\([^"]*\)".*/\1/')"
+anon_nav="$(curl -s "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##')"
+if [ -n "$carol_menu_uid" ] && [ "$carol_subs_link" = "/user/$carol_menu_uid/subscriptions" ]; then
+    carol_subs_code="$(code_with "$viewer_jar" "$carol_subs_link")"
+    if [ "$carol_subs_code" = "200" ]; then
+        ok "viewer_carol's account menu has Your subscriptions -> $carol_subs_link (ritrovo_notify's tap_menu, parent /user, {uid} resolved), and it is 200"
+    else
+        bad "viewer_carol's Your subscriptions link $carol_subs_link answered $carol_subs_code"
+    fi
+else
+    bad "viewer_carol's account menu has no Your subscriptions link to her own list (found '${carol_subs_link:-none}')"
+fi
+if [[ "$anon_nav" != *"subscriptions"* ]]; then
+    ok "a visitor's account menu has no Your subscriptions link"
+else
+    bad "a visitor's account menu offers subscriptions"
+fi
+# And the entries under /admin/content in the admin bar: ritrovo_access's
+# Editorial queue for editor_alice, who may open it, followed to 200; none for
+# viewer_carol, who may not.
+alice_bar="$(curl -s -b "$editor_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+carol_bar="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+if [[ "$alice_bar" == *'href="/admin/content/editorial"'* ]] && [ "$(code_with "$editor_jar" /admin/content/editorial)" = "200" ] \
+    && [[ "$carol_bar" != *'/admin/content/editorial'* ]]; then
+    ok "editor_alice's admin bar has Editorial queue (ritrovo_access's tap_menu, parent /admin/content), and it is 200; viewer_carol's has none"
+else
+    bad "the Editorial queue entry is missing from editor_alice's admin bar, does not open, or shows to viewer_carol"
+fi
 
 # The Incoming listing: refused to a visitor, refused to a signed-in reader,
 # served to an editor.
@@ -939,6 +991,64 @@ if grep -q 'data-autocomplete-url="&#x2F;api&#x2F;v1&#x2F;tags&#x2F;autocomplete
 else
     bad "the topics field has no tag autocomplete, or \"Dev\" suggests no DevOps"
 fi
+# P16: ritrovo_translate's tap_form_alter puts a language selector on the
+# conference edit form, in place of the free-text field_language box, and a
+# plain form post (no JavaScript, no X-CSRF-Token header) saves the choice.
+# On a conference made for the check and deleted after it, so no real
+# conference gains a revision.
+lang_uid="$(sql "SELECT id FROM users WHERE name = 'editor_alice'")"
+lang_id="$(sql "INSERT INTO item (id, type, title, status, author_id, stage_id, created, changed, fields, language) VALUES (gen_random_uuid(), 'conference', 'Ritrovo Language Check $RUN_TAG', 1, '${lang_uid:-00000000-0000-0000-0000-000000000000}', '$LIVE_STAGE', extract(epoch from now())::bigint, extract(epoch from now())::bigint, '{\"field_start_date\":\"2099-03-01\",\"field_end_date\":\"2099-03-02\",\"field_source_id\":\"ritrovo-language-check-$RUN_TAG\",\"field_language\":\"en\"}'::jsonb, 'en') RETURNING id" | head -c 36)"
+if [ -n "$lang_id" ]; then
+    lang_form="$(curl -s -b "$editor_jar" "$BASE/item/$lang_id/edit")"
+    lang_select="$(printf '%s' "$lang_form" | tr '\n' ' ' | grep -o '<select[^>]*name="field_language"[^>]*>.*' | sed 's#</select>.*##')"
+    if [[ "$lang_select" == *'<option value="en" selected>English (en)</option>'* ]] \
+        && [[ "$lang_select" == *'<option value="it">Italiano (it)</option>'* ]] \
+        && [[ "$lang_select" != *'value=""'* ]] \
+        && ! grep -q 'type="text"[^>]*name="field_language"\|name="field_language"[^>]*type="text"' <<<"$lang_form"; then
+        ok "editor_alice's conference edit form has a language selector (ritrovo_translate's tap_form_alter), English chosen, Italiano offered"
+    else
+        bad "the conference edit form has no language selector: ${lang_select:0:300}"
+    fi
+    lang_token="$(printf '%s' "$lang_form" | sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | head -1)"
+    lang_build="$(printf '%s' "$lang_form" | sed -n 's/.*name="_form_build_id" value="\([^"]*\)".*/\1/p' | head -1)"
+    lang_post_out="$(curl -s -b "$editor_jar" -o /dev/null -w '%{http_code} %{redirect_url}' -X POST "$BASE/item/$lang_id/edit" \
+        -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data-urlencode "_token=$lang_token" --data-urlencode "_form_build_id=$lang_build" \
+        --data-urlencode "title=Ritrovo Language Check $RUN_TAG" --data-urlencode "status=1" \
+        --data-urlencode "_status_rendered=1" \
+        --data-urlencode "field_start_date=2099-03-01" --data-urlencode "field_end_date=2099-03-02" \
+        --data-urlencode "field_source_id=ritrovo-language-check-$RUN_TAG" \
+        --data-urlencode "field_language=it")"
+    # A browser's save lands on the item: a 303 to its own address, its live
+    # alias when it has one and /item/{id} when not (Trovato bda41d64).
+    lang_post="${lang_post_out%% *}"
+    lang_landing="${lang_post_out#* }"
+    lang_landing="${lang_landing#"$BASE"}"
+    lang_landed=no
+    if [ "$lang_landing" = "/item/$lang_id" ] \
+        || [ "$(sql "SELECT count(*) FROM url_alias WHERE source = '/item/$lang_id' AND stage_id = '$LIVE_STAGE' AND alias = '${lang_landing//\'/\'\'}'")" = "1" ]; then
+        lang_landed=yes
+    fi
+    lang_stored="$(sql "SELECT fields->>'field_language' FROM item WHERE id = '$lang_id'")"
+    lang_page="$(curl -s "$BASE/item/$lang_id")"
+    if [ "$lang_post" = "303" ] && [ "$lang_landed" = "yes" ] && [ "$lang_stored" = "it" ] \
+        && [[ "$lang_page" == *'lang-badge" lang="it"'* ]]; then
+        ok "a plain form post choosing Italiano saves field_language = it and lands on the conference ($lang_post to $lang_landing), and its badge says so at once"
+    else
+        bad "the language selector's post answered $lang_post to '${lang_landing:-nowhere}' and stored '${lang_stored:-nothing}'"
+    fi
+    sql "DELETE FROM url_alias WHERE source = '/item/$lang_id'" >/dev/null
+    sql "DELETE FROM item WHERE id = '$lang_id'" >/dev/null
+    lang_left="$(sql "SELECT (SELECT count(*) FROM item WHERE id = '$lang_id') + (SELECT count(*) FROM item_revision WHERE item_id = '$lang_id') + (SELECT count(*) FROM url_alias WHERE source = '/item/$lang_id')")"
+    if [ "$lang_left" = "0" ]; then
+        ok "the language check's conference, its revisions and its alias are gone"
+    else
+        bad "the language check left $lang_left row(s) for /item/$lang_id"
+    fi
+else
+    note "skipped the language selector check: no database access"
+fi
+
 # D23's filters keep working without JavaScript: the listing's filter is a GET
 # form, and a topic picked there narrows the page on the server to exactly the
 # upcoming Live conferences under that topic or below it.
@@ -1006,27 +1116,111 @@ for stage_pair in incoming:0193a5a0-0000-7000-8000-000000000002 curated:0193a5a0
     fi
 done
 
-# The cache after a write that bypasses ItemService, the importer's path. The
-# demo's item cache lives CACHE_TTL_ITEMS (10) seconds, and no plugin can
-# invalidate it (G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE), so a raw title
-# change is NOT on the item's page at once and IS once the entry has expired.
+# The cache after an importer update, on the kernel's default item cache
+# lifetime (300 s; the demo no longer shortens it). ritrovo_importer writes a
+# conference it has already landed with raw SQL through host::execute_raw, and
+# since Trovato 1dc0467 that host call bumps the item cache generation
+# (crates/kernel/src/host/db.rs:306), which every server clears on its next
+# 250 ms poll. So the update is on the conference's own page at once.
+#
+# Driven through the importer itself: one batch on its own queue, carrying a
+# Live conference as the feed would, rebuilt from the stored fields with its
+# name upper-cased (the source id slugs the name, so it is the same conference
+# and the importer updates it rather than adding one), then one cron call to
+# drain the queue. A psql write is made first as the control: nothing bumps a
+# generation for it, so the page keeps the cached title, which shows the entry
+# the importer's write is measured against really is cached. Afterwards the row
+# is put back exactly as it was, the item cache is cleared the operator's way
+# (`trovato cache clear --kind items`), and the queue row is deleted.
 # docs/CACHING.md walks through the same thing by hand.
-cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and title ~ '^[A-Za-z0-9 ]+\$' order by title limit 1")"
+#
+# The snapshot lives in a table, not in a shell variable, so a run that stops
+# part way leaves it behind: this run's exit trap restores from it, and the next
+# run restores from any snapshot it finds before taking its own, so an
+# interrupted check never loses the conference's own title. The check deletes
+# only a conference the batch itself added (one that did not exist before, with
+# the batch's name), never another edition that happens to share the name.
+restore_cache_snapshot
+cache_cron_key="${CRON_KEY:-ritrovo-demo-cron-key}"
+cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and title ~ '^[A-Za-z0-9 ]+\$' and title ~ '[a-z]' and fields->>'field_start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' and fields->>'field_end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' order by title limit 1")"
 if [ -n "$cache_id" ]; then
     cache_title="$(sql_text "select title from item where id='$cache_id'")"
+    cache_upper="$(sql_text "select upper(title) from item where id='$cache_id'")"
+    cache_row="$(sql "select md5(row(title, fields, language, changed, stage_id, status)::text) from item where id='$cache_id'")"
+    cache_count="$(sql "select count(*) from item where type='conference'")"
+    # Every conference that already carries the batch's name, this one included:
+    # the only ones the cleanup below may never touch.
+    cache_namesakes="$(sql "select coalesce(string_agg(quote_literal(id::text), ',' order by id), '''''') from item where type='conference' and upper(title) = upper((select title from item where id='$cache_id'))")"
+    sql "create table verify_demo_cache_snapshot as select id, title, fields, language, changed from item where id='$cache_id'" >/dev/null
     curl -s -o /dev/null "$BASE/item/$cache_id"
-    sql "update item set title = title || ' Rewritten' where id='$cache_id'" >/dev/null
-    stale="$(curl -s "$BASE/item/$cache_id")"
-    t0=$SECONDS
-    until [ $((SECONDS - t0)) -ge 12 ]; do sleep 1; done
-    fresh="$(curl -s "$BASE/item/$cache_id")"
-    sql "update item set title = '$cache_title' where id='$cache_id'" >/dev/null
-    if [[ "$stale" != *"$cache_title Rewritten"* ]] && [[ "$fresh" == *"$cache_title Rewritten"* ]]; then
-        ok "a raw SQL title change is served stale from the item cache, and fresh once the 10s entry expires"
-    elif [[ "$stale" == *"$cache_title Rewritten"* ]]; then
-        note "a raw SQL title change was on the page at once; re-check G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE and docs/CACHING.md"
+    # The control: a psql write, which bumps nothing.
+    sql "update item set title = title || ' Psql' where id='$cache_id'" >/dev/null
+    control="$(curl -s "$BASE/item/$cache_id")"
+    # The importer's write, through its own queue and worker.
+    sql "insert into plugin_queue (plugin_name, queue_name, payload, created_at)
+         select 'ritrovo_importer', 'ritrovo_import',
+                jsonb_build_object('topic', 'verify-demo', 'year', 2026, 'verify_demo_held', '$RUN_TAG',
+                  'conferences', jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+                    'name', upper(s.title),
+                    'url', s.fields->>'field_url',
+                    'startDate', s.fields->>'field_start_date',
+                    'endDate', s.fields->>'field_end_date',
+                    'city', s.fields->>'field_city',
+                    'country', s.fields->>'field_country',
+                    'online', (s.fields->>'field_online')::boolean,
+                    'cfpUrl', s.fields->>'field_cfp_url',
+                    'cfpEndDate', s.fields->>'field_cfp_end_date')))::text),
+                extract(epoch from now())::bigint
+           from verify_demo_cache_snapshot s" >/dev/null
+    curl -s -o /dev/null -X POST "$BASE/cron/$cache_cron_key"
+    # The cron call returns once the importer has written. From then on, read
+    # every tenth of a second until the kernel's own bound on a generation
+    # reaching every server (cache::generation::SETTLE, one second) has passed.
+    # A page counts only if its read finished inside that second, however long
+    # each request took.
+    cache_deadline=$(( $(now_ms) + 1000 ))
+    fresh=""
+    fresh_ms=""
+    while :; do
+        page="$(curl -s "$BASE/item/$cache_id")"
+        read_end="$(now_ms)"
+        if [ "$read_end" -gt "$cache_deadline" ]; then
+            break
+        fi
+        if [[ "$page" == *"$cache_upper"* ]]; then
+            fresh="$page"
+            fresh_ms=$(( read_end - cache_deadline + 1000 ))
+            break
+        fi
+        sleep 0.1
+    done
+    stored="$(sql_text "select title from item where id='$cache_id'")"
+    after_count="$(sql "select count(*) from item where type='conference'")"
+    # Put it back exactly, clear the cache the operator's way, drop the batch.
+    # Inserted by the batch if the source id did not match, and so never wanted:
+    # a conference with the batch's name that was not there before.
+    cache_added="$(sql "select count(*) from item where type='conference' and upper(title) = '$cache_upper' and id::text not in ($cache_namesakes)")"
+    sql "delete from item where type='conference' and upper(title) = '$cache_upper' and id::text not in ($cache_namesakes)" >/dev/null
+    restore_cache_snapshot
+    sql "delete from plugin_queue where plugin_name = 'ritrovo_importer' and payload->>'verify_demo_held' = '$RUN_TAG'" >/dev/null
+    restored_page="$(curl -s "$BASE/item/$cache_id")"
+    if [[ "$control" == *"$cache_title Psql"* ]]; then
+        bad "a psql title change reached /item/$cache_id with nothing bumped, so the item cache is not in play"
+    elif [ "$stored" = "$cache_upper" ] && [ "$after_count" = "$cache_count" ] && [ "$cache_added" = "0" ] && [ -n "$fresh" ]; then
+        ok "an importer update (\"$cache_upper\") is on the conference's page ${fresh_ms} ms after the cron call, inside the kernel's one-second bound, on the default item cache lifetime"
     else
-        bad "a raw SQL title change never reached /item/$cache_id"
+        bad "an importer update of /item/$cache_id: stored \"$stored\", conferences $cache_count -> $after_count ($cache_added added), on the page within a second: $([ -n "$fresh" ] && echo "yes, ${fresh_ms} ms" || echo no)"
+    fi
+    restored_row="$(sql "select md5(row(title, fields, language, changed, stage_id, status)::text) from item where id='$cache_id'")"
+    cache_left="$(sql "select count(*) from plugin_queue where payload->>'verify_demo_held' = '$RUN_TAG'")"
+    namesakes_left="$(sql "select count(*) from item where id::text in ($cache_namesakes)")"
+    namesakes_before="$(printf '%s' "$cache_namesakes" | tr ',' '\n' | grep -c .)"
+    if [ "$restored_row" = "$cache_row" ] && [ "$cache_left" = "0" ] && [ "$namesakes_left" = "$namesakes_before" ] \
+        && [ "$(sql "select count(*) from item where type='conference'")" = "$cache_count" ] \
+        && [ "$(sql "select to_regclass('verify_demo_cache_snapshot') is null")" = "t" ] && [[ "$restored_page" == *"$cache_title"* ]] && [[ "$restored_page" != *"$cache_upper"* || "$cache_title" = "$cache_upper" ]]; then
+        ok "the conference is restored exactly, on the page too; its $namesakes_before namesake(s) and the conference count are as they were; the batch and the snapshot are gone"
+    else
+        bad "the cache check left /item/$cache_id changed (row restored: $([ "$restored_row" = "$cache_row" ] && echo yes || echo no), queue rows left: $cache_left, namesakes $namesakes_before -> $namesakes_left)"
     fi
 else
     note "skipped the cache check: no database access"

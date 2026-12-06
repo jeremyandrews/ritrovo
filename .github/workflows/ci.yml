@@ -156,10 +156,13 @@ jobs:
             cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights \
             the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator \
             incoming_and_curated_conferences_are_gated_by_permission \
-            search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on_it \
-            a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks \
+            search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it \
+            use_stages_is_granted_to_the_roles_that_edit_and_to_no_other \
+            the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s \
+            a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks \
             an_italian_conference_is_marked_for_translation_and_an_english_one_is_not \
             each_deadline_renders_the_badge_for_its_distance \
+            the_edit_form_offers_a_language_selector_and_saving_it_writes_field_language \
             saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render \
             an_editor_lists_previews_compares_and_reverts_revisions \
             the_kernel_saves_contradictory_cfp_dates_because_no_tap_can_refuse \
@@ -182,6 +185,7 @@ jobs:
             the_final_site_url_is_set_before_any_server_starts \
             trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have \
             the_search_ai_stages_read_the_model_s_text_past_a_thinking_block \
+            a_member_s_follow_up_is_classified_off_the_request_path_and_counted \
             similar_conferences_ranks_live_conferences_by_q_and_is_empty_without_embeddings \
             the_chat_tile_is_in_the_sidebar_for_a_member_and_absent_for_a_visitor \
             the_chat_context_carries_live_conferences_and_never_an_incoming_or_curated_one \
@@ -211,6 +215,7 @@ jobs:
             unticking_the_cfp_switch_on_the_edit_form_withdraws_the_cfp_from_the_page \
             a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscribe \
             a_visitor_sees_a_sign_in_link_and_no_subscribe_control \
+            your_subscriptions_is_in_a_member_s_account_menu_with_their_own_id \
             the_toggle_is_refused_off_live \
             the_front_page_tile_lists_the_viewing_members_own_subscriptions \
             a_comment_queues_one_notice_per_subscriber_and_none_for_the_commenter \
@@ -223,6 +228,10 @@ jobs:
             a_notice_that_fails_for_a_passing_reason_is_retried_and_delivered_once \
             a_member_who_unsubscribes_before_the_digest_is_not_sent_the_stored_notice \
             a_failed_digest_read_keeps_every_notice_and_only_its_own_days_claim \
+            the_demo_keeps_the_kernel_s_item_cache_lifetime \
+            an_item_cache_lifetime_is_found_in_either_compose_form_and_nothing_else_is \
+            an_answer_that_arrives_after_the_bound_does_not_count \
+            a_new_conference_left_on_the_selector_s_default_has_its_language_detected \
             the_sdk_and_the_test_kernel_pin_the_same_trovato; do
             grep -q "^test .*${test} \.\.\. ok$" test.log \
               || { echo "::error::$test did not pass"; status=1; }

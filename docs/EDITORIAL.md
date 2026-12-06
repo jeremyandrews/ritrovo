@@ -171,18 +171,23 @@ the bootstrap uses.
 10. **Check as a visitor.** `/item/<id>` signed out is now **200**, and the
     conference appears in `/conferences`. Verified end to end on the run above.
 
-### The one wrinkle in step 10
+### Step 10's page is current at once
 
-A promoted conference appears in every **listing** immediately, because listings
-query the database, and its **own page** can lag, because the kernel caches items
-in process, keyed by id, and no host call lets a plugin invalidate that cache
-(`G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`). On a default install that is up to
-five minutes of 404 on a page that is already linked from a listing.
+A promoted conference appears in every **listing** immediately, because
+listings query the database, and on its **own page** just as soon. The kernel
+caches items in process, keyed by id, and the editorial screen moves a
+conference with a raw `UPDATE` through `host::execute_raw`; since Trovato
+`1dc0467` that host call bumps the item cache generation
+(`crates/kernel/src/host/db.rs:306`), and the server clears the item cache on
+its next 250 ms poll. `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`
+publishes and unpublishes a conference on this screen and finds the change on
+its page within that poll, on the kernel's default 300-second cache lifetime.
 
-The demo sets `CACHE_TTL_ITEMS: 10` in `docker-compose.demo.yml` so the promotion
-looks immediate. **That is a demo setting covering a kernel gap, not a
-recommendation.** The editorial screen says so on the page after every move,
-rather than letting an editor conclude the promotion failed.
+Until A12c this was the one wrinkle in step 10: no host call reached the item
+cache (`G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`, now fixed), a promoted
+conference could 404 on its own page for up to five minutes, and the demo set
+`CACHE_TTL_ITEMS: 10` to hide it while the screen warned after every move. The
+setting and the warning are gone (docs/CACHING.md).
 
 ---
 
