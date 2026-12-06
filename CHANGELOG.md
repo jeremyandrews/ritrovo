@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Pin Trovato `main` `268e5d9` (image `nightly-268e5d9`, 0.106.0): search keeps a signed-in viewer's Internal stages and leaves them to the access rule ([#46](https://github.com/jeremyandrews/ritrovo/pull/46))
+- **behavior change** Saving a conference's edit form lands on the conference's page (a 303 to its alias) instead of answering with the item as JSON ([#46](https://github.com/jeremyandrews/ritrovo/pull/46))
+- Host tests: an item form save is a 303 to the item's own address; `site_config` upserts name `(tenant_id, key)` ([#46](https://github.com/jeremyandrews/ritrovo/pull/46))
+
 - **behavior change** `ritrovo_notify`: a Subscribe/Unsubscribe toggle on a Live conference's page for a signed-in member, a plain form post; visitors get a sign in link ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
 - **behavior change** `ritrovo_notify`: a published comment on a Live conference mails each subscriber but the commenter, through the kernel's `send-to-user` ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
 - **behavior change** `ritrovo_notify`: a member can choose one daily digest instead, on `/user/{uid}/subscriptions`; the default is a mail per comment ([#43](https://github.com/jeremyandrews/ritrovo/pull/43))
