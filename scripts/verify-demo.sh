@@ -65,6 +65,19 @@ sql_text() {
         psql -U trovato -d ritrovo -tAc "$1" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*$//')
 }
 
+# The cache check's snapshot of the conference it changes (section "search and
+# the cache, by stage"), put back and dropped if one is there.
+restore_cache_snapshot() {
+    [ "$(sql "select to_regclass('verify_demo_cache_snapshot') is not null")" = "t" ] || return 0
+    sql "update item i set title = s.title, fields = s.fields, language = s.language, changed = s.changed from verify_demo_cache_snapshot s where i.id = s.id" >/dev/null
+    sql "drop table verify_demo_cache_snapshot" >/dev/null
+    (cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
+        ./trovato cache clear --kind items >/dev/null 2>&1) || true
+}
+# Milliseconds since the epoch: bash 3.2, which macOS ships, has no
+# EPOCHREALTIME and BSD date has no %N.
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+
 head_ "kernel"
 release="$(curl -s "$BASE/health" >/dev/null 2>&1 && echo up || echo down)"
 if [ "$release" = "up" ]; then ok "/health answers"; else bad "/health does not answer at $BASE"; fi
@@ -682,7 +695,9 @@ EDITORIAL_PATH="/admin/content/editorial"
 editor_jar="$(mktemp)"
 publisher_jar="$(mktemp)"
 viewer_jar="$(mktemp)"
-trap 'rm -f "$JAR" "$editor_jar" "$publisher_jar" "$viewer_jar"' EXIT
+# A cache check that stops part way (an interrupt, a failed command) leaves the
+# conference it changed in its snapshot table; put it back on the way out.
+trap 'restore_cache_snapshot; rm -f "$JAR" "$editor_jar" "$publisher_jar" "$viewer_jar"' EXIT
 
 # Log in, retrying past the rate limiter.
 #
@@ -1107,6 +1122,14 @@ done
 # is put back exactly as it was, the item cache is cleared the operator's way
 # (`trovato cache clear --kind items`), and the queue row is deleted.
 # docs/CACHING.md walks through the same thing by hand.
+#
+# The snapshot lives in a table, not in a shell variable, so a run that stops
+# part way leaves it behind: this run's exit trap restores from it, and the next
+# run restores from any snapshot it finds before taking its own, so an
+# interrupted check never loses the conference's own title. The check deletes
+# only a conference the batch itself added (one that did not exist before, with
+# the batch's name), never another edition that happens to share the name.
+restore_cache_snapshot
 cache_cron_key="${CRON_KEY:-ritrovo-demo-cron-key}"
 cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and title ~ '^[A-Za-z0-9 ]+\$' and title ~ '[a-z]' and fields->>'field_start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' and fields->>'field_end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' order by title limit 1")"
 if [ -n "$cache_id" ]; then
@@ -1114,8 +1137,10 @@ if [ -n "$cache_id" ]; then
     cache_upper="$(sql_text "select upper(title) from item where id='$cache_id'")"
     cache_row="$(sql "select md5(row(title, fields, language, changed, stage_id, status)::text) from item where id='$cache_id'")"
     cache_count="$(sql "select count(*) from item where type='conference'")"
-    sql "create table if not exists verify_demo_cache_snapshot as select id, title, fields, language, changed from item where false" >/dev/null
-    sql "delete from verify_demo_cache_snapshot; insert into verify_demo_cache_snapshot select id, title, fields, language, changed from item where id='$cache_id'" >/dev/null
+    # Every conference that already carries the batch's name, this one included:
+    # the only ones the cleanup below may never touch.
+    cache_namesakes="$(sql "select coalesce(string_agg(quote_literal(id::text), ',' order by id), '''''') from item where type='conference' and upper(title) = upper((select title from item where id='$cache_id'))")"
+    sql "create table verify_demo_cache_snapshot as select id, title, fields, language, changed from item where id='$cache_id'" >/dev/null
     curl -s -o /dev/null "$BASE/item/$cache_id"
     # The control: a psql write, which bumps nothing.
     sql "update item set title = title || ' Psql' where id='$cache_id'" >/dev/null
@@ -1137,38 +1162,54 @@ if [ -n "$cache_id" ]; then
                 extract(epoch from now())::bigint
            from verify_demo_cache_snapshot s" >/dev/null
     curl -s -o /dev/null -X POST "$BASE/cron/$cache_cron_key"
-    stored="$(sql_text "select title from item where id='$cache_id'")"
-    # Read every tenth of a second, for no longer than the kernel's own bound on
-    # a generation reaching every server (cache::generation::SETTLE, one second).
+    # The cron call returns once the importer has written. From then on, read
+    # every tenth of a second until the kernel's own bound on a generation
+    # reaching every server (cache::generation::SETTLE, one second) has passed.
+    # A page counts only if its read finished inside that second, however long
+    # each request took.
+    cache_deadline=$(( $(now_ms) + 1000 ))
     fresh=""
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        fresh="$(curl -s "$BASE/item/$cache_id")"
-        [[ "$fresh" == *"$cache_upper"* ]] && break
+    fresh_ms=""
+    while :; do
+        page="$(curl -s "$BASE/item/$cache_id")"
+        read_end="$(now_ms)"
+        if [ "$read_end" -gt "$cache_deadline" ]; then
+            break
+        fi
+        if [[ "$page" == *"$cache_upper"* ]]; then
+            fresh="$page"
+            fresh_ms=$(( read_end - cache_deadline + 1000 ))
+            break
+        fi
         sleep 0.1
     done
+    stored="$(sql_text "select title from item where id='$cache_id'")"
     after_count="$(sql "select count(*) from item where type='conference'")"
     # Put it back exactly, clear the cache the operator's way, drop the batch.
-    sql "update item i set title = s.title, fields = s.fields, language = s.language, changed = s.changed from verify_demo_cache_snapshot s where i.id = s.id" >/dev/null
-    (cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
-        ./trovato cache clear --kind items >/dev/null 2>&1) || true
+    # Inserted by the batch if the source id did not match, and so never wanted:
+    # a conference with the batch's name that was not there before.
+    cache_added="$(sql "select count(*) from item where type='conference' and upper(title) = '$cache_upper' and id::text not in ($cache_namesakes)")"
+    sql "delete from item where type='conference' and upper(title) = '$cache_upper' and id::text not in ($cache_namesakes)" >/dev/null
+    restore_cache_snapshot
     sql "delete from plugin_queue where plugin_name = 'ritrovo_importer' and payload->>'verify_demo_held' = '$RUN_TAG'" >/dev/null
-    sql "drop table verify_demo_cache_snapshot" >/dev/null
-    # Inserted by the batch if the source id did not match, and so never wanted.
-    sql "delete from item where type='conference' and upper(title) = '$cache_upper' and id <> '$cache_id'" >/dev/null
     restored_page="$(curl -s "$BASE/item/$cache_id")"
     if [[ "$control" == *"$cache_title Psql"* ]]; then
         bad "a psql title change reached /item/$cache_id with nothing bumped, so the item cache is not in play"
-    elif [ "$stored" = "$cache_upper" ] && [ "$after_count" = "$cache_count" ] && [[ "$fresh" == *"$cache_upper"* ]]; then
-        ok "an importer update (\"$cache_upper\") is on the conference's page within a second of the cron call, on the default item cache lifetime"
+    elif [ "$stored" = "$cache_upper" ] && [ "$after_count" = "$cache_count" ] && [ "$cache_added" = "0" ] && [ -n "$fresh" ]; then
+        ok "an importer update (\"$cache_upper\") is on the conference's page ${fresh_ms} ms after the cron call, inside the kernel's one-second bound, on the default item cache lifetime"
     else
-        bad "an importer update of /item/$cache_id: stored \"$stored\", conferences $cache_count -> $after_count, on the page: $([[ "$fresh" == *"$cache_upper"* ]] && echo yes || echo no)"
+        bad "an importer update of /item/$cache_id: stored \"$stored\", conferences $cache_count -> $after_count ($cache_added added), on the page within a second: $([ -n "$fresh" ] && echo "yes, ${fresh_ms} ms" || echo no)"
     fi
     restored_row="$(sql "select md5(row(title, fields, language, changed, stage_id, status)::text) from item where id='$cache_id'")"
     cache_left="$(sql "select count(*) from plugin_queue where payload->>'verify_demo_held' = '$RUN_TAG'")"
-    if [ "$restored_row" = "$cache_row" ] && [ "$cache_left" = "0" ] && [[ "$restored_page" == *"$cache_title"* ]] && [[ "$restored_page" != *"$cache_upper"* || "$cache_title" = "$cache_upper" ]]; then
-        ok "the conference is restored exactly, on the page too, and the batch is gone"
+    namesakes_left="$(sql "select count(*) from item where id::text in ($cache_namesakes)")"
+    namesakes_before="$(printf '%s' "$cache_namesakes" | tr ',' '\n' | grep -c .)"
+    if [ "$restored_row" = "$cache_row" ] && [ "$cache_left" = "0" ] && [ "$namesakes_left" = "$namesakes_before" ] \
+        && [ "$(sql "select count(*) from item where type='conference'")" = "$cache_count" ] \
+        && [ "$(sql "select to_regclass('verify_demo_cache_snapshot') is null")" = "t" ] && [[ "$restored_page" == *"$cache_title"* ]] && [[ "$restored_page" != *"$cache_upper"* || "$cache_title" = "$cache_upper" ]]; then
+        ok "the conference is restored exactly, on the page too; its $namesakes_before namesake(s) and the conference count are as they were; the batch and the snapshot are gone"
     else
-        bad "the cache check left /item/$cache_id changed (row restored: $([ "$restored_row" = "$cache_row" ] && echo yes || echo no), queue rows left: $cache_left)"
+        bad "the cache check left /item/$cache_id changed (row restored: $([ "$restored_row" = "$cache_row" ] && echo yes || echo no), queue rows left: $cache_left, namesakes $namesakes_before -> $namesakes_left)"
     fi
 else
     note "skipped the cache check: no database access"
