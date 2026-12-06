@@ -204,9 +204,11 @@ test and a `verify-demo.sh` check: `G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`
 third, `G-SEARCH-NO-ADMIN-OR-ANALYTICS` (B75.1 to B75.3), by a host test that
 has a follow-up classified through the kernel's scripted provider.
 `G-STAGE-SWITCH-IS-ADMIN-ONLY` is **narrowed** (`20bd30a`, B69.3: the switch
-works for a holder of `use stages`). Two new entries, found doing the work, at the end of the findings:
-`G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER` (Medium, which keeps D14 from
-being done) and `G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH` (Low).
+works for a holder of `use stages`). Three new entries, found doing the work,
+at the end of the findings: `G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`
+(Medium, fixed since at Trovato `268e5d9f`, B401, the pin D14 is done at),
+`G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH` (Low) and
+`G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE` (Low).
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -3628,7 +3630,17 @@ permission, or may perform an operation on an item (the kernel's own
 behalf in the background; or have `mail.send-to-user` take an item id and
 refuse a member the kernel would not show it to.
 
-### G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER: **[Medium, NEW]** a holder of `use stages` who switched to an internal stage still searches Live only, so an editor cannot search the stages they edit
+### G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER: **[FIXED at main 268e5d9]** a holder of `use stages` who switched to an internal stage still searches Live only, so an editor cannot search the stages they edit
+
+**Fixed, A12c (2026-12-06).** Trovato `268e5d9f` (B401, "One item access rule:
+every SQL visibility predicate agrees with check_access") keeps every requested
+stage for a signed-in viewer and leaves an internal one to the access rule
+(`crates/kernel/src/content/item_service.rs:2595`, `ItemService::search_visibility`,
+at that revision); only an anonymous visitor is refused an internal stage there.
+Ritrovo pins `268e5d9` since #46, and the unchanged acceptance test
+`search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it`
+passes: the editor on Incoming gets `["Quokkafest Incoming", "Quokkafest Live"]`.
+STATUS D14 is done. The finding as it stood at `a611404`:
 
 Found in A12c at `a611404`. B69.3 (Trovato `20bd30a`) made the stage a holder of
 `use stages` reads the one stage resolver's decision, search included: the
@@ -3657,7 +3669,7 @@ is the only thing in the way. Ritrovo does not make its editorial stages
 `accessible` to get past it: that would put them in reach of every path that
 treats `accessible` as "by direct URL", to hide a search rule.
 
-**Blocks.** D14's editor half; the test stays red until the kernel moves.
+**Blocked, until `268e5d9`.** D14's editor half.
 
 **Recommendation.** Keep an internal stage in a search's stage set for a viewer
 who holds `use stages` and may view items on it (the same `check_access` view
