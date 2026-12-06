@@ -157,7 +157,7 @@ services:
       retries: 20
 
   trovato:
-    image: ghcr.io/jeremyandrews/trovato:nightly-a611404
+    image: ghcr.io/jeremyandrews/trovato:nightly-268e5d9
     depends_on:
       postgres:
         condition: service_healthy
@@ -195,7 +195,7 @@ services:
   # the first import's thousands of batches 100 at a time; this calls the cron
   # route every few seconds until the queue is empty, then once a minute.
   cron:
-    image: ghcr.io/jeremyandrews/trovato:nightly-a611404
+    image: ghcr.io/jeremyandrews/trovato:nightly-268e5d9
     depends_on:
       trovato:
         condition: service_started

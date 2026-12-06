@@ -47,5 +47,5 @@
 # every mention if you want to sweep them by hand.
 
 version = "0.106.0"
-rev = "a611404df9dfeeafe7370baf21d2d0feef0d1c85"
-image = "nightly-a611404"
+rev = "268e5d9fb76cf5b05f843655b86a8b7201581538"
+image = "nightly-268e5d9"
