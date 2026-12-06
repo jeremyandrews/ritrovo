@@ -1011,7 +1011,7 @@ if [ -n "$lang_id" ]; then
     fi
     lang_token="$(printf '%s' "$lang_form" | sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' | head -1)"
     lang_build="$(printf '%s' "$lang_form" | sed -n 's/.*name="_form_build_id" value="\([^"]*\)".*/\1/p' | head -1)"
-    lang_post="$(curl -s -b "$editor_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/item/$lang_id/edit" \
+    lang_post_out="$(curl -s -b "$editor_jar" -o /dev/null -w '%{http_code} %{redirect_url}' -X POST "$BASE/item/$lang_id/edit" \
         -H 'Content-Type: application/x-www-form-urlencoded' \
         --data-urlencode "_token=$lang_token" --data-urlencode "_form_build_id=$lang_build" \
         --data-urlencode "title=Ritrovo Language Check $RUN_TAG" --data-urlencode "status=1" \
@@ -1019,12 +1019,23 @@ if [ -n "$lang_id" ]; then
         --data-urlencode "field_start_date=2099-03-01" --data-urlencode "field_end_date=2099-03-02" \
         --data-urlencode "field_source_id=ritrovo-language-check-$RUN_TAG" \
         --data-urlencode "field_language=it")"
+    # A browser's save lands on the item: a 303 to its own address, its live
+    # alias when it has one and /item/{id} when not (Trovato bda41d64).
+    lang_post="${lang_post_out%% *}"
+    lang_landing="${lang_post_out#* }"
+    lang_landing="${lang_landing#"$BASE"}"
+    lang_landed=no
+    if [ "$lang_landing" = "/item/$lang_id" ] \
+        || [ "$(sql "SELECT count(*) FROM url_alias WHERE source = '/item/$lang_id' AND stage_id = '$LIVE_STAGE' AND alias = '${lang_landing//\'/\'\'}'")" = "1" ]; then
+        lang_landed=yes
+    fi
     lang_stored="$(sql "SELECT fields->>'field_language' FROM item WHERE id = '$lang_id'")"
     lang_page="$(curl -s "$BASE/item/$lang_id")"
-    if [ "$lang_stored" = "it" ] && [[ "$lang_page" == *'lang-badge" lang="it"'* ]]; then
-        ok "a plain form post choosing Italiano saves field_language = it (HTTP $lang_post), and the conference page's badge says so at once"
+    if [ "$lang_post" = "303" ] && [ "$lang_landed" = "yes" ] && [ "$lang_stored" = "it" ] \
+        && [[ "$lang_page" == *'lang-badge" lang="it"'* ]]; then
+        ok "a plain form post choosing Italiano saves field_language = it and lands on the conference ($lang_post to $lang_landing), and its badge says so at once"
     else
-        bad "the language selector's post (HTTP $lang_post) stored '${lang_stored:-nothing}'"
+        bad "the language selector's post answered $lang_post to '${lang_landing:-nowhere}' and stored '${lang_stored:-nothing}'"
     fi
     sql "DELETE FROM url_alias WHERE source = '/item/$lang_id'" >/dev/null
     sql "DELETE FROM item WHERE id = '$lang_id'" >/dev/null
