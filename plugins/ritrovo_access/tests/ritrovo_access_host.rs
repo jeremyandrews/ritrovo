@@ -758,7 +758,7 @@ fn the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_edito
         ]
         .join("&");
         let saved = app.post_form(&path, &body, &cookies).await;
-        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        assert_saved_to_item(&pool, &saved, conference.id).await;
         let topics: serde_json::Value =
             sqlx::query_scalar("SELECT fields->'field_topics' FROM item WHERE id = $1")
                 .bind(conference.id)
@@ -911,7 +911,7 @@ fn saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render()
         );
         assert!(!body.contains("field_unrendered_note"));
         let saved = app.post_form(&path, &body, &cookies).await;
-        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        assert_saved_to_item(&pool, &saved, conference.id).await;
 
         let after: serde_json::Value = sqlx::query_scalar("SELECT fields FROM item WHERE id = $1")
             .bind(conference.id)
@@ -1034,7 +1034,7 @@ fn the_cfp_fields_show_only_while_the_cfp_switch_is_ticked() {
         ]
         .join("&");
         let saved = app.post_form(&path, &body, &cookies).await;
-        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        assert_saved_to_item(&pool, &saved, off.id).await;
         let stored: serde_json::Value = sqlx::query_scalar("SELECT fields FROM item WHERE id = $1")
             .bind(off.id)
             .fetch_one(&pool)
@@ -1064,7 +1064,7 @@ fn the_cfp_fields_show_only_while_the_cfp_switch_is_ticked() {
         ]
         .join("&");
         let saved = app.post_form(&path, &body, &cookies).await;
-        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        assert_saved_to_item(&pool, &saved, off.id).await;
         let stored: serde_json::Value = sqlx::query_scalar("SELECT fields FROM item WHERE id = $1")
             .bind(off.id)
             .fetch_one(&pool)
@@ -1324,7 +1324,7 @@ fn an_editor_lists_previews_compares_and_reverts_revisions() {
         ]
         .join("&");
         let saved = app.post_form(&path, &body, &cookies).await;
-        assert_eq!(saved.status, 200, "the save was refused: {}", saved.body);
+        assert_saved_to_item(&pool, &saved, conference.id).await;
         let second: uuid::Uuid = sqlx::query_scalar(
             "SELECT id FROM item_revision WHERE item_id = $1 ORDER BY created DESC, id DESC LIMIT 1",
         )
@@ -1465,6 +1465,35 @@ fn hidden(html: &str, name: &str) -> String {
 /// the kernel's one form renderer (it was `_csrf`).
 fn csrf(html: &str) -> String {
     hidden(html, "_token")
+}
+
+/// A browser's save of a kernel item form lands on the item: a 303 whose
+/// `Location` is the item's own address, its live alias when it has one and
+/// `/item/{id}` when not (Trovato `bda41d64`, B157b). Anything else (200 with
+/// the form again, a 403, a redirect elsewhere) is a refused save.
+async fn assert_saved_to_item(pool: &sqlx::PgPool, saved: &host::Response, id: uuid::Uuid) {
+    assert_eq!(saved.status, 303, "the save was refused: {}", saved.body);
+    let aliases: Vec<String> = sqlx::query_scalar(
+        "SELECT alias FROM url_alias WHERE source = $1 AND stage_id = $2 AND language = 'en'",
+    )
+    .bind(format!("/item/{id}"))
+    .bind(trovato_kernel::models::stage::LIVE_STAGE_ID)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    if aliases.is_empty() {
+        assert_eq!(
+            saved.location,
+            format!("/item/{id}"),
+            "the save landed elsewhere"
+        );
+    } else {
+        assert!(
+            aliases.contains(&saved.location),
+            "the save landed on {}, not on the item's alias {aliases:?}",
+            saved.location
+        );
+    }
 }
 
 /// What a urlencoded save of a kernel item form must carry: the CSRF token and
@@ -1814,7 +1843,7 @@ fn a_kernel_edit_shows_at_once_a_raw_write_waits_for_the_cache_and_no_view_leaks
         ]
         .join("&");
         let saved = app.post_form(&edit, &body, &editor).await;
-        assert_eq!(saved.status, 200, "the edit was refused: {}", saved.body);
+        assert_saved_to_item(&pool, &saved, live.id).await;
         // The edit also bumps the item cache's generation, and the watcher
         // clears the whole kind up to 250 ms later. Let that land before the
         // read below warms the entry the raw write is measured against.

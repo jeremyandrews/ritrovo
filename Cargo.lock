@@ -6055,7 +6055,7 @@ dependencies = [
 [[package]]
 name = "trovato-kernel"
 version = "0.106.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=a611404df9dfeeafe7370baf21d2d0feef0d1c85#a611404df9dfeeafe7370baf21d2d0feef0d1c85"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=268e5d9fb76cf5b05f843655b86a8b7201581538#268e5d9fb76cf5b05f843655b86a8b7201581538"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -6064,9 +6064,12 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "bytes",
  "chrono",
+ "chrono-tz",
  "clap",
  "dashmap",
+ "deunicode",
  "dotenvy",
  "fred",
  "futures-core",
@@ -6127,7 +6130,7 @@ dependencies = [
 [[package]]
 name = "trovato-mcp"
 version = "0.106.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=a611404df9dfeeafe7370baf21d2d0feef0d1c85#a611404df9dfeeafe7370baf21d2d0feef0d1c85"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=268e5d9fb76cf5b05f843655b86a8b7201581538#268e5d9fb76cf5b05f843655b86a8b7201581538"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6147,7 +6150,7 @@ dependencies = [
 [[package]]
 name = "trovato-sdk"
 version = "0.106.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=a611404df9dfeeafe7370baf21d2d0feef0d1c85#a611404df9dfeeafe7370baf21d2d0feef0d1c85"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=268e5d9fb76cf5b05f843655b86a8b7201581538#268e5d9fb76cf5b05f843655b86a8b7201581538"
 dependencies = [
  "serde",
  "serde_json",
@@ -6158,7 +6161,7 @@ dependencies = [
 [[package]]
 name = "trovato-sdk-macros"
 version = "0.106.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=a611404df9dfeeafe7370baf21d2d0feef0d1c85#a611404df9dfeeafe7370baf21d2d0feef0d1c85"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=268e5d9fb76cf5b05f843655b86a8b7201581538#268e5d9fb76cf5b05f843655b86a8b7201581538"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6168,7 +6171,7 @@ dependencies = [
 [[package]]
 name = "trovato-search-index"
 version = "0.106.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=a611404df9dfeeafe7370baf21d2d0feef0d1c85#a611404df9dfeeafe7370baf21d2d0feef0d1c85"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=268e5d9fb76cf5b05f843655b86a8b7201581538#268e5d9fb76cf5b05f843655b86a8b7201581538"
 dependencies = [
  "anyhow",
  "convert_case 0.6.0",

@@ -392,7 +392,7 @@ fn drafting_is_off_by_default_and_drafts_nothing_without_a_provider() {
 
         sqlx::query(
             "INSERT INTO site_config (key, value) VALUES ('plugin.ritrovo_translate.assist_enabled', '\"1\"') \
-             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+             ON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value",
         )
         .execute(&pool)
         .await
@@ -443,7 +443,7 @@ async fn drafting_with_scripted_provider(
         "DELETE FROM ritrovo_translation_draft",
         "DELETE FROM ai_usage_log",
         "INSERT INTO site_config (key, value) VALUES ('plugin.ritrovo_translate.assist_enabled', '\"1\"') \
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+         ON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value",
     ] {
         sqlx::query(sql).execute(pool).await.unwrap();
     }
