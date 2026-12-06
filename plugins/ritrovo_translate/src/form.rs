@@ -8,6 +8,12 @@
 //! into a `<select>` of language codes, each labelled in its own language, with
 //! the conference's language chosen.
 //!
+//! A conference with no language yet, a new one on the add form, gets the
+//! selector with nothing chosen: the kernel's "- Select -", which posts an empty
+//! value, so [`tap_item_presave`](crate::tap_item_presave) detects the language
+//! from the title and description as it does for a conference created any other
+//! way. Choosing a language there overrides the detection.
+//!
 //! It writes `field_language`, the field every part of Ritrovo reads a
 //! conference's language from (the importer, the badge, the language filter,
 //! the translation queue). The kernel's translation model reads the item's own
@@ -87,19 +93,38 @@ fn replace_in(elements: &mut serde_json::Map<String, Value>) -> bool {
                             language badge, the language filter and which language \
                             the translation queue offers it in.",
         });
+        let description = if current.is_some() {
+            select["description"].clone()
+        } else {
+            json!(format!(
+                "{} Left on \u{201c}- Select -\u{201d}, it is detected from the title \
+                 and description when the conference is saved.",
+                select["description"].as_str().unwrap_or_default()
+            ))
+        };
+        select["description"] = description;
         for key in ["title", "weight", "disabled", "attributes"] {
             if let Some(value) = element.get(key) {
                 select[key] = value.clone();
             }
         }
-        // A new conference with no language yet starts on the site default,
-        // which is what `tap_item_presave` would otherwise detect it as.
-        select["default_value"] = json!(current.unwrap_or_else(|| crate::DEFAULT_LANGUAGE.into()));
-        // A conference always has a language (`tap_item_presave` sees to it),
-        // so the kernel's "- Select -" choice, which would post an empty one,
-        // is not offered (`templates/form/select.html` draws it only for a
-        // select that is not required).
-        select["required"] = json!(true);
+        match current {
+            // A conference that has a language keeps one: required, so the
+            // kernel's "- Select -", which would post an empty value, is not
+            // offered (`templates/form/select.html` draws it only for a select
+            // that is not required).
+            Some(code) => {
+                select["default_value"] = json!(code);
+                select["required"] = json!(true);
+            }
+            // A conference with none yet is left to detection: not required, so
+            // "- Select -" is offered and chosen, and posts the empty value that
+            // `tap_item_presave` reads as "detect it".
+            None => {
+                select["default_value"] = json!("");
+                select["required"] = json!(false);
+            }
+        }
         *element = select;
         return true;
     }
@@ -174,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_conference_starts_on_the_site_default() {
+    fn a_new_conference_is_left_to_detection() {
         let mut form = edit_form(Value::Null);
         form["form_id"] = json!("item_add_conference");
         form["elements"]["field_language"]
@@ -182,7 +207,19 @@ mod tests {
             .unwrap()
             .remove("default_value");
         let form = alter(form);
-        assert_eq!(form["elements"]["field_language"]["default_value"], "en");
+        let element = &form["elements"]["field_language"];
+        assert_eq!(element["type"], "select");
+        // Nothing chosen and not required: the kernel offers "- Select -",
+        // which posts an empty value, and presave detects the language.
+        assert_eq!(element["default_value"], "");
+        assert_eq!(element["required"], false);
+        assert!(
+            element["description"]
+                .as_str()
+                .unwrap()
+                .contains("detected from the title"),
+            "{element}"
+        );
     }
 
     #[test]

@@ -351,6 +351,111 @@ fn the_edit_form_offers_a_language_selector_and_saving_it_writes_field_language(
     });
 }
 
+/// P16 on the add form. A new conference whose author leaves the language
+/// selector alone has its language detected, as one created any other way does:
+/// the selector starts on the kernel's "- Select -", which posts an empty value,
+/// and `tap_item_presave` detects an empty language from the title and
+/// description. An Italian conference saved through the untouched form is
+/// stored as Italian, not as the site default.
+///
+/// Driven through the same kernel pieces as the edit form's test above: the add
+/// form `FormBuilder` builds, `tap_form_alter`, the kernel's submission builder
+/// over the post a browser sends, and the item service, which runs presave.
+/// The conference it creates is deleted before it ends, and a leftover count
+/// proves it.
+#[test]
+fn a_new_conference_left_on_the_selector_s_default_has_its_language_detected() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+
+        let registry = trovato_kernel::content::ContentTypeRegistry::new(
+            pool.clone(),
+            std::time::Duration::from_secs(60),
+            std::sync::Arc::new(trovato_kernel::metrics::Metrics::new()),
+        );
+        let conference = registry
+            .get_or_load("conference")
+            .await
+            .unwrap()
+            .expect("demo/config declares the conference type");
+        let built = trovato_kernel::content::FormBuilder::new(conference.clone())
+            .build_add_form("/item/add/conference");
+        assert!(
+            built.elements.contains_key("field_language"),
+            "the kernel's add form has no field_language to alter"
+        );
+        let answer = host::dispatch(
+            &pool,
+            &disp,
+            PLUGIN,
+            "tap_form_alter",
+            &serde_json::to_string(&built).unwrap(),
+            host::visitor(&pool, &["create conference content"]).await,
+            host::offline_client(),
+        )
+        .await;
+        let altered: trovato_kernel::form::Form = serde_json::from_str(&answer)
+            .unwrap_or_else(|e| panic!("the kernel cannot read the altered form: {e}: {answer}"));
+        let select = serde_json::to_value(&altered.elements["field_language"]).unwrap();
+        assert_eq!(select["type"], "select", "{select}");
+        assert_eq!(select["default_value"], "", "{select}");
+        assert_eq!(select["required"], false, "{select}");
+
+        // The post a browser sends for the untouched selector: its first option,
+        // the empty "- Select -". The fixture's title is Italian on its own; its
+        // description is left out because the form takes it as block editor
+        // data, not plain text.
+        let f = fixture("italian-conference");
+        let shown = |name: &str| f.fields[name].as_str().unwrap_or_default().to_string();
+        let posted = trovato_kernel::content::submission::PostedForm(vec![
+            ("title".to_string(), f.title.clone()),
+            ("field_start_date".to_string(), shown("field_start_date")),
+            ("field_end_date".to_string(), shown("field_end_date")),
+            ("field_city".to_string(), shown("field_city")),
+            ("field_country".to_string(), shown("field_country")),
+            ("field_language".to_string(), String::new()),
+        ]);
+        let fields = trovato_kernel::content::submission::build_item_fields(
+            None,
+            &conference,
+            &altered.rendered_inputs(),
+            &posted,
+            &["plain_text".to_string()],
+        )
+        .unwrap_or_else(|e| panic!("the kernel refused the post: {e:?}"));
+        let item = host::create_conference(
+            &pool,
+            &items,
+            &f.title,
+            None,
+            serde_json::Value::Object(fields),
+        )
+        .await;
+        assert_eq!(
+            item.fields["field_language"], "it",
+            "an Italian conference saved through the untouched selector was not detected"
+        );
+
+        sqlx::query("DELETE FROM item WHERE id = $1")
+            .bind(item.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM item WHERE id = $1) \
+                  + (SELECT count(*) FROM item_revision WHERE item_id = $1)",
+        )
+        .bind(item.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left rows behind");
+    });
+}
+
 /// The view path renders the badge from the stored language and links both
 /// languages at routes the kernel serves.
 #[test]
