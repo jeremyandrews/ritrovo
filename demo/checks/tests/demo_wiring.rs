@@ -520,15 +520,61 @@ fn tutorial_templates_win_the_template_search_path() {
 #[test]
 fn the_demo_keeps_the_kernel_s_item_cache_lifetime() {
     let compose = read(COMPOSE);
-    let set: Vec<&str> = compose
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#') && l.starts_with("CACHE_TTL"))
-        .collect();
+    let set = item_cache_lifetime_settings(&compose);
     assert!(
         set.is_empty(),
-        "{COMPOSE} shortens a kernel cache lifetime, which would hide a plugin write \
+        "{COMPOSE} sets the item cache's lifetime, which would hide a plugin write \
          that does not reach the page: {set:?}"
+    );
+}
+
+/// Every line of a Compose file that sets `CACHE_TTL_ITEMS`, in either form an
+/// `environment:` block takes: a mapping (`CACHE_TTL_ITEMS: 10`) or a list
+/// (`- CACHE_TTL_ITEMS=10`), quoted or not. A comment is not a setting, and
+/// another cache's lifetime is not this one.
+fn item_cache_lifetime_settings(compose: &str) -> Vec<&str> {
+    compose
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            if line.starts_with('#') {
+                return false;
+            }
+            let entry = line.strip_prefix('-').map_or(line, str::trim_start);
+            let entry = entry.trim_start_matches(['"', '\'']);
+            entry
+                .strip_prefix("CACHE_TTL_ITEMS")
+                .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
+        })
+        .collect()
+}
+
+#[test]
+fn an_item_cache_lifetime_is_found_in_either_compose_form_and_nothing_else_is() {
+    let compose = "\
+services:
+  trovato:
+    environment:
+      # CACHE_TTL_ITEMS: 10 was the old setting
+      CACHE_TTL_SESSIONS: 60
+      CACHE_TTL_ITEMSET: 5
+  a:
+    environment:
+      CACHE_TTL_ITEMS: ${CACHE_TTL_ITEMS:-10}
+  b:
+    environment:
+      - CACHE_TTL_ITEMS=10
+  c:
+    environment:
+      - \"CACHE_TTL_ITEMS=10\"
+";
+    assert_eq!(
+        item_cache_lifetime_settings(compose),
+        vec![
+            "      CACHE_TTL_ITEMS: ${CACHE_TTL_ITEMS:-10}",
+            "      - CACHE_TTL_ITEMS=10",
+            "      - \"CACHE_TTL_ITEMS=10\"",
+        ]
     );
 }
 
