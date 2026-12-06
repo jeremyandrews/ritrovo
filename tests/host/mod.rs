@@ -870,6 +870,14 @@ impl App {
         self.create_and_log_in(id, &name, true).await
     }
 
+    /// [`Self::login_as_new_admin`], with the administrator's id, for a test
+    /// that deletes the account when it is done.
+    pub async fn login_as_new_admin_with_id(&self) -> (String, Uuid) {
+        let id = Uuid::now_v7();
+        let name = format!("ritrovo-test-admin-{}", id.simple());
+        (self.create_and_log_in(id, &name, true).await, id)
+    }
+
     /// POST a form-urlencoded body, the way a browser submits a `<form>`.
     ///
     /// `application/x-www-form-urlencoded` and no `X-CSRF-Token` header, because

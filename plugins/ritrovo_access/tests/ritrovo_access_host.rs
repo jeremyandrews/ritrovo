@@ -2097,8 +2097,10 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
             moved.contains("Moved 1 conference(s) from live to curated."),
             "the editorial screen did not move the conference: {moved}"
         );
+        // What an anonymous visitor gets for a conference that is not on Live
+        // is a 404; any other answer (a 500 included) is not the refusal.
         let elapsed = until_page(app, &page, |r| {
-            r.status != 200 && !r.body.contains("Wombatcon Psql")
+            r.status == 404 && !r.body.contains("Wombatcon Psql")
         })
         .await
         .unwrap_or_else(|| {
@@ -2139,7 +2141,7 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         assert!(as_editor.body.contains("Wombatcon Curated Secret"));
         // ...and an anonymous visitor straight after is refused it.
         let as_anonymous = app.get(&curated_page, "").await;
-        assert_ne!(as_anonymous.status, 200, "{}", as_anonymous.body);
+        assert_eq!(as_anonymous.status, 404, "{}", as_anonymous.body);
         assert!(
             !as_anonymous.body.contains("Wombatcon Curated Secret"),
             "an editor's view of a Curated conference reached an anonymous visitor"
@@ -2216,17 +2218,76 @@ async fn until_page(
     page: &str,
     done: impl Fn(&host::Response) -> bool,
 ) -> Option<std::time::Duration> {
+    until_within(
+        trovato_kernel::cache::generation::SETTLE,
+        || app.get(page, ""),
+        done,
+    )
+    .await
+}
+
+/// Ask `probe` every 50 ms until an answer satisfies `done`, and say how long
+/// that took: `Some` only when that answer had arrived within `bound`. An answer
+/// that satisfies `done` but arrives late, because the request itself was slow,
+/// is not inside the bound and counts as `None`.
+async fn until_within<R, Fut>(
+    bound: std::time::Duration,
+    mut probe: impl FnMut() -> Fut,
+    done: impl Fn(&R) -> bool,
+) -> Option<std::time::Duration>
+where
+    Fut: std::future::Future<Output = R>,
+{
     let start = std::time::Instant::now();
     loop {
-        let response = app.get(page, "").await;
-        if done(&response) {
-            return Some(start.elapsed());
-        }
-        if start.elapsed() > trovato_kernel::cache::generation::SETTLE {
+        let answer = probe().await;
+        let elapsed = start.elapsed();
+        if elapsed > bound {
             return None;
+        }
+        if done(&answer) {
+            return Some(elapsed);
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
+
+/// `until_within` times an answer when it arrives, not when it was asked
+/// for: a right answer that comes back after the bound is a miss.
+#[test]
+fn an_answer_that_arrives_after_the_bound_does_not_count() {
+    serial(async {
+        let bound = std::time::Duration::from_millis(100);
+        let late = until_within(
+            bound,
+            || async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                true
+            },
+            |done: &bool| *done,
+        )
+        .await;
+        assert_eq!(late, None, "a late answer was counted inside the bound");
+
+        let prompt = until_within(bound, || async { true }, |done: &bool| *done).await;
+        assert!(
+            prompt.is_some_and(|elapsed| elapsed <= bound),
+            "a prompt answer was not counted: {prompt:?}"
+        );
+
+        let mut asked = 0;
+        let never = until_within(
+            bound,
+            || {
+                asked += 1;
+                async { false }
+            },
+            |done: &bool| *done,
+        )
+        .await;
+        assert_eq!(never, None);
+        assert!(asked > 1, "a wrong answer was not asked again");
+    });
 }
 
 // ===========================================================================
@@ -2243,6 +2304,15 @@ use trovato_kernel::services::ai_tools::scripted_provider::{self, Recorder, Scri
 /// The app, `demo/config` imported, and Ritrovo's providers pointed at a fresh
 /// scripted provider.
 async fn ai_app() -> (&'static host::App, sqlx::PgPool, Recorder) {
+    let (app, pool) = ai_app_before_providers().await;
+    let (url, recorder) = scripted_provider::start().await;
+    ai::point_providers_at(&pool, &url).await;
+    (app, pool, recorder)
+}
+
+/// [`ai_app`] up to the point where it rewrites Ritrovo's provider settings, for
+/// a test that has to read them as `demo/config` left them first.
+async fn ai_app_before_providers() -> (&'static host::App, sqlx::PgPool) {
     let pool = host::fresh_pool().await;
     host::prepare_app_database(&pool, &[PLUGIN]).await;
     host::import_demo_config(&pool).await;
@@ -2257,9 +2327,7 @@ async fn ai_app() -> (&'static host::App, sqlx::PgPool, Recorder) {
         .cache()
         .invalidate(trovato_kernel::search::settings::SETTINGS_CACHE_KEY)
         .await;
-    let (url, recorder) = scripted_provider::start().await;
-    ai::point_providers_at(&pool, &url).await;
-    (app, pool, recorder)
+    (app, pool)
 }
 
 /// The session's CSRF token from a kernel page: the `csrf-token` meta tag the
@@ -3204,7 +3272,7 @@ async fn sentiment_today(app: &host::App, pool: &sqlx::PgPool) -> (i64, i64, i64
 #[test]
 fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
     serial(async {
-        let (app, pool, recorder) = ai_app().await;
+        let (app, pool) = ai_app_before_providers().await;
         let cache = app.state.cache();
         let keys = ["search", "ai_providers", "ai_defaults"];
         let saved: Vec<Option<serde_json::Value>> = {
@@ -3228,6 +3296,11 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
             .await
             .unwrap();
 
+        // Only now, with the provider settings read as they were, point the
+        // providers at the scripted one.
+        let (url, recorder) = scripted_provider::start().await;
+        ai::point_providers_at(&pool, &url).await;
+
         let mut settings = trovato_kernel::search::SearchSettings::load(&pool, cache).await;
         settings.followup = true;
         settings.analytics_enabled = true;
@@ -3236,14 +3309,21 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
         ai::set_fake_keys();
         let before = sentiment_today(app, &pool).await;
 
-        // The follow-up's answer, then the classifier's one word.
+        // The follow-up's answer, then the classifier's one word, held back for
+        // two seconds: off the request path, the member has the answer long
+        // before the classifier has replied.
+        let held = std::time::Duration::from_secs(2);
         recorder.push(Scripted::ok(ai::anthropic_reply(
             "RustConf Europe is in Berlin, in September.",
             60,
             12,
         )));
-        recorder.push(Scripted::ok(ai::anthropic_reply("satisfied", 30, 1)));
-        let (member, token) = member_session(app).await;
+        recorder.push(Scripted::ok(ai::anthropic_reply("satisfied", 30, 1)).after(held));
+        let (member, member_id) = app.login_as_new_member(&[]).await;
+        let profile = app.get("/user/profile", &member).await;
+        assert_eq!(profile.status, 200, "{}", profile.body);
+        let token = session_token(&profile.body);
+        let asked = std::time::Instant::now();
         let answer = post_json(
             app,
             "/api/v1/search/followup",
@@ -3256,8 +3336,19 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
             &token,
         )
         .await;
+        let answered = asked.elapsed();
         assert_eq!(answer.status, 200, "{}", answer.body);
         assert!(answer.body.contains("in September"), "{}", answer.body);
+        assert!(
+            answered < held,
+            "the follow-up took {answered:?}, as long as the classifier's held reply: \
+             it was classified on the request path"
+        );
+        assert_eq!(
+            sentiment_today(app, &pool).await,
+            before,
+            "the follow-up was counted before the classifier replied"
+        );
 
         // Counted once the worker has its reply, up to ten seconds.
         let mut after = before;
@@ -3284,7 +3375,7 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
         );
 
         // Where it shows: the administrator's search report.
-        let admin = app.login_as_new_admin().await;
+        let (admin, admin_id) = app.login_as_new_admin_with_id().await;
         let report = app.get("/admin/reports/search", &admin).await;
         assert_eq!(report.status, 200, "{}", report.body);
         let section = &report.body[report
@@ -3300,7 +3391,19 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
             &section[..section.len().min(1200)]
         );
 
-        // Put back what the test changed: the three settings, today's counters.
+        // Put back what the test changed: the two accounts, the three settings,
+        // today's counters.
+        let made = vec![member_id, admin_id];
+        sqlx::query("DELETE FROM user_roles WHERE user_id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&made)
+            .execute(&pool)
+            .await
+            .unwrap();
         ai::unset_keys();
         for (key, value) in keys.iter().zip(&saved) {
             match value {
@@ -3366,6 +3469,15 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
             .await
             .unwrap();
         assert_eq!(day_after, day_row, "today's counters were not put back");
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM users WHERE id = ANY($1)) \
+                  + (SELECT count(*) FROM user_roles WHERE user_id = ANY($1))",
+        )
+        .bind(&made)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "the test left its accounts behind");
     });
 }
 
