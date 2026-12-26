@@ -823,7 +823,12 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
                     "{what}: {}",
                     missing.body
                 );
-                refusals.push(missing.body);
+                // The kernel stamps every refusal with a fresh `request_id`,
+                // which names the request and not the conference.
+                let mut refusal = host::json(&missing.body);
+                let request_id = refusal.as_object_mut().unwrap().remove("request_id");
+                assert!(request_id.is_some(), "{what}: {}", missing.body);
+                refusals.push(refusal);
             }
             assert!(
                 refusals.iter().all(|body| *body == refusals[0]),

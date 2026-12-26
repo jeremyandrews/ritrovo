@@ -718,48 +718,93 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
 /// A date that would close the CFP after the conference ends is never saved.
 ///
 /// The plugin refuses it when the kernel asks it to describe the change, and
-/// refuses it again when the editor applies. The kernel still files a proposal
-/// for the refused description, described from the raw call instead of the
-/// plugin's summary (`crates/kernel/src/services/ai_assistant.rs`, the Write
-/// arm: "a Describe that failed ... still yields a proposal"), so applying is
-/// where the refusal lands: the proposal stays open with the plugin's reason
-/// as its outcome, which is what a refused apply does since Trovato
-/// `b3b2c0c2` (B419b, `crates/kernel/src/tools/proposals.rs`, `apply`: "A
-/// refusal leaves the proposal open and says why"), and the conference is
-/// unchanged. FRICTION.md, G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL.
+/// since the kernel's tool registry carries plugin tools a refused Describe is
+/// the call's own answer (`crates/kernel/src/tools/invoke.rs:556`): the model
+/// reads the reason and no proposal exists for an editor to apply. A proposal
+/// that was fine when it was made is checked again at Apply: here the
+/// conference is shortened in between, and applying is refused with the reason
+/// as the proposal's outcome. FRICTION.md,
+/// G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL (fixed).
 #[test]
-fn a_cfp_date_after_the_conference_ends_is_refused_at_apply_and_never_saved() {
+fn a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at_apply() {
     serial(async {
         let f = assistant_fixture().await;
         let app = f.app;
+        let (editor, _) = app.login_as_new_member(&["editor"]).await;
+        let conversation = open_conversation(app, &editor, f.live.id).await;
+        let message = format!("/api/v1/assistant/{conversation}/message");
+
         f.recorder.push(calls(
             "t1",
             "ritrovo_cfp_set_cfp_end_date",
             serde_json::json!({"conference": f.live.id.to_string(), "date": "2999-01-01"}),
         ));
         f.recorder
-            .push(Scripted::ok(ai::anthropic_reply("I proposed it.", 30, 10)));
-
-        let (editor, _) = app.login_as_new_member(&["editor"]).await;
-        let conversation = open_conversation(app, &editor, f.live.id).await;
+            .push(Scripted::ok(ai::anthropic_reply("I cannot.", 30, 10)));
         let answer = post_json(
             app,
-            &format!("/api/v1/assistant/{conversation}/message"),
+            &message,
             serde_json::json!({"message": "Move the CFP to 2999-01-01"}),
             &editor,
         )
         .await;
         assert_eq!(answer.status, 200, "{}", answer.body);
+        let events = sse_events(&answer.body);
+        let result = events
+            .iter()
+            .find(|e| e["type"] == "tool_result")
+            .unwrap_or_else(|| panic!("{}", answer.body));
+        assert_eq!(result["ok"], false, "{result}");
+        assert!(
+            result["summary"]
+                .as_str()
+                .unwrap()
+                .contains("A CFP cannot close after"),
+            "{result}"
+        );
+        assert!(
+            !events.iter().any(|e| e["type"] == "proposal"),
+            "a refused change was offered to the editor: {}",
+            answer.body
+        );
+        let filed: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tool_proposal WHERE conversation_id = $1")
+                .bind(conversation)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(filed, 0, "a refused change was filed as a proposal");
+        assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.cfp_end);
+
+        // A good date is proposed, and then the conference ends before it.
+        f.recorder.push(calls(
+            "t2",
+            "ritrovo_cfp_set_cfp_end_date",
+            serde_json::json!({"conference": f.live.id.to_string(), "date": f.corrected}),
+        ));
+        f.recorder
+            .push(Scripted::ok(ai::anthropic_reply("I proposed it.", 30, 10)));
+        let answer = post_json(
+            app,
+            &message,
+            serde_json::json!({"message": "Then a week later"}),
+            &editor,
+        )
+        .await;
         let proposal = sse_events(&answer.body)
             .into_iter()
             .find(|e| e["type"] == "proposal")
             .unwrap_or_else(|| panic!("{}", answer.body));
-        // Not the plugin's summary: the plugin refused to describe it.
-        let description = proposal["description"].as_str().unwrap();
-        assert!(
-            !description.contains("Change the CFP end date"),
-            "{description}"
-        );
+        sqlx::query(
+            "UPDATE item SET fields = jsonb_set(fields, '{field_end_date}', to_jsonb($2::text)) \
+             WHERE id = $1",
+        )
+        .bind(f.live.id)
+        .bind(&f.cfp_end)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        app.state.items().invalidate(f.live.id);
 
         let proposal_id = proposal["proposal_id"].as_str().unwrap();
         let applied = post_json(

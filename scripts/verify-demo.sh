@@ -2043,7 +2043,7 @@ else
     [ -n "$remaining" ] && [ "$remaining" != "0" ] && bad "the verification translation of $q_id was not deleted"
 fi
 
-translate_perm="$(sql "select count(*) from role_permissions rp join roles r on r.id = rp.role_id where r.name = 'editor' and rp.permission = 'translate content'")"
+translate_perm="$(sql "select count(*) from role_permissions rp join roles r on r.id = rp.role_id where r.machine_name = 'editor' and rp.permission = 'translate content'")"
 if [ -n "$translate_perm" ]; then
     if [ "$translate_perm" = "1" ]; then ok "the editor role holds translate content"; else bad "the editor role does not hold translate content"; fi
 fi

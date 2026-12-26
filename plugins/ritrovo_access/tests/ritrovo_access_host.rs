@@ -143,7 +143,10 @@ fn incoming_and_curated_conferences_are_gated_by_permission() {
                     language: None,
                     log: None,
                 },
-                &host::background(&pool).await,
+                &trovato_kernel::tap::UserContext::administrator(
+                    host::any_user(&pool).await,
+                    vec![],
+                ),
             )
             .await
             .unwrap();
@@ -515,14 +518,14 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
 
         // A role that is everything a publisher used to be on this screen
         // except the kernel's publish permission.
-        let role = "ritrovo-test-deleter";
-        sqlx::query("DELETE FROM roles WHERE name = $1")
+        let role = "ritrovo_test_deleter";
+        sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
             .execute(&pool)
             .await
             .unwrap();
         let role_id = uuid::Uuid::now_v7();
-        sqlx::query("INSERT INTO roles (id, name) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO roles (id, machine_name, name) VALUES ($1, $2, $2)")
             .bind(role_id)
             .bind(role)
             .execute(&pool)
@@ -600,7 +603,7 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
             published.body
         );
 
-        sqlx::query("DELETE FROM roles WHERE name = $1")
+        sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
             .execute(&pool)
             .await
@@ -3148,6 +3151,7 @@ fn a_save_queues_no_embed_job_without_the_semantic_plugin() {
                     sticky: None,
                     fields: Some(serde_json::json!({
                         "field_start_date": "2027-10-01",
+                        "field_end_date": "2027-10-02",
                         "field_description": "A probe for the embedding queue.",
                     })),
                     stage_id: None,
@@ -3997,7 +4001,10 @@ fn the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refus
         // The tools are the kernel's tool registry since Trovato `d22d9158`
         // (B419ab), named noun first; `b3b2c0c2` (B419b) added `proposal_get`,
         // and the registry carries the stage tools of `2a2a32f6` (B429), of
-        // which an editor's token lists `stage_list`.
+        // which an editor's token lists `stage_list`. The rest of the item
+        // operations are the last part of the registry (`41f3d0ca`, B419h),
+        // with `oauth_consent_revoke` (`7adc89e4`) and `theme_images_set`
+        // (`ff0980e2`) after it. `ritrovo_access` declares none of its own.
         assert_eq!(
             names,
             [
@@ -4005,14 +4012,20 @@ fn the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refus
                 "category_list_tags",
                 "content_type_list",
                 "gather_run",
+                "item_bulk",
+                "item_clone",
                 "item_create",
                 "item_delete",
                 "item_get",
                 "item_list",
+                "item_revert",
+                "item_revision_delete",
                 "item_update",
+                "oauth_consent_revoke",
                 "proposal_get",
                 "search_query",
                 "stage_list",
+                "theme_images_set",
             ]
         );
 

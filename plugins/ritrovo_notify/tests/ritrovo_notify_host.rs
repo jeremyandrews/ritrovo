@@ -735,7 +735,7 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
         let first = form(app, cookies.clone()).await;
         let posted = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 &format!("{first}&parent_id=&body=A+first+comment"),
                 &cookies,
             )
@@ -766,7 +766,7 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
         let second = form(app, cookies.clone()).await;
         let replied = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 &format!("{second}&parent_id={parent}&body=A+threaded+reply"),
                 &cookies,
             )
@@ -833,7 +833,7 @@ fn an_anonymous_visitor_cannot_comment() {
 
         let posted = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 "_token=forged&parent_id=&body=Spam",
                 "",
             )
@@ -1121,7 +1121,7 @@ fn a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscr
         assert!(page.body.contains(">Subscribe</button>"), "{}", page.body);
         assert!(
             page.body
-                .contains(r#"form="ritrovo-subscription-form" formaction="/user/"#),
+                .contains(r#"form="ritrovo-subscription-form" formaction="/subscriptions/"#),
             "the button does not submit the page's form: {}",
             page.body
         );
@@ -1402,22 +1402,14 @@ fn the_front_page_tile_lists_the_viewing_members_own_subscriptions() {
 
         let disp = host::dispatcher(PLUGIN);
         let items = host::items(&pool, &disp);
-        let mine = host::create_conference(
-            &pool,
-            &items,
-            "Followed Tile Conf",
-            None,
-            serde_json::json!({}),
-        )
-        .await;
-        let theirs = host::create_conference(
-            &pool,
-            &items,
-            "Someone Elses Tile Conf",
-            None,
-            serde_json::json!({}),
-        )
-        .await;
+        // Over already, so the front page's own list of upcoming conferences
+        // names neither and only the tile can.
+        let past = serde_json::json!({ "field_start_date": "2020-03-01" });
+        let mine =
+            host::create_conference(&pool, &items, "Followed Tile Conf", None, past.clone()).await;
+        let theirs =
+            host::create_conference(&pool, &items, "Someone Elses Tile Conf", None, past.clone())
+                .await;
         let (cookies, uid) = app.login_as_new_member(&[]).await;
         let (other_cookies, other) = app.login_as_new_member(&[]).await;
         subscribe(&pool, uid, mine.id).await;
@@ -1507,7 +1499,7 @@ fn a_comment_queues_one_notice_per_subscriber_and_none_for_the_commenter() {
         let html = &page.body[start..];
         let posted = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 &format!(
                     "_token={}&_form_build_id={}&parent_id=&body=Is+there+a+student+discount%3F",
                     hidden(html, "_token"),

@@ -2,7 +2,7 @@
 # (STATUS 31.7): a question box that posts to /api/v1/chat and streams the
 # answer back over SSE.
 #
-# Signed-in members only, `roles: [authenticated user]`, the kernel's pseudo-role
+# Signed-in members only, `roles: [authenticated]`, the machine name of the built in role
 # for every signed-in account, so an anonymous visitor gets no tile at all rather than
 # a box that says "please log in". Every member holds `use ai` and `use ai chat`
 # (role.00000000-0000-0000-0000-000000000002.yml); the 20,000-token daily
@@ -20,7 +20,7 @@ tile_type: chat
 config: {}
 visibility:
   roles:
-  - authenticated user
+  - authenticated
   paths_exclude:
   - /admin*
 weight: -4
