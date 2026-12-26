@@ -1264,18 +1264,30 @@ pub fn json(raw: &str) -> serde_json::Value {
 /// what fires `tap_item_presave` and `tap_item_insert`, as the author the kernel
 /// migrations seed.
 ///
-/// Written by the kernel's background principal, which is what writes every
-/// conference on the demo: the importer's queue worker. A person creating a
-/// published item now needs `publish content`, and placing it on a stage other
-/// than the default needs a workflow transition; neither is what these fixtures
-/// are about, and the suites that test who may move what do it explicitly.
+/// Written as an administrator. A person creating a published item needs
+/// `publish content`, and placing it on a stage other than the default needs a
+/// workflow transition; the kernel's background principal, which wrote these
+/// until Trovato 0.108, now holds what its role grants and neither of those.
+/// Neither is what these fixtures are about, and the suites that test who may
+/// move what do it explicitly.
+///
+/// The conference type requires a start and an end date, and the kernel holds
+/// every write to that. A fixture that is about something else may leave them
+/// out: one with no start date starts on a fixed far day, and one with no end
+/// date ends the day it starts.
 pub async fn create_conference(
     pool: &PgPool,
     items: &ItemService,
     title: &str,
     stage: Option<&str>,
-    fields: serde_json::Value,
+    mut fields: serde_json::Value,
 ) -> trovato_kernel::models::Item {
+    if fields.get("field_start_date").is_none() {
+        fields["field_start_date"] = serde_json::json!("2099-06-01");
+    }
+    if fields.get("field_end_date").is_none() {
+        fields["field_end_date"] = fields["field_start_date"].clone();
+    }
     let author = any_user(pool).await;
     items
         .create(
@@ -1291,7 +1303,7 @@ pub async fn create_conference(
                 language: None,
                 log: None,
             },
-            &background(pool).await,
+            &UserContext::administrator(author, Vec::new()),
         )
         .await
         .unwrap_or_else(|e| panic!("create conference {title}: {e:#}"))

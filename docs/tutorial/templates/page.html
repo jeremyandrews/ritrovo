@@ -137,31 +137,16 @@
 {% endblock navigation_slot %}
 {% endblock %}
 
+{# The kernel's own pages (search, the account pages, the item form) fill
+   `page_body` with their body and leave the layout around it to this file, so
+   the block has to be here, once, whether or not the page has a sidebar. #}
 {% block content %}
 {% set has_topic_trail = content is defined and content is containing("breadcrumb--topics") %}
-{% if sidebar_tiles is defined and sidebar_tiles %}
+{% set has_sidebar = sidebar_tiles is defined and sidebar_tiles %}
+{% if has_sidebar %}
 <div class="page-layout">
     <div class="page-layout__main">
-        {% if breadcrumbs is defined and breadcrumbs and not has_topic_trail %}
-        <nav class="breadcrumb" aria-label="Breadcrumb">
-            {% for crumb in breadcrumbs %}
-            {% if not loop.last %}
-            <a href="{{ crumb.path }}">{{ crumb.title }}</a>
-            <span class="breadcrumb__separator">&rsaquo;</span>
-            {% else %}
-            <span aria-current="page">{{ crumb.title }}</span>
-            {% endif %}
-            {% endfor %}
-        </nav>
-        {% endif %}
-        {% if page_heading is defined and page_heading %}<h1 class="page-title">{{ page_heading }}</h1>{% endif %}
-        {{ content | safe }} {# SAFE: kernel render pipeline output — HTML sanitized via SAFE_TAGS and Tera autoescape #}
-    </div>
-    <aside class="page-layout__sidebar" aria-label="Sidebar">
-        {{ sidebar_tiles | safe }} {# SAFE: kernel tile render pipeline output #}
-    </aside>
-</div>
-{% else %}
+{% endif %}
 {% if breadcrumbs is defined and breadcrumbs and not has_topic_trail %}
 <nav class="breadcrumb" aria-label="Breadcrumb">
     {% for crumb in breadcrumbs %}
@@ -175,7 +160,15 @@
 </nav>
 {% endif %}
 {% if page_heading is defined and page_heading %}<h1 class="page-title">{{ page_heading }}</h1>{% endif %}
+{% block page_body %}
 {{ content | safe }} {# SAFE: kernel render pipeline output — HTML sanitized via SAFE_TAGS and Tera autoescape #}
+{% endblock page_body %}
+{% if has_sidebar %}
+    </div>
+    <aside class="page-layout__sidebar" aria-label="Sidebar">
+        {{ sidebar_tiles | safe }} {# SAFE: kernel tile render pipeline output #}
+    </aside>
+</div>
 {% endif %}
 {% endblock %}
 
