@@ -235,7 +235,7 @@ the end of the findings: `G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN` (Medium),
 
 **A42, 2026-12-26, Trovato `main` at `c7fff878`.** The pin moved from `5e1efba1`,
 and every open entry was read against the source at `ee7e9d01`; the one commit
-after it changes deployment files only. 34 are **FIXED at main
+after it changes deployment files only. 35 are **FIXED at main
 ee7e9d01**, each marked in place with the kernel file and line, and with whether a
 test here shows it or the source was read. The workarounds for
 `G-NO-ITEM-STAGE-TRANSITION`, `G-ITEM-API-BYPASSES-ITEM-SERVICE`,
@@ -1100,7 +1100,9 @@ but not an avatar, because a plugin route's body is UTF-8 text of at most 256 Ki
 **Recommendation.** Profile fields defined like item fields, public profile pages,
 and the form built through `FormService`.
 
-### G-BATCH-NO-EXECUTOR: **[Medium, NEW]** a batch can be created and polled, and nothing ever runs one
+### G-BATCH-NO-EXECUTOR: **[FIXED at main ee7e9d01]** a batch can be created and polled, and nothing ever runs one
+
+**Fixed at Trovato `main` `ee7e9d01` (`0cd3668f`; shown by a host test for a small selection and read from the source for a large one, A42).** `BatchExecutor::submit` runs a small selection in the request and queues a larger one (`crates/kernel/src/batch/executor.rs:121-186`), for the bulk actions in `crates/kernel/src/batch/actions.rs:185-243`, and reports through the progress record. Reindexing and alias regeneration are not among them. What follows is the entry as written.
 
 `/api/batch` creates a Redis progress record (`crates/kernel/src/routes/batch.rs:88-114`,
 `crates/kernel/src/batch/service.rs`), and nothing outside `batch/` calls
