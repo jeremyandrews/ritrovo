@@ -877,7 +877,7 @@ fn an_anonymous_visitor_cannot_comment() {
 use std::sync::Arc;
 
 use trovato_kernel::services::email::EmailService;
-use trovato_kernel::tap::{RequestState, UserContext};
+use trovato_kernel::tap::RequestState;
 
 /// The front page item, as `demo/config/variable.site_front_page.yml` names it.
 const FRONT_PAGE: &str = "7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06";
@@ -918,7 +918,7 @@ async fn dispatch_with_mail(
         tap,
         input,
         PLUGIN,
-        RequestState::new(UserContext::background(), services),
+        RequestState::new(host::background(pool).await, services),
     )
     .await
     .unwrap_or_else(|| panic!("{PLUGIN} did not answer {tap}"))
@@ -1328,7 +1328,7 @@ fn the_toggle_is_refused_off_live() {
         let (cookies, uid) = app.login_as_new_member(&[]).await;
         let admin = app.login_as_new_admin().await;
         let admin_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM users WHERE is_admin AND name LIKE 'ritrovo-test-admin-%' ORDER BY created DESC LIMIT 1",
+            "SELECT id FROM users WHERE name LIKE 'ritrovo-test-admin-%' ORDER BY created DESC LIMIT 1",
         )
         .fetch_one(&pool)
         .await

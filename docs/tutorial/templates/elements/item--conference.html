@@ -107,9 +107,9 @@
             {{ subscribe_block | safe }} {# SAFE: ritrovo_notify's markup, cleaned by the kernel (Policy::Display) #}
             {% if viewer is defined and viewer.authenticated %}
             {% if subscribe_block is containing('data-ritrovo-subscribe="unsubscribe"') %}
-            <button type="submit" form="ritrovo-subscription-form" formaction="/user/{{ viewer.id }}/subscriptions/unsubscribe" name="return" value="item" class="ritrovo-subscribe__button">Unsubscribe</button>
+            <button type="submit" form="ritrovo-subscription-form" formaction="/subscriptions/{{ viewer.id }}/unsubscribe" name="return" value="item" class="ritrovo-subscribe__button">Unsubscribe</button>
             {% elif subscribe_block is containing('data-ritrovo-subscribe="subscribe"') %}
-            <button type="submit" form="ritrovo-subscription-form" formaction="/user/{{ viewer.id }}/subscriptions/subscribe" name="return" value="item" class="ritrovo-subscribe__button">Subscribe</button>
+            <button type="submit" form="ritrovo-subscription-form" formaction="/subscriptions/{{ viewer.id }}/subscribe" name="return" value="item" class="ritrovo-subscribe__button">Subscribe</button>
             {% endif %}
             {% endif %}
         </div>

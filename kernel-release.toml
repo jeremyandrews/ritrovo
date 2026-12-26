@@ -39,7 +39,7 @@
 # than a variable.
 #
 # WHAT THIS DOES NOT OWN. The generator owns the places where naming the wrong
-# release BREAKS something: the three revs, the six manifests, the demo image,
+# release BREAKS something: the two revs, the six manifests, the demo image,
 # and the marker blocks in README.md and docs/INSTALL.md.
 # Other files name the release in prose that is dated or narrative, and a bump
 # does not silently falsify them the way a stale manifest breaks an install. They

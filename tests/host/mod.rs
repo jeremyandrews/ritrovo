@@ -155,14 +155,91 @@ pub async fn uninstall(pool: &PgPool, name: &str) {
 /// the manifest's migrations; enable checks `api_version` again. Both are the
 /// code an operator's command runs, so a manifest that an operator could not
 /// install fails here the same way.
+///
+/// **`tap_install` is recorded as done, never run, for a plugin that has one.**
+/// The first enable dispatches it on the kernel's own outbound client, which
+/// reaches the real network, and `ritrovo_importer`'s fetches years of
+/// conferences. Its suite dispatches the tap itself, on a client that resolves
+/// to fixtures. The claim is the kernel's own (`claim_tap_install`), taken on
+/// the status row a server's first start leaves for a plugin it found.
 pub async fn install_and_enable(pool: &PgPool, name: &str) -> Result<(), String> {
-    let dirs = [overlay_plugins()];
-    trovato_kernel::plugin::cli::cmd_plugin_install(pool, &dirs, name)
+    use trovato_kernel::plugin::status;
+
+    let state = cli_state(pool).await;
+    let info = trovato_kernel::plugin::PluginInfo::parse(
+        &plugin_dir(name).join(format!("{name}.info.toml")),
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    if info.taps.implements.iter().any(|tap| tap == "tap_install")
+        && !status::is_installed(pool, name).await.unwrap()
+    {
+        assert!(
+            info.dependencies.is_empty(),
+            "{name} has dependencies, whose check a row written here would skip"
+        );
+        status::auto_install_new_plugins(pool, &[(name, info.version.as_str(), true)])
+            .await
+            .unwrap();
+        assert!(status::claim_tap_install(pool, name).await.unwrap());
+        status::set_status(pool, name, status::STATUS_DISABLED)
+            .await
+            .unwrap();
+    }
+    trovato_kernel::plugin::cli::cmd_plugin_install(state, name)
         .await
         .map_err(|e| format!("{e:#}"))?;
-    trovato_kernel::plugin::cli::cmd_plugin_enable(pool, &dirs, name)
+    trovato_kernel::plugin::cli::cmd_plugin_enable(state, name)
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+/// The state the kernel's plugin commands take, as `trovato plugin install`
+/// builds it: `AppState::for_inspection` over the overlay, which writes nothing.
+///
+/// Built once per binary, before any Ritrovo plugin is enabled: what the
+/// commands need of it is the database, the search path and an engine to
+/// compile with, and a plugin another suite left enabled may depend on one the
+/// overlay does not carry (see [`prepare_app_database`]).
+async fn cli_state(pool: &PgPool) -> &'static trovato_kernel::AppState {
+    static STATE: OnceLock<trovato_kernel::AppState> = OnceLock::new();
+    if let Some(state) = STATE.get() {
+        return state;
+    }
+    disable_ritrovo_plugins_except(pool, &[]).await;
+    let state = trovato_kernel::AppState::for_inspection(&config())
+        .await
+        .unwrap_or_else(|e| {
+            panic!("AppState::for_inspection: {e:#}. These tests need Postgres and Redis.")
+        });
+    let _ = STATE.set(state);
+    STATE.get().expect("state just set")
+}
+
+/// The configuration the suites run the kernel with: this database and Redis,
+/// the overlay's plugins, and the demo's template search path.
+fn config() -> trovato_kernel::Config {
+    let mut config = trovato_kernel::Config::from_env().expect("load kernel config");
+    config.database_url = database_url();
+    config.redis_url = redis_url();
+    config.plugins_dirs = vec![overlay_plugins()];
+    // The kernel's own templates, then Ritrovo's, as the demo's TEMPLATES_DIR
+    // orders them. The kernel refuses to start without the templates its page
+    // builder components name, and the image ships them in /app/templates.
+    config.templates_dirs = vec![
+        kernel_source_dir().join("templates"),
+        repo_root().join("docs/tutorial/templates"),
+    ];
+    config.trusted_proxies = trovato_kernel::client_addr::TrustedProxies::parse("127.0.0.1")
+        .expect("parse trusted proxies");
+    config
+}
+
+/// The kernel's background principal, as cron and the queue worker carry it:
+/// the `system` account with what its role grants.
+pub async fn background(pool: &PgPool) -> UserContext {
+    trovato_kernel::services::system_account::context(pool)
+        .await
+        .expect("load the system account")
 }
 
 pub async fn plugin_status(pool: &PgPool, name: &str) -> Option<i16> {
@@ -288,8 +365,6 @@ pub fn items(pool: &PgPool, disp: &Arc<TapDispatcher>) -> ItemService {
         disp.clone(),
         services(pool, disp, offline_client()),
         Duration::from_secs(60),
-        None,
-        None,
         std::sync::Arc::new(trovato_kernel::metrics::Metrics::new()),
     )
 }
@@ -597,9 +672,8 @@ pub struct App {
 /// matched the request, which is when the server would try the live routes.
 const UNMATCHED_BY_THE_KERNEL: &str = "x-ritrovo-harness-unmatched";
 
-/// The kernel's `AppState` over the overlay, and a router carrying the routes
-/// these suites request: login and the kernel routes listed below, with every
-/// plugin-served API route behind them as the server has it.
+/// The kernel's `AppState` over the overlay, and a router carrying the kernel's
+/// own routes with every plugin route behind them, as the server has it.
 ///
 /// Built once per binary, on the shared runtime, for the same address-space
 /// reason as [`dispatcher`]. The middleware is the subset of the kernel's
@@ -614,20 +688,7 @@ pub async fn app() -> &'static App {
     if let Some(app) = APP.get() {
         return app;
     }
-    let mut config = trovato_kernel::Config::from_env().expect("load kernel config");
-    config.database_url = database_url();
-    config.redis_url = redis_url();
-    config.plugins_dirs = vec![overlay_plugins()];
-    // The kernel's own templates, then Ritrovo's, as the demo's TEMPLATES_DIR
-    // orders them. The kernel refuses to start without the templates its page
-    // builder components name, and the image ships them in /app/templates.
-    config.templates_dirs = vec![
-        kernel_source_dir().join("templates"),
-        repo_root().join("docs/tutorial/templates"),
-    ];
-    config.trusted_proxies = trovato_kernel::client_addr::TrustedProxies::parse("127.0.0.1")
-        .expect("parse trusted proxies");
-
+    let config = config();
     let state = trovato_kernel::AppState::new(&config)
         .await
         .unwrap_or_else(|e| panic!("AppState::new: {e:#}. These tests need Postgres and Redis."));
@@ -640,36 +701,12 @@ pub async fn app() -> &'static App {
     .await
     .expect("create session layer");
 
-    let routes = axum::Router::new()
-        .merge(trovato_kernel::routes::auth::router())
-        // The kernel's own item routes, `/item/{id}/edit` among them. A6 tests
-        // what that form preserves and what it destroys, and the only honest way
-        // to find out is to drive the kernel's route rather than a reading of it.
-        .merge(trovato_kernel::routes::item::router())
-        // The kernel's JSON API, `/api/v1` and its deprecated unversioned
-        // aliases, built as the server builds it. A7 asserts that a signed-in
-        // member can post a comment and reply to it on the strength of what
-        // `demo/config` grants, and the only honest way to find that out is to
-        // post to the route a browser posts to. The comment routes answer only
-        // while `trovato_comments` is enabled; [`enable_comments`] is that half.
-        // A9's `/api/search` is here too.
-        .merge(trovato_kernel::routes::api_v1::router(&state))
-        // The kernel's server search page (`/search`) and its admin
-        // routes, `/admin/stage/switch` among them. A9 asserts which stages a
-        // search answers from, for whom, and that only the stage switch changes
-        // it; the honest way is the route a browser calls.
-        .merge(trovato_kernel::routes::search::router())
-        // The gather pages, `/gather/{query_id}`. A9b asserts what the
-        // similar-conferences gather answers with no embedding provider.
-        .merge(trovato_kernel::routes::gather::router())
-        // The AI assistant's page and API, `/ai/assistant/{scope}/{id}` and
-        // `/api/v1/assistant/...`. A9b drives `ritrovo_cfp`'s conference scope
-        // through them, as an editor's browser does.
-        .merge(trovato_kernel::routes::assistant::router())
-        .merge(trovato_kernel::routes::admin::router());
+    // Every route the kernel itself answers, from the function the server
+    // mounts them with, `/mcp` and the tools endpoints among them.
+    let routes = trovato_kernel::routes::kernel_router(&state);
     // Plugin routes are NOT merged here. The server serves them from its live
     // routes, which its router reaches only as a fallback, after every kernel
-    // route has had its chance (crates/kernel/src/main.rs:1301-1316,
+    // route has had its chance (crates/kernel/src/main.rs,
     // `routes::live`): a kernel route that matches a path wins over a plugin
     // route at the same path. Merging them into one router instead lets
     // axum's static-over-parameter rule pick the plugin's `/user/bio` over the
@@ -708,6 +745,12 @@ pub async fn app() -> &'static App {
             state.clone(),
             trovato_kernel::middleware::negotiate_language,
         ))
+        // An `Authorization: Bearer` API token signs its request in, as the
+        // server's stack does it: inside the session layer, outside the routes.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            trovato_kernel::middleware::authenticate_api_token,
+        ))
         // Each request's theme, CSRF, flash and language scopes, inside the
         // session layer as the server has it (crates/kernel/src/main.rs,
         // `scope_theme`). Without it the language negotiation records has
@@ -741,6 +784,27 @@ pub async fn app() -> &'static App {
     APP.get().expect("app just set")
 }
 
+/// Mark every Ritrovo plugin but those in `keep` disabled, where installed.
+async fn disable_ritrovo_plugins_except(pool: &PgPool, keep: &[&str]) {
+    for name in [
+        "ritrovo_importer",
+        "ritrovo_access",
+        "ritrovo_cfp",
+        "ritrovo_forms",
+        "ritrovo_notify",
+        "ritrovo_translate",
+    ] {
+        if !keep.contains(&name) {
+            let _ = trovato_kernel::plugin::status::set_status(
+                pool,
+                name,
+                trovato_kernel::plugin::status::STATUS_DISABLED,
+            )
+            .await;
+        }
+    }
+}
+
 /// Install and enable the named plugins and record their `tap_install` as done,
 /// so building the `AppState` loads them without firing any install tap.
 pub async fn prepare_app_database(pool: &PgPool, plugins: &[&str]) {
@@ -757,22 +821,7 @@ pub async fn prepare_app_database(pool: &PgPool, plugins: &[&str]) {
     // enabled plugin set" — in a suite that has nothing to do with translation.
     //
     // Naming the set positively rather than hoping the database is clean.
-    for name in [
-        "ritrovo_importer",
-        "ritrovo_access",
-        "ritrovo_cfp",
-        "ritrovo_notify",
-        "ritrovo_translate",
-    ] {
-        if !plugins.contains(&name) {
-            let _ = trovato_kernel::plugin::status::set_status(
-                pool,
-                name,
-                trovato_kernel::plugin::status::STATUS_DISABLED,
-            )
-            .await;
-        }
-    }
+    disable_ritrovo_plugins_except(pool, plugins).await;
     for name in plugins {
         install_and_enable(pool, name)
             .await
@@ -836,11 +885,34 @@ impl App {
         }
     }
 
+    /// [`Self::send`], with the answer's headers whole: its status, headers
+    /// and body.
+    pub async fn send_raw(
+        &self,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (u16, axum::http::HeaderMap, String) {
+        use tower::ServiceExt;
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.unwrap();
+        (
+            parts.status.as_u16(),
+            parts.headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
     /// Every visible plugin page in the menu registry (each `GET` entry a
     /// plugin shows in a menu) is answered by its plugin through this router,
     /// as the server's router answers it.
     ///
-    /// Two things, for each page. No kernel route matches the path, so the
+    /// First, the kernel dropped nothing any plugin declared: no skipped route,
+    /// no refused menu entry, no refused tool and no refused assistant scope. A
+    /// dropped declaration leaves no trace in the registry the pages below are
+    /// read from, so without this a page the kernel stopped serving would leave
+    /// the check instead of failing it.
+    ///
+    /// Then two things, for each page. No kernel route matches the path, so the
     /// server's router falls through to the live routes rather than answering
     /// itself (a kernel `/user/{id}` once took `/user/bio` that way, and the
     /// demo's account menu linked to a 404). And a signed-in administrator who
@@ -852,6 +924,12 @@ impl App {
     /// Deletes the administrator it signs in as.
     pub async fn assert_every_plugin_menu_page_is_reached(&self) -> usize {
         use tower::ServiceExt;
+        let dropped = self.dropped_declarations();
+        assert!(
+            dropped.is_empty(),
+            "the kernel dropped what a plugin declares:\n{}",
+            dropped.join("\n")
+        );
         let (admin, admin_id) = self.login_as_new_admin_with_id().await;
         let uid = admin_id.to_string();
         let pages: Vec<(String, String, String)> = self
@@ -860,7 +938,7 @@ impl App {
             .all()
             .filter(|menu| {
                 menu.visible
-                    && menu.handler_type == "api"
+                    && menu.handler_type == "route"
                     && menu.method.eq_ignore_ascii_case("GET")
             })
             .map(|menu| (menu.plugin.clone(), menu.path.clone(), menu.title.clone()))
@@ -917,6 +995,41 @@ impl App {
         pages.len()
     }
 
+    /// Every declaration of a loaded plugin the kernel did not take, one line
+    /// each: what `trovato plugin list` and `/admin/plugins` report. The suites
+    /// load Ritrovo's plugins and no others, so each is one of Ritrovo's.
+    pub fn dropped_declarations(&self) -> Vec<String> {
+        let skips = self.state.plugin_route_skips();
+        let mut dropped: Vec<String> = skips
+            .shared
+            .iter()
+            .chain(skips.sites.values().flatten())
+            .map(|s| format!("{}: route {} {}: {}", s.plugin, s.method, s.path, s.reason))
+            .collect();
+        dropped.extend(
+            self.state
+                .menu_registry()
+                .rejections()
+                .iter()
+                .map(|r| format!("{}: menu entry {}: {}", r.plugin, r.path, r.reason)),
+        );
+        dropped.extend(
+            self.state
+                .plugin_tools()
+                .rejections()
+                .iter()
+                .map(|r| format!("{}: tool {}: {}", r.plugin, r.tool, r.reason)),
+        );
+        dropped.extend(
+            self.state
+                .assistant_scopes()
+                .rejections()
+                .iter()
+                .map(|r| format!("{}: assistant scope {}: {}", r.plugin, r.scope, r.reason)),
+        );
+        dropped
+    }
+
     /// Create an ordinary member holding the named demo roles, and log in.
     ///
     /// Returns the session cookie and the new user's id, because a test that
@@ -940,7 +1053,7 @@ impl App {
         let cookies = self.create_and_log_in(id, &name, false).await;
 
         for role in roles {
-            let role_id: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE name = $1")
+            let role_id: Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE machine_name = $1")
                 .bind(role)
                 .fetch_optional(self.state.db())
                 .await
@@ -1011,18 +1124,26 @@ impl App {
             .hash_password(TEST_PASSWORD.as_bytes(), &SaltString::generate(&mut OsRng))
             .unwrap()
             .to_string();
-        sqlx::query(
-            "INSERT INTO users (id, name, pass, mail, status, is_admin) \
-             VALUES ($1, $2, $3, $4, 1, $5)",
-        )
-        .bind(id)
-        .bind(name)
-        .bind(&hash)
-        .bind(format!("{name}@example.test"))
-        .bind(is_admin)
-        .execute(self.state.db())
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO users (id, name, pass, mail, status) VALUES ($1, $2, $3, $4, 1)")
+            .bind(id)
+            .bind(name)
+            .bind(&hash)
+            .bind(format!("{name}@example.test"))
+            .execute(self.state.db())
+            .await
+            .unwrap();
+        if is_admin {
+            // An administrator is whoever holds a role with `is_admin`.
+            let granted = sqlx::query(
+                "INSERT INTO user_roles (user_id, role_id) \
+                 SELECT $1, id FROM roles WHERE is_admin AND tenant_id IS NULL LIMIT 1",
+            )
+            .bind(id)
+            .execute(self.state.db())
+            .await
+            .unwrap();
+            assert_eq!(granted.rows_affected(), 1, "no role makes an administrator");
+        }
 
         self.log_in(name).await
     }
@@ -1170,7 +1291,7 @@ pub async fn create_conference(
                 language: None,
                 log: None,
             },
-            &UserContext::background(),
+            &background(pool).await,
         )
         .await
         .unwrap_or_else(|e| panic!("create conference {title}: {e:#}"))
@@ -1207,7 +1328,6 @@ pub async fn create_demo_users(pool: &PgPool) {
                     name: name.to_string(),
                     password: password.to_string(),
                     mail: format!("{name}@ritrovo.example"),
-                    is_admin: false,
                     display_name: String::new(),
                 },
             )
@@ -1224,7 +1344,7 @@ pub async fn create_demo_users(pool: &PgPool) {
         )
         .await
         .unwrap();
-        let role = Role::find_by_name(pool, role)
+        let role = Role::find_by_machine_name(pool, role)
             .await
             .unwrap()
             .unwrap_or_else(|| panic!("no role {role}; import demo/config first"));
@@ -1259,5 +1379,6 @@ pub async fn visitor_named(pool: &PgPool, username: &str) -> UserContext {
     .await
     .unwrap_or_else(|e| panic!("load permissions for {username}: {e}"));
 
-    trovato_kernel::permissions::context_from_permissions(&user, permissions)
+    // None of the accounts these suites look up by name is an administrator.
+    trovato_kernel::permissions::context_from_permissions(&user, permissions, false)
 }

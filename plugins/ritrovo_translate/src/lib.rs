@@ -8,9 +8,8 @@
 //!   `item` by raw SQL (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the importer
 //!   includes the same [`detect`] module and applies it itself.
 //! - **Badge and switcher.** `tap_item_view`, from the item's own language.
-//! - **The language selector.** `tap_form_alter` turns the conference form's
-//!   free-text `field_language` into a `<select>` of languages (STATUS P16).
-//!   See [`form`].
+//! - **The language selector.** `tap_form_alter` fits the conference form's select of
+//!   languages to the conference in it (STATUS P16). See [`form`].
 //! - **The translation queue.** `/admin/content/ritrovo-translate/translations`, for anyone
 //!   holding the kernel's `translate content`: upcoming conferences with no
 //!   translation in the site's other language, each linked to the kernel's own

@@ -29,7 +29,7 @@
      to this viewer and with `{uid}` already made the viewer's own id
      (crates/kernel/src/menu/registry.rs:359-371). They are the account menu's
      own entries: ritrovo_forms' "Your profile" (/profile) and ritrovo_notify's
-     "Your subscriptions" (/user/{uid}/subscriptions), weight ordered. Until A12c
+     "Your subscriptions" (/subscriptions/{uid}), weight ordered. Until A12c
      this file read only `menus`, so those two rendered nowhere and "Your profile"
      was written here by hand (FRICTION.md,
      G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE, fixed). The entries
@@ -191,7 +191,7 @@
    only for a signed-in viewer on a conference page; the plugin route checks the
    rest (the member's own uid, the conference on Live). #}
 {% if viewer is defined and viewer.authenticated and csrf_token is defined and item is defined and item.type is defined and item.type == "conference" %}
-<form id="ritrovo-subscription-form" method="post" action="/user/{{ viewer.id }}/subscriptions/subscribe" hidden>
+<form id="ritrovo-subscription-form" method="post" action="/subscriptions/{{ viewer.id }}/subscribe" hidden>
     <input type="hidden" name="_token" value="{{ csrf_token }}">
     <input type="hidden" name="item_id" value="{{ item.id }}">
 </form>

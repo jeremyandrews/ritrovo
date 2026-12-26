@@ -563,13 +563,17 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
         ai::set_fake_keys();
         f.recorder.push(calls(
             "t1",
-            "find_conferences",
+            "ritrovo_cfp_find_conferences",
             serde_json::json!({"topic": "rust", "city": "wombatville"}),
         ));
         f.recorder.push(calls(
             "t2",
-            "propose_cfp_end_date",
-            serde_json::json!({"date": f.corrected, "reason": "The organisers extended it."}),
+            "ritrovo_cfp_set_cfp_end_date",
+            serde_json::json!({
+                "conference": f.live.id.to_string(),
+                "date": f.corrected,
+                "reason": "The organisers extended it.",
+            }),
         ));
         f.recorder.push(Scripted::ok(ai::anthropic_reply(
             "I found Wombat Rust Days and proposed the new date.",
@@ -730,8 +734,8 @@ fn a_cfp_date_after_the_conference_ends_is_refused_at_apply_and_never_saved() {
         let app = f.app;
         f.recorder.push(calls(
             "t1",
-            "propose_cfp_end_date",
-            serde_json::json!({"date": "2999-01-01"}),
+            "ritrovo_cfp_set_cfp_end_date",
+            serde_json::json!({"conference": f.live.id.to_string(), "date": "2999-01-01"}),
         ));
         f.recorder
             .push(Scripted::ok(ai::anthropic_reply("I proposed it.", 30, 10)));

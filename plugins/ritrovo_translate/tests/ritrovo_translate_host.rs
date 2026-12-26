@@ -191,15 +191,52 @@ fn a_chosen_language_survives_the_save() {
     });
 }
 
+/// `built` as the kernel's own `FormService::build` finishes it for a visitor
+/// holding `permission`: altered by this plugin, then held to what the kernel
+/// lets a plugin change.
+async fn alter(
+    pool: &PgPool,
+    disp: &std::sync::Arc<trovato_kernel::tap::TapDispatcher>,
+    built: &trovato_kernel::form::Form,
+    permission: &str,
+) -> trovato_kernel::form::Form {
+    let theme = trovato_kernel::theme::ThemeEngine::new(
+        &[host::kernel_source_dir().join("templates")],
+        None,
+        std::sync::Arc::new(trovato_kernel::metrics::Metrics::new()),
+    )
+    .unwrap();
+    let session = tower_sessions::Session::new(
+        None,
+        std::sync::Arc::new(tower_sessions::MemoryStore::default()),
+        None,
+    );
+    let state = host::state_as(
+        pool,
+        disp,
+        host::visitor(pool, &[permission]).await,
+        host::offline_client(),
+    );
+    trovato_kernel::form::FormService::new(pool.clone(), disp.clone(), std::sync::Arc::new(theme))
+        .build(
+            built.clone(),
+            &session,
+            &state,
+            trovato_kernel::form::FormState::new(&built.form_id, &built.form_build_id),
+        )
+        .await
+        .unwrap()
+}
+
 /// P16. The conference edit form the kernel builds has a language selector,
 /// and choosing a language on it writes `field_language`.
 ///
-/// Driven through the kernel's own pieces in the order `FormService::build` and
-/// the edit route use them: the edit form `FormBuilder` builds from the real
-/// conference type, `tap_form_alter` dispatched to this plugin's compiled module
-/// as `FormService::build` dispatches it (`crates/kernel/src/form/service.rs:73`),
-/// the answer read back as the kernel reads it (a `Form`), the rendered inputs
-/// the kernel saves as the form's state, and the kernel's submission builder
+/// Driven through the kernel's own pieces in the order the edit route uses them:
+/// the edit form `FormBuilder` builds from the real conference type, the
+/// kernel's `FormService::build`, which dispatches `tap_form_alter` to this
+/// plugin's compiled module and takes back what a plugin may not change
+/// (`crates/kernel/src/form/alter_guard.rs`), the rendered inputs the kernel
+/// saves as the form's state, and the kernel's submission builder
 /// (`content::submission::build_item_fields`) over a plain urlencoded post, which
 /// is what a browser without JavaScript sends. The suite cannot drive the
 /// edit route itself: this plugin depends on `trovato_content_translation`,
@@ -237,21 +274,11 @@ fn the_edit_form_offers_a_language_selector_and_saving_it_writes_field_language(
             "the kernel's edit form has no field_language to alter"
         );
 
-        let answer = host::dispatch(
-            &pool,
-            &disp,
-            PLUGIN,
-            "tap_form_alter",
-            &serde_json::to_string(&built).unwrap(),
-            host::visitor(&pool, &["edit any content"]).await,
-            host::offline_client(),
-        )
-        .await;
-        let altered: trovato_kernel::form::Form = serde_json::from_str(&answer)
-            .unwrap_or_else(|e| panic!("the kernel cannot read the altered form: {e}: {answer}"));
+        let altered = alter(&pool, &disp, &built, "edit any content").await;
         let select = serde_json::to_value(&altered.elements["field_language"]).unwrap();
         assert_eq!(select["type"], "select", "{select}");
         assert_eq!(select["default_value"], "en", "{select}");
+        assert_eq!(select["required"], true, "{select}");
         let codes: Vec<&str> = select["options"]
             .as_array()
             .unwrap()
@@ -327,7 +354,7 @@ fn the_edit_form_offers_a_language_selector_and_saving_it_writes_field_language(
                     author_id: None,
                     created: None,
                 },
-                &UserContext::background(),
+                &host::background(&pool).await,
             )
             .await
             .unwrap()
@@ -387,18 +414,7 @@ fn a_new_conference_left_on_the_selector_s_default_has_its_language_detected() {
             built.elements.contains_key("field_language"),
             "the kernel's add form has no field_language to alter"
         );
-        let answer = host::dispatch(
-            &pool,
-            &disp,
-            PLUGIN,
-            "tap_form_alter",
-            &serde_json::to_string(&built).unwrap(),
-            host::visitor(&pool, &["create conference content"]).await,
-            host::offline_client(),
-        )
-        .await;
-        let altered: trovato_kernel::form::Form = serde_json::from_str(&answer)
-            .unwrap_or_else(|e| panic!("the kernel cannot read the altered form: {e}: {answer}"));
+        let altered = alter(&pool, &disp, &built, "create conference content").await;
         let select = serde_json::to_value(&altered.elements["field_language"]).unwrap();
         assert_eq!(select["type"], "select", "{select}");
         assert_eq!(select["default_value"], "", "{select}");
@@ -524,7 +540,7 @@ async fn queue_html(
         PLUGIN,
         "tap_page",
         &queue_request(),
-        UserContext::background(),
+        host::background(pool).await,
         host::offline_client(),
     )
     .await;
@@ -592,7 +608,7 @@ fn the_queue_lists_what_needs_translating_and_drops_what_the_kernel_saved() {
                 "it",
                 "Giornata del software libero",
                 &serde_json::json!({}),
-                &UserContext::background(),
+                &host::background(&pool).await,
             )
             .await
             .unwrap();
@@ -617,7 +633,7 @@ async fn cron(
             PLUGIN,
             "tap_cron",
             &serde_json::json!({"timestamp": host::now()}).to_string(),
-            UserContext::background(),
+            host::background(pool).await,
             host::offline_client(),
         )
         .await,
@@ -805,7 +821,7 @@ fn a_draft_goes_through_ai_request_with_ritrovo_s_model_no_temperature_and_a_pri
             ),
         ));
         ai::set_fake_keys();
-        let ran = cron_as(&pool, UserContext::background()).await;
+        let ran = cron_as(&pool, host::background(&pool).await).await;
         ai::unset_keys();
         switch_drafting_off(&pool).await;
 

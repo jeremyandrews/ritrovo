@@ -120,11 +120,29 @@ settings:
         CategoryReference: topics
       label: Topics
       cardinality: -1
+    # A list, so the kernel gives the edit form a select and refuses a code it
+    # does not name. The site's two languages first, then the others the
+    # importer's feed and ritrovo_translate's detector produce; the labels are
+    # the languages' own names. A conference the importer lands in a language
+    # that is not here keeps it: ritrovo_translate's form alteration offers the
+    # stored value too, and the kernel judges only a value a save changes.
     - field_name: field_language
-      field_type:
-        Text:
-          max_length: null
+      field_type: List
       label: Language
+      settings:
+        allowed_values:
+        - key: en
+          label: English (en)
+        - key: it
+          label: Italiano (it)
+        - key: de
+          label: Deutsch (de)
+        - key: fr
+          label: Français (fr)
+        - key: es
+          label: Español (es)
+        - key: pt
+          label: Português (pt)
     - field_name: field_source_id
       field_type:
         Text:

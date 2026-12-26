@@ -33,7 +33,6 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 use trovato_kernel::cron::CronService;
-use trovato_kernel::tap::UserContext;
 
 use host::{FixtureServer, serial};
 
@@ -96,7 +95,7 @@ async fn run_tap_install(pool: &PgPool, server: &FixtureServer) -> serde_json::V
             PLUGIN,
             "tap_install",
             "{}",
-            UserContext::background(),
+            host::background(pool).await,
             server.client(),
         )
         .await,
@@ -526,7 +525,7 @@ fn a_conference_inserted_first_by_someone_else_is_counted_as_updated() {
                 PLUGIN,
                 "tap_queue_worker",
                 &payload.to_string(),
-                UserContext::background(),
+                host::background(&pool).await,
                 host::offline_client(),
             )
             .await,
@@ -547,6 +546,17 @@ fn a_conference_inserted_first_by_someone_else_is_counted_as_updated() {
 // ===========================================================================
 // The admin screens
 // ===========================================================================
+
+/// Whether `html` is one whole document in the admin layout, headed `title`.
+fn is_admin_page(html: &str, title: &str) -> bool {
+    html.to_lowercase().matches("<!doctype html>").count() == 1
+        && html.contains("admin-sidebar")
+        && html.split("<h1").skip(1).any(|rest| {
+            rest.split_once('>')
+                .and_then(|(_, rest)| rest.split_once("</h1>"))
+                .is_some_and(|(heading, _)| heading.trim() == title)
+        })
+}
 
 #[test]
 fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
@@ -584,8 +594,8 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
             "{}",
             list.content_type
         );
-        assert!(list.body.starts_with("<!doctype html>"), "{}", list.body);
-        assert!(list.body.contains("<h1>Conferences</h1>"), "{}", list.body);
+        // In the admin layout, which draws the page's heading.
+        assert!(is_admin_page(&list.body, "Conferences"), "{}", list.body);
         assert!(
             list.body.contains(&format!(
                 "<p>{DISTINCT_VALID_CONFERENCES} conference(s) imported.</p>"
@@ -615,7 +625,7 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
             status.content_type
         );
         assert!(
-            status.body.contains("<h1>Conference Import</h1>"),
+            is_admin_page(&status.body, "Conference Import"),
             "{}",
             status.body
         );
@@ -661,15 +671,61 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
 }
 
 // ===========================================================================
-// The JSON API's two plugin endpoints
+// The two tools
 // ===========================================================================
 
-/// `/api/v1/conferences/{id}` serves a Live, published conference to an
-/// anonymous caller with only its public fields, and answers 404 for one on any
-/// other stage, exactly as it does for an id that does not exist. `/api/v1/topics`
-/// returns the topic tags as a tree.
+const CONFERENCE_TOOL: &str = "/api/v1/tools/ritrovo_importer_conference_get";
+const TOPICS_TOOL: &str = "/api/v1/tools/ritrovo_importer_topics_list";
+
+/// Who is calling a tool: nobody, a browser's session, or an API token.
+enum Caller {
+    Anonymous,
+    Session(String),
+    Token(String),
+}
+
+async fn call_tool(
+    app: &host::App,
+    caller: &Caller,
+    tool: &str,
+    input: serde_json::Value,
+) -> host::Response {
+    let mut request = axum::http::Request::post(tool).header("content-type", "application/json");
+    match caller {
+        Caller::Anonymous => {}
+        Caller::Session(cookies) => {
+            let page = app.get("/user/profile", cookies).await;
+            let marker = r#"name="csrf-token" content=""#;
+            let from = page.body.find(marker).expect("no CSRF meta tag") + marker.len();
+            let token = &page.body[from..from + page.body[from..].find('"').unwrap()];
+            request = request
+                .header(axum::http::header::COOKIE, cookies)
+                .header("x-csrf-token", token);
+        }
+        Caller::Token(raw) => {
+            request = request.header("authorization", format!("Bearer {raw}"));
+        }
+    }
+    app.send(
+        request
+            .body(axum::body::Body::from(input.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+/// `ritrovo_importer_conference_get` answers a Live, published conference with
+/// only its public fields, and one identical "not found" for a conference on any
+/// other stage, an id that does not exist and an id that is no id.
+/// `ritrovo_importer_topics_list` answers the topic tags as a tree.
+///
+/// Both by a signed in member's session and by the member's API token. A caller
+/// with neither is refused, although the anonymous role holds the tools'
+/// permission: the kernel's tools endpoint asks for a login first
+/// (`crates/kernel/src/routes/api_tools.rs`, `principal`). The `/api/v1` routes
+/// these tools replaced answered an anonymous caller.
 #[test]
-fn the_api_serves_live_conferences_only_and_the_topic_tree() {
+fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
     serial(async {
         let pool = host::fresh_pool().await;
         clean_install(&pool).await;
@@ -699,63 +755,99 @@ fn the_api_serves_live_conferences_only_and_the_topic_tree() {
         .unwrap();
 
         let app = host::app().await;
+        let (cookies, member) = app.login_as_new_member(&[]).await;
+        let (_, raw) = trovato_kernel::models::api_token::ApiToken::create(
+            &pool,
+            member,
+            "importer host test",
+            &trovato_kernel::auth_scope::TokenGrant::full(),
+        )
+        .await
+        .unwrap();
 
-        let found = app.get(&format!("/api/v1/conferences/{live}"), "").await;
-        assert_eq!(found.status, 200, "{}", found.body);
-        assert!(
-            found.content_type.starts_with("application/json"),
-            "{}",
-            found.content_type
-        );
-        let body = host::json(&found.body);
-        assert_eq!(body["id"], live.as_str());
-        assert_eq!(body["title"], "RustConf");
-        assert_eq!(body["stage"], "live");
-        assert!(body["fields"]["field_start_date"].is_string(), "{body}");
-        assert!(
-            body["fields"].get("field_editor_notes").is_none(),
-            "an editor's note reached an anonymous caller: {body}"
-        );
-        assert!(
-            body["fields"].get("field_source_id").is_none(),
-            "an internal field reached an anonymous caller: {body}"
-        );
-
-        for (what, path) in [
-            (
-                "an Incoming conference",
-                format!("/api/v1/conferences/{incoming}"),
-            ),
-            (
-                "an id that does not exist",
-                "/api/v1/conferences/00000000-0000-0000-0000-00000000dead".to_string(),
-            ),
-            (
-                "an id that is not a uuid",
-                "/api/v1/conferences/rustconf".to_string(),
-            ),
+        for (tool, input) in [
+            (CONFERENCE_TOOL, serde_json::json!({"id": live})),
+            (TOPICS_TOOL, serde_json::json!({})),
         ] {
-            let missing = app.get(&path, "").await;
-            assert_eq!(missing.status, 404, "{what}: {}", missing.body);
-            assert_eq!(host::json(&missing.body)["error"], "not found", "{what}");
+            let refused = call_tool(app, &Caller::Anonymous, tool, input).await;
+            assert_eq!(refused.status, 401, "{tool} anonymous: {}", refused.body);
         }
 
-        let topics = app.get("/api/v1/topics", "").await;
-        assert_eq!(topics.status, 200, "{}", topics.body);
-        let tree = host::json(&topics.body);
         let tags: i64 =
             sqlx::query_scalar("SELECT count(*) FROM category_tag WHERE category_id = 'topics'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(tree["total"], tags, "{tree}");
-        let roots = tree["data"].as_array().unwrap();
-        assert!(!roots.is_empty(), "{tree}");
-        let nested = roots
-            .iter()
-            .any(|root| !root["children"].as_array().unwrap().is_empty());
-        assert!(nested, "no topic has a child; the tree is flat: {tree}");
-        assert!(roots.len() < usize::try_from(tags).unwrap(), "{tree}");
+        for caller in [Caller::Session(cookies), Caller::Token(raw)] {
+            let found = call_tool(
+                app,
+                &caller,
+                CONFERENCE_TOOL,
+                serde_json::json!({"id": live}),
+            )
+            .await;
+            assert_eq!(found.status, 200, "{}", found.body);
+            assert!(
+                found.content_type.starts_with("application/json"),
+                "{}",
+                found.content_type
+            );
+            let body = host::json(&found.body);
+            assert_eq!(body["id"], live.as_str(), "{body}");
+            assert_eq!(body["title"], "RustConf");
+            assert_eq!(body["stage"], "live");
+            assert!(body["fields"]["field_start_date"].is_string(), "{body}");
+            assert!(
+                body["fields"].get("field_editor_notes").is_none(),
+                "an editor's note reached a member: {body}"
+            );
+            assert!(
+                body["fields"].get("field_source_id").is_none(),
+                "an internal field reached a member: {body}"
+            );
+
+            let mut refusals = Vec::new();
+            for (what, id) in [
+                ("an Incoming conference", incoming.as_str()),
+                (
+                    "an id that does not exist",
+                    "00000000-0000-0000-0000-00000000dead",
+                ),
+                ("an id that is not a uuid", "rustconf"),
+            ] {
+                let missing =
+                    call_tool(app, &caller, CONFERENCE_TOOL, serde_json::json!({"id": id})).await;
+                assert_eq!(missing.status, 404, "{what}: {}", missing.body);
+                assert!(
+                    missing.body.contains("not found"),
+                    "{what}: {}",
+                    missing.body
+                );
+                refusals.push(missing.body);
+            }
+            assert!(
+                refusals.iter().all(|body| *body == refusals[0]),
+                "the refusals differ, so they say which it was: {refusals:?}"
+            );
+
+            let topics = call_tool(app, &caller, TOPICS_TOOL, serde_json::json!({})).await;
+            assert_eq!(topics.status, 200, "{}", topics.body);
+            let tree = host::json(&topics.body);
+            assert_eq!(tree["total"], tags, "{tree}");
+            let roots = tree["data"].as_array().unwrap();
+            assert!(!roots.is_empty(), "{tree}");
+            let nested = roots
+                .iter()
+                .any(|root| !root["children"].as_array().unwrap().is_empty());
+            assert!(nested, "no topic has a child; the tree is flat: {tree}");
+            assert!(roots.len() < usize::try_from(tags).unwrap(), "{tree}");
+        }
+
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(member)
+            .execute(&pool)
+            .await
+            .unwrap();
     });
 }
 
@@ -796,7 +888,7 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
                         PLUGIN,
                         "tap_cron",
                         &format!("{{\"timestamp\": {ts}}}"),
-                        UserContext::background(),
+                        host::background(&pool).await,
                         client,
                     )
                     .await,
