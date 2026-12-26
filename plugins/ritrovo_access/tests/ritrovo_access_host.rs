@@ -482,6 +482,177 @@ fn the_real_roles_grant_what_the_editorial_workflow_needs() {
     });
 }
 
+/// The kernel's content list, filtered to conferences changed in one stage:
+/// what the "Editorial queue" menu entry opens on Incoming.
+fn stage_list(stage: &str) -> String {
+    format!("/admin/content?type=conference&changed_in={stage}")
+}
+
+/// "Move selected to stage" on the kernel's content list, as a browser posts
+/// it: the bulk form's own token and build id, read off the list filtered to
+/// the stage the conference is on.
+///
+/// Returns the page the move lands on, whose flash message says how it went.
+async fn move_on_content_list(
+    app: &host::App,
+    cookies: &str,
+    list: &str,
+    to: &str,
+    id: uuid::Uuid,
+) -> String {
+    let page = app.get(list, cookies).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let form = &page.body[page
+        .body
+        .find(r#"id="content_bulk_form""#)
+        .unwrap_or_else(|| panic!("no bulk form on {list}: {}", page.body))..];
+    let body = format!(
+        "{}&action=move_to_stage&stage={to}&ids%5B%5D={id}",
+        form_tokens(form)
+    );
+    let moved = app.post_form("/admin/content/bulk", &body, cookies).await;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    let landed = app.get(&moved.location, cookies).await;
+    assert_eq!(landed.status, 200, "{}", landed.body);
+    landed.body
+}
+
+/// The stage a conference is on, as stored.
+async fn stage_of(pool: &sqlx::PgPool, id: uuid::Uuid) -> String {
+    sqlx::query_scalar::<_, uuid::Uuid>("SELECT stage_id FROM item WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .to_string()
+}
+
+/// Delete conferences and accounts a test made, and prove nothing is left.
+async fn clean_up(pool: &sqlx::PgPool, items: &[uuid::Uuid], users: &[uuid::Uuid]) {
+    for (sql, ids) in [
+        ("DELETE FROM item WHERE id = ANY($1)", items),
+        ("DELETE FROM user_roles WHERE user_id = ANY($1)", users),
+        ("DELETE FROM users WHERE id = ANY($1)", users),
+    ] {
+        sqlx::query(sql).bind(ids).execute(pool).await.unwrap();
+    }
+    let leftover: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM item WHERE id = ANY($1)) \
+              + (SELECT count(*) FROM item_revision WHERE item_id = ANY($1)) \
+              + (SELECT count(*) FROM users WHERE id = ANY($2)) \
+              + (SELECT count(*) FROM user_roles WHERE user_id = ANY($2))",
+    )
+    .bind(items)
+    .bind(users)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(leftover, 0, "the test left rows behind");
+}
+
+/// The editorial pipeline on the kernel's own content list.
+///
+/// An editor, who is no administrator, opens `/admin/content`, sees the
+/// Incoming conferences and only those when it is filtered to that stage, and
+/// moves one to Curated with the bulk action. The move writes a revision. The
+/// workflow decides each move: Incoming to Live is no transition, so it is
+/// refused and the conference stays. A member gets 403 for the list and moves
+/// nothing.
+#[test]
+fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::clear_rate_limits().await;
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let mut made = Vec::new();
+        for (title, stage) in [
+            ("Quollconf Incoming", Some(INCOMING_STAGE)),
+            ("Quollconf Second Incoming", Some(INCOMING_STAGE)),
+            ("Quollconf Curated", Some(CURATED_STAGE)),
+            ("Quollconf Live", None),
+        ] {
+            made.push(
+                host::create_conference(&pool, &items, title, stage, serde_json::json!({}))
+                    .await
+                    .id,
+            );
+        }
+        let (first, second) = (made[0], made[1]);
+        let live = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
+        let incoming_list = stage_list(INCOMING_STAGE);
+
+        let (editor, editor_id) = app.login_as_new_member(&["editor"]).await;
+        let list = app.get(&incoming_list, &editor).await;
+        assert_eq!(list.status, 200, "{}", list.body);
+        assert!(
+            list.body.contains("Quollconf Incoming")
+                && list.body.contains("Quollconf Second Incoming"),
+            "the list filtered to Incoming lacks what is on it"
+        );
+        assert!(
+            !list.body.contains("Quollconf Curated") && !list.body.contains("Quollconf Live"),
+            "the list filtered to Incoming shows another stage's conference"
+        );
+        assert!(
+            list.body.contains(r#"value="move_to_stage""#),
+            "an editor is not offered the stage move"
+        );
+
+        let revisions = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM item_revision WHERE item_id = $1")
+                .bind(first)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let before = revisions().await;
+        let done =
+            move_on_content_list(app, &editor, &incoming_list, CURATED_STAGE, first).await;
+        assert_eq!(
+            stage_of(&pool, first).await,
+            CURATED_STAGE,
+            "the editor's move did not land on Curated: {done}"
+        );
+        assert_eq!(revisions().await, before + 1, "the move wrote no revision");
+
+        // No transition goes from Incoming to Live.
+        move_on_content_list(app, &editor, &incoming_list, &live, second).await;
+        assert_eq!(
+            stage_of(&pool, second).await,
+            INCOMING_STAGE,
+            "a move the workflow does not name was made"
+        );
+
+        // A member is refused the list. The action's form is only on that
+        // list, so a post with a token that is good for the member's session
+        // names no form the kernel built for them, and is refused as well.
+        let (member, member_id) = app.login_as_new_member(&[]).await;
+        let refused = app.get(&incoming_list, &member).await;
+        assert_eq!(refused.status, 403, "{}", refused.body);
+        let token = csrf(&app.get("/search?q=quoll", &member).await.body);
+        let refused = app
+            .post_form(
+                "/admin/content/bulk",
+                &format!(
+                    "_token={token}&action=move_to_stage&stage={CURATED_STAGE}&ids%5B%5D={second}"
+                ),
+                &member,
+            )
+            .await;
+        assert_eq!(refused.status, 400, "{}", refused.body);
+        assert_eq!(stage_of(&pool, second).await, INCOMING_STAGE);
+
+        clean_up(&pool, &made, &[editor_id, member_id]).await;
+    });
+}
+
 /// Publishing on the editorial screen needs the kernel's `publish content`, the
 /// permission the kernel itself requires to change what is published.
 ///
