@@ -586,10 +586,20 @@ impl FixtureServer {
 pub struct App {
     pub state: trovato_kernel::AppState,
     router: axum::Router,
+    /// The kernel's own routes alone, with no live routes behind them, and a
+    /// fallback that says so in [`UNMATCHED_BY_THE_KERNEL`]. Used by
+    /// [`App::assert_every_plugin_menu_page_is_reached`] to show that no
+    /// kernel route claims a plugin's page before the live routes are tried.
+    kernel_only: axum::Router,
 }
 
+/// The header the [`App`]'s kernel-only router sets when no kernel route
+/// matched the request, which is when the server would try the live routes.
+const UNMATCHED_BY_THE_KERNEL: &str = "x-ritrovo-harness-unmatched";
+
 /// The kernel's `AppState` over the overlay, and a router carrying the routes
-/// these suites request: login, and every plugin-served API route.
+/// these suites request: login and the kernel routes listed below, with every
+/// plugin-served API route behind them as the server has it.
 ///
 /// Built once per binary, on the shared runtime, for the same address-space
 /// reason as [`dispatcher`]. The middleware is the subset of the kernel's
@@ -656,28 +666,37 @@ pub async fn app() -> &'static App {
         // `/api/v1/assistant/...`. A9b drives `ritrovo_cfp`'s conference scope
         // through them, as an editor's browser does.
         .merge(trovato_kernel::routes::assistant::router())
-        .merge(trovato_kernel::routes::admin::router())
-        .merge(trovato_kernel::routes::plugin_api::build_plugin_api_router(
-            &state.menu_registry().all().cloned().collect::<Vec<_>>(),
-        ));
-    // A request no route matches goes to the kernel's own fallback, as the
-    // server's does (crates/kernel/src/main.rs, `path_alias_fallback`): it
-    // resolves an alias, and it routes again after `negotiate_language` has
-    // taken a language prefix off. `Router::layer` middleware runs after route
-    // matching, so without this `/it/item/{id}` matches nothing and is a 404.
-    let shared = Arc::new(routes.clone().with_state(state.clone()));
-    let fallback_state = state.clone();
+        .merge(trovato_kernel::routes::admin::router());
+    // Plugin routes are NOT merged here. The server serves them from its live
+    // routes, which its router reaches only as a fallback, after every kernel
+    // route has had its chance (crates/kernel/src/main.rs:1301-1316,
+    // `routes::live`): a kernel route that matches a path wins over a plugin
+    // route at the same path. Merging them into one router instead lets
+    // axum's static-over-parameter rule pick the plugin's `/user/bio` over the
+    // kernel's `/user/{id}` (which `auth::router()` carries), so this harness
+    // once served a page the real server never reached. The same fallback
+    // then resolves URL aliases, and routes again after `negotiate_language`
+    // has taken a language prefix off; `Router::layer` middleware runs after
+    // route matching, so without it `/it/item/{id}` matches nothing.
+    let live = trovato_kernel::routes::live::LiveRoutes::install(
+        &state,
+        routes.clone().with_state(state.clone()),
+        true,
+    )
+    .expect("build the live plugin, gather and feed routes");
+    let kernel_only = routes
+        .clone()
+        .fallback(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                [(UNMATCHED_BY_THE_KERNEL, "1")],
+            )
+        })
+        .with_state(state.clone());
     let router = routes
-        .fallback(
-            move |session: tower_sessions::Session, request: axum::extract::Request| {
-                let router = shared.clone();
-                let state = fallback_state.clone();
-                async move {
-                    trovato_kernel::middleware::path_alias_fallback(state, session, router, request)
-                        .await
-                }
-            },
-        )
+        .fallback(move |request: axum::extract::Request| {
+            trovato_kernel::routes::live::dispatch(live.clone(), request)
+        })
         // The item routes read a `ResolvedLanguage` extension and answer 500
         // without it, so a suite that GETs an item page has to layer the
         // kernel's own language middleware. It must sit INSIDE the session
@@ -714,7 +733,11 @@ pub async fn app() -> &'static App {
         ))
         .with_state(state.clone());
 
-    let _ = APP.set(App { state, router });
+    let _ = APP.set(App {
+        state,
+        router,
+        kernel_only,
+    });
     APP.get().expect("app just set")
 }
 
@@ -813,6 +836,87 @@ impl App {
         }
     }
 
+    /// Every visible plugin page in the menu registry (each `GET` entry a
+    /// plugin shows in a menu) is answered by its plugin through this router,
+    /// as the server's router answers it.
+    ///
+    /// Two things, for each page. No kernel route matches the path, so the
+    /// server's router falls through to the live routes rather than answering
+    /// itself (a kernel `/user/{id}` once took `/user/bio` that way, and the
+    /// demo's account menu linked to a 404). And a signed-in administrator who
+    /// requests it through [`App::get`] gets 200 from the plugin. A `{name}` or
+    /// `:name` segment is the administrator's own id, which is what a page
+    /// under `/user/{uid}` serves to its owner.
+    ///
+    /// Returns how many pages it checked, so a caller can say it checked some.
+    /// Deletes the administrator it signs in as.
+    pub async fn assert_every_plugin_menu_page_is_reached(&self) -> usize {
+        use tower::ServiceExt;
+        let (admin, admin_id) = self.login_as_new_admin_with_id().await;
+        let uid = admin_id.to_string();
+        let pages: Vec<(String, String, String)> = self
+            .state
+            .menu_registry()
+            .all()
+            .filter(|menu| {
+                menu.visible
+                    && menu.handler_type == "api"
+                    && menu.method.eq_ignore_ascii_case("GET")
+            })
+            .map(|menu| (menu.plugin.clone(), menu.path.clone(), menu.title.clone()))
+            .collect();
+        for (plugin, pattern, title) in &pages {
+            let path = pattern
+                .split('/')
+                .map(|segment| {
+                    if segment.starts_with(':')
+                        || (segment.starts_with('{') && segment.ends_with('}'))
+                    {
+                        uid.as_str()
+                    } else {
+                        segment
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+
+            let kernel = self
+                .kernel_only
+                .clone()
+                .oneshot(
+                    axum::http::Request::get(path.as_str())
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                kernel.headers().contains_key(UNMATCHED_BY_THE_KERNEL),
+                "a kernel route answers {path}, {plugin}'s \"{title}\" page ({pattern}), \
+                 so the server never reaches the plugin's route: the kernel said {}",
+                kernel.status()
+            );
+
+            let page = self.get(&path, &admin).await;
+            assert_eq!(
+                page.status, 200,
+                "{plugin}'s \"{title}\" page at {path} ({pattern}) did not answer: {}",
+                page.body
+            );
+        }
+        sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+            .bind(admin_id)
+            .execute(self.state.db())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(admin_id)
+            .execute(self.state.db())
+            .await
+            .unwrap();
+        pages.len()
+    }
+
     /// Create an ordinary member holding the named demo roles, and log in.
     ///
     /// Returns the session cookie and the new user's id, because a test that
@@ -868,6 +972,14 @@ impl App {
         let id = Uuid::now_v7();
         let name = format!("ritrovo-test-admin-{}", id.simple());
         self.create_and_log_in(id, &name, true).await
+    }
+
+    /// [`Self::login_as_new_admin`], with the administrator's id, for a test
+    /// that deletes the account when it is done.
+    pub async fn login_as_new_admin_with_id(&self) -> (String, Uuid) {
+        let id = Uuid::now_v7();
+        let name = format!("ritrovo-test-admin-{}", id.simple());
+        (self.create_and_log_in(id, &name, true).await, id)
     }
 
     /// POST a form-urlencoded body, the way a browser submits a `<form>`.

@@ -1,7 +1,7 @@
 name = "ritrovo_translate"
 description = "Language detection and translation workflow for conferences"
 version = "2.0.0"
-api_version = "0.106"
+api_version = "0.107"
 default_enabled = false
 dependencies = ["trovato_content_translation"]
 
@@ -12,6 +12,7 @@ dependencies = ["trovato_content_translation"]
 implements = [
     "tap_item_presave",
     "tap_item_view",
+    "tap_form_alter",
     "tap_menu",
     "tap_api",
     "tap_cron",

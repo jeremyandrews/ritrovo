@@ -663,13 +663,15 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
             "{summary}"
         );
         assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.cfp_end);
-        let (proposal_id, status): (uuid::Uuid, String) =
-            sqlx::query_as("SELECT id, status FROM ai_proposal WHERE conversation_id = $1")
+        // Every proposal is a `tool_proposal` row with a `state` since Trovato
+        // `b3b2c0c2` (B419b); `ai_proposal` is no longer written.
+        let (proposal_id, state): (uuid::Uuid, String) =
+            sqlx::query_as("SELECT id, state FROM tool_proposal WHERE conversation_id = $1")
                 .bind(conversation)
                 .fetch_one(&f.pool)
                 .await
                 .unwrap();
-        assert_eq!(status, "proposed");
+        assert_eq!(state, "proposed");
 
         // The assistant's calls are metered like every other chat call.
         let usage: i64 = sqlx::query_scalar(
@@ -716,9 +718,11 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
 /// for the refused description, described from the raw call instead of the
 /// plugin's summary (`crates/kernel/src/services/ai_assistant.rs`, the Write
 /// arm: "a Describe that failed ... still yields a proposal"), so applying is
-/// where the refusal lands: the proposal is marked failed with the plugin's
-/// reason and the conference is unchanged. FRICTION.md,
-/// G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL.
+/// where the refusal lands: the proposal stays open with the plugin's reason
+/// as its outcome, which is what a refused apply does since Trovato
+/// `b3b2c0c2` (B419b, `crates/kernel/src/tools/proposals.rs`, `apply`: "A
+/// refusal leaves the proposal open and says why"), and the conference is
+/// unchanged. FRICTION.md, G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL.
 #[test]
 fn a_cfp_date_after_the_conference_ends_is_refused_at_apply_and_never_saved() {
     serial(async {
@@ -761,12 +765,19 @@ fn a_cfp_date_after_the_conference_ends_is_refused_at_apply_and_never_saved() {
             &editor,
         )
         .await;
-        let status: String = sqlx::query_scalar("SELECT status FROM ai_proposal WHERE id = $1")
-            .bind(uuid::Uuid::parse_str(proposal_id).unwrap())
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-        assert_eq!(status, "failed", "{}", applied.body);
+        let (state, outcome): (String, Option<String>) =
+            sqlx::query_as("SELECT state, outcome FROM tool_proposal WHERE id = $1")
+                .bind(uuid::Uuid::parse_str(proposal_id).unwrap())
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "proposed", "{}", applied.body);
+        assert!(
+            outcome
+                .as_deref()
+                .is_some_and(|o| o.contains("A CFP cannot close after")),
+            "{outcome:?}"
+        );
         assert!(
             applied.body.contains("A CFP cannot close after"),
             "{}",

@@ -11,10 +11,13 @@
    for every plugin: ritrovo_cfp's badge, ritrovo_translate's switcher and
    ritrovo_notify's Subscribe toggle, concatenated. This template draws its own
    badge and switcher (below), so it takes only the toggle, the part between two
-   `<!--ritrovo-subscribe-->` markers ritrovo_notify puts around it. Splitting is
-   safe here where splitting `children` was not: every value a Ritrovo plugin
-   prints is escaped, so no output but ritrovo_notify's own can contain the
-   marker (FRICTION.md, G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN). #}
+   `<span data-ritrovo-mark="subscribe"></span>` markers ritrovo_notify puts
+   around it. Since Trovato 2f92cf48 (B478c) each plugin's string is cleaned
+   with the kernel's Policy::Display before it reaches `plugin_output`, which
+   keeps that element and drops comments, the markers' old form. Splitting is
+   safe here where splitting `children` was not: the cleaner writes a `<` in
+   text as `&lt;`, so no output but ritrovo_notify's own can contain the marker
+   (FRICTION.md, G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN). #}
 {# The breadcrumb: Home, then the conference's first topic from the root of the
    topic tree down (Languages › JVM › Kotlin), then the conference. The kernel's
    own breadcrumb on an item page is Home › content type › title: it knows the
@@ -89,14 +92,26 @@
             {% endif %}
         </div>
         {# The Subscribe toggle (STATUS P8), from ritrovo_notify's tap_item_view:
-           a Subscribe or Unsubscribe button for a signed-in member, a sign in
-           link for a visitor, nothing off Live. The button submits the hidden
-           form page.html renders with this page's CSRF token, because a view
-           tap is given none (plugins/ritrovo_notify/src/view.rs). #}
-        {% set subscribe_parts = plugin_output | default(value="") | split(pat="<!--ritrovo-subscribe-->") %}
+           for a signed-in member, a sentence saying whether they follow this
+           conference and the action that changes it, `data-ritrovo-subscribe`,
+           for a visitor a sign in link, nothing off Live. The button is drawn
+           here, not by the plugin: the kernel's cleaning takes `form` and
+           `formaction` off a plugin's button (Trovato 2f92cf48, B478c). It
+           submits the hidden form page.html renders with this page's CSRF
+           token, because a view tap is given none
+           (plugins/ritrovo_notify/src/view.rs). #}
+        {% set subscribe_parts = plugin_output | default(value="") | split(pat='<span data-ritrovo-mark="subscribe"></span>') %}
         {% if subscribe_parts | length == 3 %}
+        {% set subscribe_block = subscribe_parts[1] %}
         <div class="conf-detail__subscribe">
-            {{ subscribe_parts[1] | safe }} {# SAFE: ritrovo_notify's own markup, every value escaped by the plugin #}
+            {{ subscribe_block | safe }} {# SAFE: ritrovo_notify's markup, cleaned by the kernel (Policy::Display) #}
+            {% if viewer is defined and viewer.authenticated %}
+            {% if subscribe_block is containing('data-ritrovo-subscribe="unsubscribe"') %}
+            <button type="submit" form="ritrovo-subscription-form" formaction="/user/{{ viewer.id }}/subscriptions/unsubscribe" name="return" value="item" class="ritrovo-subscribe__button">Unsubscribe</button>
+            {% elif subscribe_block is containing('data-ritrovo-subscribe="subscribe"') %}
+            <button type="submit" form="ritrovo-subscription-form" formaction="/user/{{ viewer.id }}/subscriptions/subscribe" name="return" value="item" class="ritrovo-subscribe__button">Subscribe</button>
+            {% endif %}
+            {% endif %}
         </div>
         {% endif %}
         {# Topic pills, from the field. `field_topics` is a CategoryReference to

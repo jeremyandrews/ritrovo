@@ -67,17 +67,11 @@ pub struct HostTranslator;
 
 impl Translator for HostTranslator {
     fn complete(&self, system: &str, user: &str) -> Result<(String, String), String> {
-        let request = AiRequest {
-            operation: AiOperationType::Chat,
-            provider_id: None,
-            model: None,
-            messages: vec![AiMessage::system(system), AiMessage::user(user)],
-            input: None,
-            options: AiRequestOptions {
-                max_tokens: Some(1024),
-                ..AiRequestOptions::default()
-            },
-        };
+        // The SDK's AI types are `#[non_exhaustive]` since Trovato `1ff93675`
+        // (B408), so the request is built through its constructors: a chat on
+        // the site's default provider and model, at most 1024 tokens.
+        let request = AiRequest::chat(vec![AiMessage::system(system), AiMessage::user(user)])
+            .with_options(AiRequestOptions::new().with_max_tokens(1024));
         host::ai_request(&request)
             .map(|r| (r.content, r.model))
             .map_err(|code| format!("ai_request failed: host error {code}"))

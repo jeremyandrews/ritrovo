@@ -14,12 +14,17 @@
 //! it is `ritrovo_cfp`'s badge, then `ritrovo_translate`'s switcher, then this
 //! plugin's toggle, concatenated (`item.rs:558-561`), and the conference
 //! template already draws its own badge and switcher. So each block here is
-//! wrapped in an HTML comment marker, and the template prints the part between
-//! two markers and nothing else. That split is safe where the old one on
-//! `children` was not: every value this plugin and its neighbours print goes
-//! through an escaper that turns `<` into `&lt;`, so no plugin's output can
-//! contain the marker except this plugin's own. FRICTION.md,
-//! `G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`.
+//! wrapped in a marker, and the template prints the part between two markers
+//! and nothing else. FRICTION.md, `G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`.
+//!
+//! Since Trovato `2f92cf48` (B478c) each plugin's string is cleaned with the
+//! kernel's `Policy::Display` before any template sees it
+//! (`crates/kernel/src/display/plugin_output.rs`): comments, forms, inputs and
+//! every attribute of a `button` but `type` are removed. So a marker is an empty
+//! element the policy keeps, `<span data-ritrovo-mark="...">`, and everything
+//! this tap prints is markup the policy leaves exactly as it is. A marker
+//! still cannot be forged: it starts with `<`, and the cleaner writes a `<` in
+//! text as `&lt;`.
 //!
 //! # Why the toggle's token is in the page template
 //!
@@ -35,10 +40,16 @@
 //! So the toggle is two halves that the HTML `form` attribute joins, and that
 //! need no JavaScript: Ritrovo's `page.html` renders one hidden
 //! `<form id="ritrovo-subscription-form">` carrying `_token` and `item_id` on a
-//! conference page for a signed-in viewer, and this tap renders the visible
-//! button that submits it, with `formaction` naming subscribe or unsubscribe,
-//! because only this tap knows which. FRICTION.md,
+//! conference page for a signed-in viewer, and a button submits it, with
+//! `formaction` naming subscribe or unsubscribe. FRICTION.md,
 //! `G-VIEW-TAP-HAS-NO-CSRF-TOKEN`.
+//!
+//! The button is drawn by Ritrovo's `elements/item--conference.html`, not by
+//! this tap: the cleaning above takes `form`, `formaction`, `name` and `value`
+//! off a plugin's button, and a render tree has no button at all. Only this
+//! tap knows whether the member follows the conference, so it says so on the
+//! block, `data-ritrovo-subscribe="subscribe"` or `"unsubscribe"`, with the
+//! sentence that states it, and the template draws the matching button.
 
 use trovato_sdk::host;
 use trovato_sdk::types::{Item, LIVE_STAGE_UUID};
@@ -70,13 +81,10 @@ fn front_page_item() -> String {
 
 /// The marker around the toggle, which `elements/item--conference.html` splits
 /// `plugin_output` on.
-pub const TOGGLE_MARKER: &str = "<!--ritrovo-subscribe-->";
+pub const TOGGLE_MARKER: &str = r#"<span data-ritrovo-mark="subscribe"></span>"#;
 
 /// The marker around the tile, which `page--front.html` splits on.
-pub const TILE_MARKER: &str = "<!--ritrovo-my-subscriptions-->";
-
-/// The `id` of the hidden form in Ritrovo's `page.html` the toggle submits.
-pub const FORM_ID: &str = "ritrovo-subscription-form";
+pub const TILE_MARKER: &str = r#"<span data-ritrovo-mark="my-subscriptions"></span>"#;
 
 /// At most this many conferences in the tile; the rest are one link away.
 const TILE_ROWS: usize = 8;
@@ -142,45 +150,40 @@ pub fn render(item: &Item) -> String {
 /// The toggle for one conference.
 ///
 /// `member` is `None` for a visitor, who gets a sign in link that comes back
-/// to this page, and `Some((uid, following))` for a member, who gets the button
-/// that submits the page's hidden form to subscribe or to unsubscribe. The
-/// sentence before the button says the current state in words, so the label is
+/// to this page, and `Some((uid, following))` for a member, whose block names
+/// the action the template's button takes, `subscribe` or `unsubscribe`. The
+/// sentence in it says the current state in words, so the button's label is
 /// never the only statement of it.
 pub fn toggle_html(item_id: &str, member: Option<(&str, bool)>) -> String {
-    let inner = match member {
+    let block = match member {
         None => format!(
-            r#"<p class="ritrovo-subscribe__signin"><a href="/user/login?destination=/item/{id}">Sign in to subscribe</a> and hear about new comments on this conference.</p>"#,
+            r#"<div class="ritrovo-subscribe"><p class="ritrovo-subscribe__signin"><a href="/user/login?destination=/item/{id}">Sign in to subscribe</a> and hear about new comments on this conference.</p></div>"#,
             id = web::escape(item_id),
         ),
         Some((uid, following)) => {
-            let (path, verb, state) = if following {
-                (
-                    subscriptions::PATH_UNSUBSCRIBE,
-                    "Unsubscribe",
-                    "You follow this conference.",
-                )
+            let (action, state) = if following {
+                ("unsubscribe", "You follow this conference.")
             } else {
                 (
-                    subscriptions::PATH_SUBSCRIBE,
-                    "Subscribe",
+                    "subscribe",
                     "Follow this conference to hear about new comments.",
                 )
             };
             format!(
-                r#"<p class="ritrovo-subscribe__state">{state}</p><button type="submit" form="{form}" formaction="{action}" name="return" value="item" class="ritrovo-subscribe__button">{verb}</button> <a class="ritrovo-subscribe__manage" href="{list}">Your subscriptions</a>"#,
-                form = FORM_ID,
-                action = web::escape(&path.replace("{uid}", uid)),
+                r#"<div class="ritrovo-subscribe" data-ritrovo-subscribe="{action}"><p class="ritrovo-subscribe__state">{state}</p><a class="ritrovo-subscribe__manage" href="{list}">Your subscriptions</a></div>"#,
                 list = web::escape(&subscriptions::PATH_LIST.replace("{uid}", uid)),
             )
         }
     };
-    format!(r#"{TOGGLE_MARKER}<div class="ritrovo-subscribe">{inner}</div>{TOGGLE_MARKER}"#)
+    format!("{TOGGLE_MARKER}{block}{TOGGLE_MARKER}")
 }
 
 /// The My Subscriptions tile: the member's own Live conferences, newest
 /// subscription first, in the markup the kernel gives its own tiles
 /// (`crates/kernel/src/services/tile.rs`, `wrap_tile`), so the front page's
-/// tile grid styles it like its neighbours.
+/// tile grid styles it like its neighbours. Without the `id` those tiles
+/// carry: the kernel's cleaning prefixes every `id` in a plugin's output with
+/// `display-`, and nothing here needs one.
 pub fn tile_html(uid: &str, rows: &[(String, String)]) -> String {
     let mut body = String::new();
     if rows.is_empty() {
@@ -203,7 +206,7 @@ pub fn tile_html(uid: &str, rows: &[(String, String)]) -> String {
         list = web::escape(&subscriptions::PATH_LIST.replace("{uid}", uid)),
     ));
     format!(
-        "{TILE_MARKER}<div class=\"tile tile--plugin tile--my_subscriptions\" id=\"tile-my_subscriptions\">\n\
+        "{TILE_MARKER}<div class=\"tile tile--plugin tile--my_subscriptions\">\n\
          <h3 class=\"tile__title\">My Subscriptions</h3>\n\
          <div class=\"tile__content\">\n{body}</div>\n</div>\n{TILE_MARKER}"
     )
@@ -224,43 +227,65 @@ mod tests {
         parts[1].to_string()
     }
 
+    /// The tags and attributes the kernel's `Policy::Display` keeps that this
+    /// plugin uses. The host suite checks the real cleaner leaves the toggle
+    /// and the tile drawn; this keeps anything else out of them.
+    fn only_markup_the_cleaner_keeps(html: &str) {
+        for gone in [
+            "<!--",
+            "<form",
+            "<input",
+            "<button",
+            "<script",
+            "formaction",
+            "style=",
+            "onclick",
+            " id=",
+            "target=",
+        ] {
+            assert!(!html.contains(gone), "{gone} in {html}");
+        }
+    }
+
     #[test]
-    fn a_visitor_is_offered_a_sign_in_link_and_no_button() {
+    fn a_visitor_is_offered_a_sign_in_link_and_no_action() {
         let html = toggle_html(CONF, None);
         let inner = between(&html, TOGGLE_MARKER);
         assert!(inner.contains("/user/login?destination=/item/"), "{inner}");
-        assert!(!inner.contains("<button"), "{inner}");
-        assert!(!inner.contains("formaction"), "{inner}");
+        assert!(!inner.contains("data-ritrovo-subscribe"), "{inner}");
+        only_markup_the_cleaner_keeps(&html);
     }
 
     #[test]
     fn a_member_not_following_is_offered_subscribe_and_the_reverse() {
         let html = toggle_html(CONF, Some((UID, false)));
-        assert!(html.contains(">Subscribe</button>"), "{html}");
+        let inner = between(&html, TOGGLE_MARKER);
         assert!(
-            html.contains(&format!(
-                r#"formaction="/user/{UID}/subscriptions/subscribe""#
-            )),
-            "{html}"
+            inner.contains(r#"data-ritrovo-subscribe="subscribe""#),
+            "{inner}"
+        );
+        assert!(
+            inner.contains("Follow this conference to hear about new comments."),
+            "{inner}"
         );
         let html = toggle_html(CONF, Some((UID, true)));
-        assert!(html.contains(">Unsubscribe</button>"), "{html}");
-        assert!(html.contains("You follow this conference."), "{html}");
+        let inner = between(&html, TOGGLE_MARKER);
         assert!(
-            html.contains(&format!(
-                r#"formaction="/user/{UID}/subscriptions/unsubscribe""#
-            )),
-            "{html}"
+            inner.contains(r#"data-ritrovo-subscribe="unsubscribe""#),
+            "{inner}"
+        );
+        assert!(inner.contains("You follow this conference."), "{inner}");
+        assert!(
+            inner.contains(&format!(r#"href="/user/{UID}/subscriptions""#)),
+            "{inner}"
         );
     }
 
     #[test]
-    fn the_button_submits_the_page_form_and_needs_no_javascript() {
-        let html = toggle_html(CONF, Some((UID, false)));
-        assert!(html.contains(&format!(r#"form="{FORM_ID}""#)), "{html}");
-        assert!(html.contains(r#"type="submit""#), "{html}");
-        assert!(!html.contains("<script"), "{html}");
-        assert!(!html.contains("onclick"), "{html}");
+    fn the_toggle_is_markup_the_kernel_s_cleaner_keeps() {
+        for member in [None, Some((UID, false)), Some((UID, true))] {
+            only_markup_the_cleaner_keeps(&toggle_html(CONF, member));
+        }
     }
 
     #[test]
@@ -284,6 +309,7 @@ mod tests {
     fn an_empty_tile_says_so() {
         let html = tile_html(UID, &[]);
         assert!(html.contains("not following any conferences yet"), "{html}");
+        only_markup_the_cleaner_keeps(&html);
     }
 
     #[test]

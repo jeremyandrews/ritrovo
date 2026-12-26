@@ -1,0 +1,21 @@
+# The kernel's trovato_ai field rules (STATUS 31.5): on a save through the
+# kernel's item service, by a member holding `use ai`, write a two-sentence
+# summary of the description into an empty field_summary, with the chat
+# provider variable.ai_defaults.yml names.
+#
+# trovato_ai reads its rules as its plugin variable `field_rules`, which the
+# kernel stores under this key, since Trovato 6e0d11ee (B374); it used to query
+# `site_config` by a column that does not exist, so no rule ran (FRICTION.md,
+# G-AI-FIELD-RULES-NEVER-LOAD; checked by
+# trovato_ai_reads_ritrovo_s_field_rule_through_its_plugin_variable). With no key
+# set, the call fails, the plugin logs it and the save goes through unchanged.
+# Conferences the importer writes never pass through presave: they are written
+# by raw SQL (G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE).
+key: plugin.trovato_ai.field_rules
+value:
+  rules:
+    - item_type: conference
+      source_field: field_description
+      target_field: field_summary
+      behavior: fill_if_empty
+      prompt: "Summarise this tech conference in at most two plain sentences for a listing page. Description: {field_description}"

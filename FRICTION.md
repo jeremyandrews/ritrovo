@@ -196,6 +196,25 @@ found doing the work, at the end of the findings:
 (Low), `G-NO-PER-VIEWER-TILE` (Medium), `G-PLUGIN-HAS-NO-SITE-URL` (Low) and
 `G-PLUGIN-CANNOT-ASK-WHAT-A-MEMBER-MAY-DO` (Medium).
 
+**A12c, 2026-11-30, same revision.** Building STATUS 39.1, D14, D18, P16 and
+30.6. Three entries are **FIXED at main a611404**. Two are now shown by a host
+test and a `verify-demo.sh` check: `G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`
+(Trovato `1dc0467`, B95; the demo's `CACHE_TTL_ITEMS: 10` is gone) and
+`G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE` (`0c0f5a2`, B74.2), and a
+third, `G-SEARCH-NO-ADMIN-OR-ANALYTICS` (B75.1 to B75.3), by a host test that
+has a follow-up classified through the kernel's scripted provider.
+`G-STAGE-SWITCH-IS-ADMIN-ONLY` is **narrowed** (`20bd30a`, B69.3: the switch
+works for a holder of `use stages`). Three new entries, found doing the work,
+at the end of the findings: `G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`
+(Medium, fixed since at Trovato `268e5d9f`, B401, the pin D14 is done at),
+`G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH` (Low) and
+`G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE` (Low, fixed since at Trovato
+`d8061711`, B394, Ritrovo's pin). At that pin `G-AI-FIELD-RULES-NEVER-LOAD` is
+fixed as well (`6e0d11ee`, B374), and one more entry is new there:
+`G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES` (Medium; since Trovato `97e1962d`
+the kernel's rule that nothing under `/user` is a plugin's, so Ritrovo's
+profile page moved to `/profile`).
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -879,6 +898,12 @@ anything is known about the index (`static/js/search-init.js:20-25`), and
 `templates/search.html:125-126` always loads both scripts. The demo now builds the
 index before `scripts/serve-demo.sh` reports ready and verifies it holds every
 Live item, so the demo is not exposed; the kernel still is.
+
+**At Trovato `d8061711` (A12c).** `/search` now runs one engine per request
+(`5a2bcd0f`, B284b, `choose_engine` in `crates/kernel/src/routes/search.rs:262`):
+the Pagefind page only when the index is published (`pagefind-entry.json`
+exists), the server's results otherwise. That should end the blank page for a
+site with no index; not rechecked here with the index moved aside.
 
 **Blocks.** Nothing in the demo now. Every site without a built index.
 
@@ -1681,7 +1706,20 @@ comparison of two revisions.
 
 **Recommendation.** A compare view on the history page, after `G-REVISION-HISTORY-500`.
 
-### G-SEARCH-NO-ADMIN-OR-ANALYTICS: **[Low, NEW]** search ranking is fixed in a template, and nothing records queries
+### G-SEARCH-NO-ADMIN-OR-ANALYTICS: **[FIXED at main a611404]** search ranking is fixed in a template, and nothing records queries
+
+**Fixed, A12c (2026-11-30).** At the pin the kernel has a search settings screen
+with the ranking in site configuration (Trovato `0d81def`, B75.1), daily search
+analytics with a report (`6813241`, B75.2), and follow-up sentiment classified
+off the request path into those analytics (`bae2013`, B75.3,
+`crates/kernel/src/search/sentiment.rs`). `verify-demo.sh` asserts the
+administrator gets 200 from `/admin/config/search` and `/admin/reports/search`
+(A11); `a_member_s_follow_up_is_classified_off_the_request_path_and_counted`
+(`plugins/ritrovo_access/tests/ritrovo_access_host.rs`) has a member's follow-up
+classified through Ritrovo's own chat provider configuration, pointed at the
+kernel's scripted provider, counted, and shown in the report. The history follows
+as it was written.
+
 
 The ranking settings are a JSON block in `templates/search.html:100-121`, not
 configuration. There is no search settings screen and no record of queries, top
@@ -1726,7 +1764,25 @@ does not appear in the admin sidebar, which is hardcoded
 label, the permission and the handler declared together; or dispatch a tap over
 the selected ids so a plugin can offer an action without owning a screen.
 
-### G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE: **[Medium, NEW]** a plugin's write to an item is invisible for up to five minutes, and nothing it can call fixes that
+### G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE: **[FIXED at main a611404]** a plugin's write to an item is invisible for up to five minutes, and nothing it can call fixes that
+
+**Fixed, measured through a plugin in A12c (2026-11-30).** Since Trovato
+`1dc0467` (B95) the `db` host interface bumps the cache generation of every cache
+holding rows of a table the statement names, after it commits
+(`crates/kernel/src/host/db.rs:306`, `bump_tables` at `:314`; `item` maps to the
+item cache at `crates/kernel/src/cache/generation.rs:124`), and every server
+clears that cache on its next 250 ms poll. The host test
+`a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks` moves a
+Live conference off Live and back on `ritrovo_access`'s editorial screen and finds
+each change on the conference's anonymous page within about 250 ms, on the
+default 300-second lifetime, after a `psql` control write that shows the entry
+was cached. `verify-demo.sh` does the same for an importer update through the
+importer's own queue worker. The demo no longer sets `CACHE_TTL_ITEMS`, and
+`the_demo_keeps_the_kernel_s_item_cache_lifetime` keeps it out. A write from
+outside the kernel and every plugin (`psql`) still bumps nothing, by design;
+`trovato cache clear --kind items` is the operator's way. The history follows
+as it was written.
+
 
 `ItemService` caches Items in process, keyed by uuid, with a TTL from
 `CACHE_TTL_ITEMS` defaulting to 300 seconds
@@ -2371,7 +2427,24 @@ its endpoint table as `| Endpoint | Served by | Why |` text.
 **Recommendation.** `Parser::new_ext` with `Options::ENABLE_TABLES` (and
 strikethrough), as GitHub renders them.
 
-### G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE: **[Medium, NEW]** a plugin menu entry with a `parent` reaches no menu a page template is given
+### G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE: **[FIXED at main a611404]** a plugin menu entry with a `parent` reaches no menu a page template is given
+
+**Fixed, rendered in A12c (2026-11-30).** Since Trovato `0c0f5a2` (B74.2) a page
+is given `menus_by_parent`: every plugin entry under each parent path, filtered to
+the viewer, weight ordered, with `{uid}` made the viewer's own id
+(`crates/kernel/src/menu/navigation.rs:546`, `plugin_trees`;
+`crates/kernel/src/menu/registry.rs:285`, `children_for`, and `:359-371`, the
+`{uid}` rule; inserted at `crates/kernel/src/routes/helpers.rs:406`). Ritrovo's
+`page.html` draws `menus_by_parent["/user"]` in its account menu, so
+`ritrovo_forms`' "Your profile" and `ritrovo_notify`'s "Your subscriptions" come
+from `tap_menu` and the hand-written profile link is gone. Its admin bar draws
+`menus_by_parent["/admin/content"]`, so "Editorial queue", "Translations" and the
+kernel's "Comments" reach it for whoever may open them.
+`your_subscriptions_is_in_a_member_s_account_menu_with_their_own_id`,
+`the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s` and
+`verify-demo.sh` (as viewer_carol and editor_alice, followed to 200) assert it.
+The history follows as it was written.
+
 
 A plugin's `tap_menu` entries reach templates in exactly one variable, `menus`,
 which is `MenuRegistry::root_menus_for(viewer)` (`crates/kernel/src/routes/helpers.rs:271-272`),
@@ -2515,7 +2588,19 @@ asserts the landmarks and labels on the front page.
 **Recommendation.** Ship an axe or pa11y run over the default theme in CI, usable
 against a site's own.
 
-### G-STAGE-SWITCH-IS-ADMIN-ONLY: **[Medium, NEW]** search answers from Live for everyone but an administrator, so an editor cannot search the stages they edit
+### G-STAGE-SWITCH-IS-ADMIN-ONLY: **[narrowed at main a611404]** search answers from Live for everyone but an administrator, so an editor cannot search the stages they edit
+
+**Narrowed, A12c (2026-11-30).** The switch is no longer administrator only:
+since Trovato `20bd30a` (B69.3) `/admin/stage/switch` asks for the kernel's
+`use stages` (`crates/kernel/src/routes/admin.rs`, `require_use_stages`), and the
+one stage resolver gives its holder the stage they asked for with Live beneath it
+(`crates/kernel/src/routes/helpers.rs:1137`, `read_stages`). Ritrovo grants
+`use stages` to the editor and the publisher, and their switch now succeeds. The
+search half is still not there, for a different reason, recorded as
+`G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`: search leaves every internal
+stage out for everyone but an administrator, so an editor on Incoming still
+searches Live. The history follows as it was written.
+
 
 Server search takes its stage set from the session: Live, or the session's active
 stage plus Live (`crates/kernel/src/routes/search.rs:26-46`). Only
@@ -2881,7 +2966,19 @@ five minutes, or saves the search settings form once.
 `search`, or have the `SiteConfig` generation clear the Redis entries derived
 from `site_config` as well as the front page.
 
-### G-AI-FIELD-RULES-NEVER-LOAD: **[High, NEW]** `trovato_ai` reads its field rules from a column `site_config` does not have, so no field rule ever runs
+### G-AI-FIELD-RULES-NEVER-LOAD: **[FIXED at main 6e0d11ee]** **[High, NEW]** `trovato_ai` reads its field rules from a column `site_config` does not have, so no field rule ever runs
+
+**Fixed, A12c (2026-12-26).** Trovato `6e0d11ee` (B374, "trovato_ai field rules
+load through plugin variables") has the plugin read its rules as its plugin
+variable `field_rules`, which the kernel stores under the key
+`plugin.trovato_ai.field_rules` (`plugins/trovato_ai/src/lib.rs:114-127` at
+`d8061711`). A kernel migration copies a row under the old key, but `demo/config`
+is imported after migrations, so Ritrovo's rule moved to
+`variable.plugin.trovato_ai.field_rules.yml`, the key the plugin now reads.
+`trovato_ai_reads_ritrovo_s_field_rule_through_its_plugin_variable` replaces the
+test that pinned the broken query. The shortfalls listed below past the query
+still stand at `d8061711`: `trigger` is still never read, and `suggest` still
+skips the rule.
 
 Found at `81290cc` (A9b). `load_field_rules` sends
 `SELECT value FROM site_config WHERE name = $1` (`plugins/trovato_ai/src/lib.rs:121-124`);
@@ -3075,6 +3172,12 @@ Ritrovo's. So `run_gather {"query_id": "ritrovo.upcoming_conferences"}` answers
 JSON-RPC `-32602`, "invalid query_id", before the gather is looked up. No kernel
 test calls `run_gather`.
 
+Still so at Trovato `d8061711`: the MCP tools moved into the kernel's tool
+registry and were renamed noun first (`d22d9158`, B419ab), and `gather_run`
+checks its `query_id` with the same rule (`crates/kernel/src/tools/builtin.rs:781`,
+`is_valid_machine_name` at `crates/kernel/src/routes/helpers.rs:922`), so
+`gather_run {"query_id": "ritrovo.upcoming_conferences"}` gets the same answer.
+
 **What Ritrovo does.** Nothing to work around it: renaming every gather to suit
 one tool would break their URLs and the tutorial they come from.
 `trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot`
@@ -3094,7 +3197,9 @@ kernel still records a proposal, described from the raw call
 (`crates/kernel/src/services/ai_assistant.rs:930-940`). The model is then told
 the call's status is `proposed` (`:584-593`), so it tells the person the change
 is waiting for them. The plugin's refusal reaches nobody until Apply, when the
-Execute call refuses again and the proposal is marked failed. The comment gives
+Execute call refuses again and the proposal is marked failed (since Trovato
+`b3b2c0c2`, B419b, a refused apply leaves the proposal open with the refusal as
+its outcome instead, so the card can be applied again and refused again). The comment gives
 the reason: a person must see what was asked for even when the plugin was
 unhelpful. That holds for a plugin that said nothing, not for one that said no.
 
@@ -3426,13 +3531,27 @@ needs a `_token` the plugin can never see.
 **What Ritrovo does (STATUS P8).** The page template, which has the token, renders
 one hidden `<form id="ritrovo-subscription-form">` carrying `_token` and the
 item's id on a conference page for a signed-in viewer
-(`docs/tutorial/templates/page.html`), and the view tap renders only the button,
-which joins that form through the HTML `form` attribute and names subscribe or
-unsubscribe in `formaction` (`plugins/ritrovo_notify/src/view.rs`). No
+(`docs/tutorial/templates/page.html`), and a button joins that form through the
+HTML `form` attribute and names subscribe or unsubscribe in `formaction`. No
 JavaScript, and a test drives it as a browser would. The cost: the control is
 split between a plugin and a theme, and the theme has to know which content type
 and which plugin route the hidden form is for. The token is the page's
 `csrf-token` meta token, which the page's scripts may also spend.
+
+Until Trovato `2f92cf48` (B478c) the view tap rendered the button. Since then
+the kernel cleans a plugin's view output with `Policy::Display`, which keeps
+only `type` on a `button` (`crates/kernel/src/content/filter.rs:996`) and
+drops `form`, `input` and comments (`crates/kernel/src/display/plugin_output.rs`),
+and a render tree has no form control at all (`SAFE_TAGS`,
+`crates/kernel/src/theme/render.rs:229-300`). That is deliberate: the display
+design says "a plugin that needs a form uses the Form API"
+(`docs/design/display.md:537`). But the Form API is not reachable from a view
+tap, so the second half moved into the theme too: the view tap now says only
+which action applies (`data-ritrovo-subscribe="subscribe"` or `"unsubscribe"`)
+with the sentence stating the member's state, and
+`docs/tutorial/templates/elements/item--conference.html` draws the button that
+matches it. A theme now holds the whole control, and reads the plugin's state
+out of `plugin_output`.
 
 **Blocks.** Nothing now; it is why P8 is two halves.
 
@@ -3440,7 +3559,9 @@ and which plugin route the hidden form is for. The token is the page's
 `tap_item_view` and hand it over, as `tap_api` gets one: a `csrf_token` beside
 the item in the tap's input, or a `request-csrf-token` host call valid during a
 view tap. Or render a plugin's render-tree `form` element through the forms
-pipeline, which already issues tokens.
+pipeline, which already issues tokens. Since B478c that second way is the only
+one left for a view tap to offer a control at all, and it is the one the display
+design names.
 
 ### G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN: **[Low, NEW]** `plugin_output` concatenates every plugin's view tap output, so a template cannot place one plugin's and not another's
 
@@ -3556,3 +3677,167 @@ permission, or may perform an operation on an item (the kernel's own
 behalf in the background; or have `mail.send-to-user` take an item id and
 refuse a member the kernel would not show it to.
 
+### G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER: **[FIXED at main 268e5d9]** a holder of `use stages` who switched to an internal stage still searches Live only, so an editor cannot search the stages they edit
+
+**Fixed, A12c (2026-12-06).** Trovato `268e5d9f` (B401, "One item access rule:
+every SQL visibility predicate agrees with check_access") keeps every requested
+stage for a signed-in viewer and leaves an internal one to the access rule
+(`crates/kernel/src/content/item_service.rs:2595`, `ItemService::search_visibility`,
+at that revision); only an anonymous visitor is refused an internal stage there.
+Ritrovo pins `268e5d9` since #46, and the unchanged acceptance test
+`search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it`
+passes: the editor on Incoming gets `["Quokkafest Incoming", "Quokkafest Live"]`.
+STATUS D14 is done. The finding as it stood at `a611404`:
+
+Found in A12c at `a611404`. B69.3 (Trovato `20bd30a`) made the stage a holder of
+`use stages` reads the one stage resolver's decision, search included: the
+search routes ask `read_stages` (`crates/kernel/src/routes/search.rs:200` and
+`:355`), which answers `[the session's stage, Live]` for such a holder
+(`crates/kernel/src/routes/helpers.rs:1137-1156`). B248 (Trovato `8adfb998`,
+later) then built search's visibility once per request, and for anyone but an
+administrator or the background principal it drops every requested stage whose
+visibility is `internal` before the query
+(`crates/kernel/src/content/item_service.rs:2438-2449`,
+`ItemService::search_visibility`; the doc comment at `:2397-2420` says so, and
+`UPGRADING.md` lists "a non-superuser who searched internal stages" as
+affected). Incoming and Curated are internal stages, as an editorial stage
+should be (`demo/config/stage.*.yml`), so the resolver's answer is thrown away
+and an editor on Incoming searches Live. The kernel's own test of the feature
+makes its stage `accessible` first to get round this
+(`crates/kernel/tests/stage_read_test.rs:320-330`).
+
+Observed, in `search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it`
+(`plugins/ritrovo_access/tests/ritrovo_access_host.rs`), with `use stages`
+granted to the editor: the editor's switch to Incoming is 200, and the search
+that follows answers `["Quokkafest Live"]`, not
+`["Quokkafest Incoming", "Quokkafest Live"]`. With the two stages set to
+`accessible` in a local, uncommitted run the whole test passes, so this predicate
+is the only thing in the way. Ritrovo does not make its editorial stages
+`accessible` to get past it: that would put them in reach of every path that
+treats `accessible` as "by direct URL", to hide a search rule.
+
+**Blocked, until `268e5d9`.** D14's editor half.
+
+**Recommendation.** Keep an internal stage in a search's stage set for a viewer
+who holds `use stages` and may view items on it (the same `check_access` view
+rule the per-page filter applies, `filter_search_results`), or let
+`search_visibility` take the stages `read_stages` already decided as given.
+
+### G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH: **[Low, NEW]** an item's own `language` can be set when it is created and never changed through the kernel, so a language chosen on the edit form cannot reach it
+
+Found in A12c at `a611404`. The kernel's content translation reads the item's
+`language` column as the language it is written in: the translate screen refuses
+a translation into it (`crates/kernel/src/routes/admin_translation.rs:403`).
+`CreateItem` carries a language; `UpdateItem` does not
+(`crates/kernel/src/models/item.rs:164-188`), and a presave tap can return only
+`fields` (`crates/kernel/src/content/item_service.rs:1714-1726`). So no form, and
+no plugin through the item service, can change it after the item exists.
+
+**Ritrovo's side.** The language selector `ritrovo_translate` puts on the
+conference edit form (STATUS P16) writes `field_language`, which is what the
+importer, the badge, the language filter and the translation queue read. The
+importer keeps the column in step with the field on every import
+(`plugins/ritrovo_importer/src/update_conference.sql`); an editor's change on the
+form leaves the column as it was, so the kernel's translate screen can still
+believe the conference is in its old language.
+
+**Recommendation.** A `language` on `UpdateItem`, written by the edit form's own
+language element and settable by presave, as `status` is.
+
+
+### G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE: **[FIXED at main d8061711]** **[Low, NEW]** the kernel's scheduled publishing plugin puts "Scheduled" under `/admin/content`, and nothing serves that address
+
+**Fixed, A12c (2026-12-26).** Trovato `d8061711` (B394, "The admin Scheduled link
+opens a page") rewrites the plugin's `scheduled_items` gather in the form the
+gather service reads, requires `schedule publishing` on it, and gives it its own
+page at `/admin/content/scheduled`
+(`plugins/trovato_scheduled_publishing/migrations/002_scheduled_items_listing.sql`).
+Ritrovo's pin is `d8061711`; the plugin stays enabled in the demo, and
+`scripts/verify-demo.sh`'s `signed-in menu link /admin/content/scheduled is 200`
+passes. Nothing in Ritrovo changed for it.
+
+Found in A12c at `a611404`. `trovato_scheduled_publishing`, enabled by default,
+declares a menu entry `/admin/content/scheduled` titled "Scheduled", parent
+`/admin/content`, for `schedule publishing`
+(`plugins/trovato_scheduled_publishing/src/lib.rs:33-39`), with no callback. No
+kernel route serves that path, and the plugin's own listing, the gather
+`scheduled_items` (`plugins/trovato_scheduled_publishing/migrations/001_gather_queries.sql`),
+answers 500 at `/gather/scheduled_items`. The registry hands the entry to every
+theme in `menus_by_parent["/admin/content"]` all the same
+(`crates/kernel/src/menu/navigation.rs:546-587`).
+
+**How Ritrovo met it.** Until A12c the admin bar drew no entry under a parent, so
+the link was never shown. Drawing the entries under `/admin/content` (STATUS D18)
+puts "Scheduled" in the administrator's bar; no other demo role holds
+`schedule publishing`. `scripts/verify-demo.sh` follows every link the two
+signed-in menus render and fails on it: `signed-in menu link
+/admin/content/scheduled is 404`. Ritrovo does not leave the entry out of its
+template to get that check green, since that would hide this finding.
+
+**Recommendation.** Serve the plugin's listing at the path its entry names (a
+route, or the gather with that alias), or drop the entry; and keep an entry with
+no page behind it out of `menus_by_parent`.
+
+### G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES: **[Medium, NEW; the kernel's rule since main 97e1962d]** nothing under `/user` is a plugin's: a plugin route there is shadowed at Ritrovo's pin and skipped by rule after it
+
+**The kernel owns all of `/user`, by rule, since Trovato `97e1962d`** (B364c, on
+`main`). `reserved_reason` in `crates/kernel/src/routes/plugin_api.rs` says so in
+its doc ("Nothing under `/user` is a plugin's", `:290` at `97e1962d`'s `main`)
+and in its code: `if under(path, "/user") { return Some(ACCOUNT_PATH); }`
+(`:304-305`, with `ACCOUNT_PATH` at `:245`). A plugin `api` entry under `/user`
+is skipped and logged instead of served. So this is no longer a defect to fix in
+the kernel: it is where a plugin may not put a page, and Ritrovo's pages move
+off `/user`.
+
+**What happens at Ritrovo's pin, `d8061711`.** The rule is not there yet, but the
+effect on a fixed path already is. Up to `268e5d9` the plugin API router was
+merged into the kernel's own router (`crates/kernel/src/main.rs:1042-1044` at
+`268e5d9`), where axum prefers a fixed segment to a parameter, so `/user/bio`
+reached the plugin. Since `feafac19` (BG4g, "live routers") the plugin routes
+are built into the live route set the kernel router reaches only through its
+fallback (`crates/kernel/src/main.rs:1301-1316`,
+`crates/kernel/src/routes/live.rs:14-20` and `:151-158`). The kernel's own
+`/user/{id}` (`crates/kernel/src/routes/user_profile.rs:218-222`, merged by
+`routes/auth.rs:2510`) matches `/user/bio` before any fallback runs, and
+`profile_by_id` answers a segment that is not a UUID with the not-found page
+(`user_profile.rs:51-58`). On the demo, signed in as `viewer_carol`, `/user/bio`
+answered 404 with the kernel's page, as `/user/nothing-here` does, and the
+"Your profile" link in the account menu led to it.
+
+**What Ritrovo did (A12c).** The member profile page moved from `/user/bio` to
+`/profile`, both methods, GET and POST (`plugins/ritrovo_forms/src/profile.rs:43`).
+`/profile` is not a kernel route at the pin or on `main`, not a reserved prefix,
+and no URL alias in the demo. The menu entry keeps `parent("/user")` and its
+weight, so "Your profile" stays in the member's account menu in the same place,
+and saving still answers on the same page. `scripts/verify-demo.sh` checks the
+new address for a member (200, the form) and a visitor (401, no form), and still
+follows every signed-in menu link.
+
+The host suites now serve plugin routes the way the server does. Their router
+used to merge the plugin routes into the kernel's, as the kernel did before
+`feafac19`, so `ritrovo_forms`' tests kept reaching `/user/bio` while the demo
+answered 404. `tests/host/mod.rs` `app()` now installs the kernel's
+`routes::live::LiveRoutes` behind the kernel routes and reaches them through
+`routes::live::dispatch` as its fallback, as `main.rs:1301-1316` does. Each
+plugin suite that builds the app (`ritrovo_forms`, `ritrovo_notify`,
+`ritrovo_access`, `ritrovo_importer`) has
+`every_menu_page_of_the_plugin_is_reached_behind_the_kernel_routes`: no kernel
+route matches any visible plugin menu page, and the plugin answers it with 200.
+With the profile page put back at `/user/bio`, that test and seven of the
+profile tests fail. `ritrovo_translate`'s suite cannot build the app (its
+dependency `trovato_content_translation` is not in the overlay the harness
+loads, `tests/host/mod.rs`, `prepare_app_database`), so its translation queue is
+covered by `verify-demo.sh`'s menu-link check only.
+
+**Still under `/user`: `ritrovo_notify`'s subscription pages.** The list
+`/user/{uid}/subscriptions` and its three POSTs, `/subscribe`, `/unsubscribe` and
+`/preference` (`plugins/ritrovo_notify/src/subscriptions.rs:57-66`), have three
+or four segments, which no kernel route matches at `d8061711`, so they still
+work at this pin, and the host suite and `verify-demo.sh` both reach them. Any
+kernel at or after `97e1962d` will skip all four by rule. They must move off
+`/user` in the same change that moves the pin to such a kernel, not before.
+
+**Recommendation.** Refuse, at startup, a plugin route a kernel route pattern
+would shadow, instead of serving the kernel's 404 for it with no warning (the
+`97e1962d` rule covers `/user`; the same shadowing can happen under any kernel
+route with a parameter).

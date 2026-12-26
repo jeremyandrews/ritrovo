@@ -148,7 +148,13 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 /// item on an internal stage before dispatching (`:1070`), so every input here
 /// is an authenticated viewer.
 ///
-/// A `Deny` from any plugin wins outright and returns immediately; a `Grant`
+/// Every grant here is `GrantUnpublished`. Since Trovato `2dbac18e` (B411) a
+/// plain `Grant` counts only on a published item, and what an editor reviews
+/// on Incoming is unpublished: `ritrovo_forms` stores a member's submission
+/// with `status = 0`. Reading a stage, or editing as an editor, has never
+/// depended on the item's status here, and does not now.
+///
+/// A `Deny` from any plugin wins outright and returns immediately; a grant
 /// wins over `Neutral`; all-`Neutral` falls through to the kernel's role
 /// fallback (`:1109-1126`). `publish conferences` is deliberately not checked
 /// here: publishing is a stage transition, enforced by [`TRANSITIONS`] on the
@@ -171,7 +177,7 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
     // on internal stages even though they can see it.
     if input.operation != "view" {
         return if has_any_permission(&input, EDITOR_PERMISSIONS) {
-            AccessResult::Grant
+            AccessResult::GrantUnpublished
         } else {
             AccessResult::Deny
         };
@@ -183,7 +189,7 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
             if has_any_permission(&input, &["view incoming conferences"])
                 || has_any_permission(&input, EDITOR_PERMISSIONS)
             {
-                AccessResult::Grant
+                AccessResult::GrantUnpublished
             } else {
                 AccessResult::Deny
             }
@@ -192,7 +198,7 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
             if has_any_permission(&input, &["view curated conferences"])
                 || has_any_permission(&input, EDITOR_PERMISSIONS)
             {
-                AccessResult::Grant
+                AccessResult::GrantUnpublished
             } else {
                 AccessResult::Deny
             }
@@ -780,10 +786,10 @@ fn editorial_move(request: &ApiRequest) -> ApiResponse {
     if failed > 0 {
         notice.push_str(&format!(" {failed} failed; see the log."));
     }
-    notice.push_str(
-        " A conference promoted to Live can take up to the item cache's lifetime to appear \
-         on its own page, because a plugin cannot invalidate the kernel's item cache.",
-    );
+    // No note about the item cache: `host::execute_raw` bumps the item
+    // cache's generation (Trovato `1dc0467`, `crates/kernel/src/host/db.rs:306`),
+    // so the move is on the conference's own page within the kernel's 250 ms
+    // poll. `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`.
 
     editorial_queue(request, Some(&notice))
 }
@@ -1066,6 +1072,10 @@ mod tests {
             user_permissions: permissions.iter().map(|s| s.to_string()).collect(),
             stage_id: None,
             stage_machine_name: stage.map(|s| s.to_string()),
+            // Added by Trovato `2dbac18e` (B411). `None` and no fields are what
+            // a kernel before it sent, and what these rules never read.
+            status: None,
+            fields: Default::default(),
         }
     }
 
@@ -1115,7 +1125,10 @@ mod tests {
             &["access content", "view incoming conferences"],
             true,
         );
-        assert_eq!(__inner_tap_item_access(input), AccessResult::Grant);
+        assert_eq!(
+            __inner_tap_item_access(input),
+            AccessResult::GrantUnpublished
+        );
     }
 
     #[test]
@@ -1126,7 +1139,10 @@ mod tests {
             &["access content", "edit conferences"],
             true,
         );
-        assert_eq!(__inner_tap_item_access(input), AccessResult::Grant);
+        assert_eq!(
+            __inner_tap_item_access(input),
+            AccessResult::GrantUnpublished
+        );
     }
 
     #[test]
@@ -1143,7 +1159,10 @@ mod tests {
             &["access content", "view curated conferences"],
             true,
         );
-        assert_eq!(__inner_tap_item_access(input), AccessResult::Grant);
+        assert_eq!(
+            __inner_tap_item_access(input),
+            AccessResult::GrantUnpublished
+        );
     }
 
     // --- Operation-aware tests (edit/delete/update) ---
@@ -1169,7 +1188,10 @@ mod tests {
             true,
             "edit",
         );
-        assert_eq!(__inner_tap_item_access(input), AccessResult::Grant);
+        assert_eq!(
+            __inner_tap_item_access(input),
+            AccessResult::GrantUnpublished
+        );
     }
 
     #[test]
@@ -1193,7 +1215,10 @@ mod tests {
             true,
             "delete",
         );
-        assert_eq!(__inner_tap_item_access(input), AccessResult::Grant);
+        assert_eq!(
+            __inner_tap_item_access(input),
+            AccessResult::GrantUnpublished
+        );
     }
 
     #[test]
@@ -1217,7 +1242,10 @@ mod tests {
             true,
             "update",
         );
-        assert_eq!(__inner_tap_item_access(input), AccessResult::Grant);
+        assert_eq!(
+            __inner_tap_item_access(input),
+            AccessResult::GrantUnpublished
+        );
     }
 
     #[test]
@@ -1274,7 +1302,7 @@ mod tests {
 
     #[test]
     fn the_aggregation_table_holds() {
-        use AccessResult::{Deny, Grant, Neutral};
+        use AccessResult::{Deny, GrantUnpublished, Neutral};
 
         // Factored into an alias because the row is six columns wide and
         // clippy rightly refuses the bare tuple type inline.
@@ -1369,7 +1397,7 @@ mod tests {
                 "conference",
                 Some("incoming"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "editor",
@@ -1377,7 +1405,7 @@ mod tests {
                 "conference",
                 Some("curated"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "publisher",
@@ -1385,7 +1413,7 @@ mod tests {
                 "conference",
                 Some("incoming"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "publisher",
@@ -1393,7 +1421,7 @@ mod tests {
                 "conference",
                 Some("curated"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "brief editor",
@@ -1401,7 +1429,7 @@ mod tests {
                 "conference",
                 Some("incoming"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "brief editor",
@@ -1409,7 +1437,7 @@ mod tests {
                 "conference",
                 Some("curated"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "incoming reader",
@@ -1417,7 +1445,7 @@ mod tests {
                 "conference",
                 Some("incoming"),
                 "view",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "incoming reader",
@@ -1468,7 +1496,7 @@ mod tests {
                 "conference",
                 Some("incoming"),
                 "edit",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "editor",
@@ -1476,7 +1504,7 @@ mod tests {
                 "conference",
                 Some("curated"),
                 "delete",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "editor",
@@ -1484,7 +1512,7 @@ mod tests {
                 "conference",
                 Some("live"),
                 "edit",
-                Grant,
+                GrantUnpublished,
             ),
             (
                 "brief editor",
@@ -1492,7 +1520,7 @@ mod tests {
                 "conference",
                 Some("curated"),
                 "edit",
-                Grant,
+                GrantUnpublished,
             ),
             // Anonymous never reaches this tap for an internal stage — the
             // kernel denies first — but if it ever did, the answer is Deny.
@@ -1540,6 +1568,9 @@ mod tests {
             item_type: item_type.to_string(),
             operation: "view".to_string(),
             fields: fields.iter().map(|s| s.to_string()).collect(),
+            // Added by Trovato `51629ba3` (B485b): the item's group context.
+            // These decisions are by role and field, about no particular item.
+            item: None,
         }
     }
 

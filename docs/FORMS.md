@@ -236,9 +236,16 @@ handler extracts a fixed `Form<ProfileFormRequest>`, so an extra input posted to
 it is discarded by serde before any code runs, and no tap is dispatched anywhere
 along the route. There is no seam. `G-USER-PROFILE-NOT-EXTENSIBLE`.
 
-So Ritrovo serves its own page, at `/user/bio`, holding the fields the kernel's
+So Ritrovo serves its own page, at `/profile`, holding the fields the kernel's
 page does not. Two pages rather than one is the honest shape of what this kernel
 allows, and each links the other.
+
+It is not under `/user`, though its menu entry sits in the account menu
+(`parent("/user")`): that prefix is the kernel's. At Ritrovo's pin the kernel's
+own `/user/{id}` answers any fixed path under it before a plugin route is tried
+(`G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES`), and since Trovato `97e1962d` the
+kernel skips every plugin route under `/user` by rule. The page was at
+`/user/bio` until A12c.
 
 ### How a plugin serves a form at all
 
@@ -265,9 +272,9 @@ The whole route registration is:
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", "/user/bio", "profile_show")
+        MenuRoute::api("GET", "/profile", "profile_show")
             .permission("view own profile").parent("/user").visible(),
-        MenuRoute::api("POST", "/user/bio", "profile_save")
+        MenuRoute::api("POST", "/profile", "profile_save")
             .permission("view own profile"),
     ]
 }
@@ -288,7 +295,7 @@ dispatched, so no role can hold one (`G-PERM-TAP-NOT-DISPATCHED`).
 
 ```
 # sign in as any account, then
-open http://127.0.0.1:3000/user/bio
+open http://127.0.0.1:3000/profile
 ```
 
 Type a bio, save it, reload. Then turn JavaScript off and do it again: nothing
@@ -573,9 +580,14 @@ because that string also carries the other plugins' output
 CSRF token (`G-VIEW-TAP-HAS-NO-CSRF-TOKEN`), and the only template on the page
 that has one is `page.html`. So `page.html` renders a hidden
 `<form id="ritrovo-subscription-form">` with `_token` and `item_id` for a
-signed-in viewer on a conference page, and the toggle's button joins it with
-the HTML `form` attribute, naming subscribe or unsubscribe in `formaction`. A
-visitor is shown a sign in link instead, never a control that would refuse them.
+signed-in viewer on a conference page, and a button joins it with the HTML
+`form` attribute, naming subscribe or unsubscribe in `formaction`. The
+conference template draws that button, because the kernel cleans a plugin's
+view output and takes `form` and `formaction` off any button in it (Trovato
+`2f92cf48`); the view tap says which action applies with
+`data-ritrovo-subscribe`, beside the sentence stating whether the member
+follows. A visitor is shown a sign in link instead, never a control that would
+refuse them.
 
 **Every response states the resulting state** in words ("You are now subscribed
 to X") with a link back to the conference, because a form post is all there is:
