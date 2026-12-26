@@ -220,10 +220,10 @@ fn cfp_switched_off(fields: Option<&serde_json::Value>) -> bool {
 
 // ─── The conference assistant ────────────────────────────────────────
 //
-// The three taps the kernel's AI assistant dispatches. What they declare and
+// The taps the kernel's AI assistant and tool registry dispatch. What they declare and
 // do is in `assistant.rs`.
 
-/// Declare the conference assistant's scope and its three tools.
+/// Declare the conference assistant's scope.
 #[plugin_tap]
 pub fn tap_assistant_scopes() -> Vec<AssistantScope> {
     assistant::scopes()
@@ -235,10 +235,17 @@ pub fn tap_assistant_context(request: AssistantContextRequest) -> AssistantConte
     assistant::context(&request)
 }
 
-/// Run, describe or carry out one tool call.
+/// Declare the three tools the scope names.
 #[plugin_tap]
-pub fn tap_assistant_tool(call: AssistantToolCall) -> AssistantToolResult {
-    assistant::tool(&call)
+pub fn tap_tools() -> Vec<ToolDeclaration> {
+    assistant::tools()
+}
+
+/// Answer one tool call: a read runs, the write describes itself and then, once
+/// applied, makes the change.
+#[plugin_tap]
+pub fn tap_tool(request: ToolRequest) -> ToolResponse {
+    assistant::tool(&request)
 }
 
 /// The instant the CFP closes, as a Unix timestamp, or `None` if the item has

@@ -19,7 +19,7 @@
 //!
 //! So Ritrovo serves its own screen. That is not a workaround bolted onto a
 //! kernel feature; it is the only path, and it is a supported one: a plugin
-//! registers a route through `tap_menu`, serves it through `tap_api`, receives a
+//! registers a route through `tap_menu`, serves it through `tap_page`, receives a
 //! kernel-minted CSRF token to put in its form, and writes through the `db` host
 //! interface. Everything here is the published plugin contract.
 //!
@@ -494,14 +494,22 @@ fn is_uuid(candidate: &str) -> bool {
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", "/admin/content/editorial", "editorial_queue")
-            .title("Editorial queue")
-            .permission("edit any content")
-            .parent("/admin/content")
-            .visible(),
-        MenuRoute::api("POST", "/admin/content/editorial", "editorial_move")
-            .title("Editorial queue")
-            .permission("edit any content"),
+        MenuRoute::route(
+            "GET",
+            "/admin/content/ritrovo-access/editorial",
+            "editorial_queue",
+        )
+        .title("Editorial queue")
+        .permission("edit any content")
+        .parent("/admin/content")
+        .visible(),
+        MenuRoute::route(
+            "POST",
+            "/admin/content/ritrovo-access/editorial",
+            "editorial_move",
+        )
+        .title("Editorial queue")
+        .permission("edit any content"),
     ]
 }
 
@@ -510,22 +518,12 @@ pub fn tap_menu() -> Vec<MenuRoute> {
 /// The kernel has already checked the entry's permission and, for the POST, the
 /// CSRF token, so a request that reaches here holds both.
 #[plugin_tap]
-pub fn tap_api(request: ApiRequest) -> ApiResponse {
+pub fn tap_page(request: ApiRequest) -> ApiResponse {
     match request.callback.as_str() {
         "editorial_queue" => editorial_queue(&request, None),
         "editorial_move" => editorial_move(&request),
         other => ApiResponse::error(404, &format!("no such callback: {other}")),
     }
-}
-
-/// Wrap a body fragment in a minimal standalone document.
-fn editorial_page(title: &str, body: &str) -> ApiResponse {
-    let html = format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <title>{t}</title>\n</head>\n<body>\n<h1>{t}</h1>\n{body}\n</body>\n</html>\n",
-        t = escape_html(title),
-    );
-    ApiResponse::with_status(200, html).content_type("text/html; charset=utf-8")
 }
 
 /// The editorial queue: what is waiting on each stage, and what may be done.
@@ -598,7 +596,7 @@ fn editorial_queue(request: &ApiRequest, notice: Option<&str>) -> ApiResponse {
             body.push_str(&format!("<strong>{label} ({count})</strong> "));
         } else {
             body.push_str(&format!(
-                "<a href=\"/admin/content/editorial?stage={name}\">{label} ({count})</a> "
+                "<a href=\"/admin/content/ritrovo-access/editorial?stage={name}\">{label} ({count})</a> "
             ));
         }
     }
@@ -613,11 +611,11 @@ fn editorial_queue(request: &ApiRequest, notice: Option<&str>) -> ApiResponse {
 
     if rows.is_empty() {
         body.push_str("<p>Nothing on this stage.</p>\n");
-        return editorial_page("Editorial queue", &body);
+        return ApiResponse::themed("Editorial queue", body);
     }
 
     body.push_str(&format!(
-        "<form method=\"post\" action=\"/admin/content/editorial?stage={stage}\">\n\
+        "<form method=\"post\" action=\"/admin/content/ritrovo-access/editorial?stage={stage}\">\n\
          <input type=\"hidden\" name=\"_token\" value=\"{token}\">\n\
          <input type=\"hidden\" name=\"from\" value=\"{stage}\">\n\
          <table>\n<tr><th></th><th>Conference</th><th>Starts</th><th>City</th></tr>\n",
@@ -660,7 +658,7 @@ fn editorial_queue(request: &ApiRequest, notice: Option<&str>) -> ApiResponse {
         );
     }
 
-    editorial_page("Editorial queue", &body)
+    ApiResponse::themed("Editorial queue", body)
 }
 
 /// How many conferences sit on each stage.

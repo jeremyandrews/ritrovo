@@ -1,21 +1,29 @@
-//! The two JSON API endpoints a gather cannot serve.
+//! The two read tools a gather cannot replace.
 //!
 //! Ritrovo's API is the kernel's wherever the kernel can serve it (`docs/API.md`):
 //! the conference list is a URL alias onto the listing's own gather, and search
-//! is the kernel's `/api/v1/search`. Two endpoints need code:
+//! is the kernel's `/api/v1/search`. Two reads need code, and they are tools in
+//! the kernel's registry (`tap_tools`, `tap_tool`), which serves them at
+//! `POST /api/v1/tools/{name}`, over MCP and to an assistant scope that names
+//! them:
 //!
-//! - **`/api/v1/conferences/{id}`.** A gather is reached by a fixed address and
-//!   takes its arguments as query parameters; an alias maps one fixed path to
-//!   another. Neither can put an id in the path.
-//! - **`/api/v1/topics`.** The kernel's category endpoints return the topic tags
-//!   flat, with no parent on any of them (`/api/category/topics/tags`), or the
-//!   roots alone (`/roots`). A client wanting the tree would make one request per
-//!   node. This returns the tree in one.
+//! - **[`CONFERENCE_TOOL`]**, one conference by id. A gather lists; it does not
+//!   take an id as its only argument and answer "not found".
+//! - **[`TOPICS_TOOL`]**, the topic tree. The kernel's category endpoints return
+//!   the tags flat, with no parent on any of them, or the roots alone. A client
+//!   wanting the tree would make one request per node. This returns it in one.
 //!
-//! # What an anonymous caller sees
+//! They were `GET /api/v1/conferences/{id}` and `GET /api/v1/topics` until
+//! Trovato took away a plugin's own `/api/...` routes.
+//!
+//! # Who may call them, and what a caller sees
+//!
+//! The kernel asks for a signed in caller, by session or API token, before it
+//! looks a tool up (`crates/kernel/src/routes/api_tools.rs`, `principal`), then
+//! checks [`PERMISSION`]. An anonymous caller is refused whatever the role holds.
 //!
 //! Live and published conferences only, and only the fields on [`PUBLIC_FIELDS`].
-//! The detail endpoint does not run the kernel's access taps (no host call
+//! The conference tool does not run the kernel's access taps (no host call
 //! does), so it is written to need none: it selects nothing but Live, published
 //! rows, and copies out an allowlist of fields rather than removing a denylist,
 //! so a field added to the type later is private until it is listed here.
@@ -23,7 +31,16 @@
 
 use trovato_sdk::host;
 use trovato_sdk::prelude::*;
-use trovato_sdk::types::{ApiRequest, ApiResponse};
+
+/// The tool that returns one conference.
+pub const CONFERENCE_TOOL: &str = "ritrovo_importer_conference_get";
+
+/// The tool that returns the topic tree.
+pub const TOPICS_TOOL: &str = "ritrovo_importer_topics_list";
+
+/// What both tools ask of a caller: the permission the kernel's own item and
+/// gather routes ask of a reader.
+pub const PERMISSION: &str = "access content";
 
 /// The Live stage, as `demo/config/stage.*.yml` defines it.
 pub const LIVE_STAGE_ID: &str = "0193a5a0-0000-7000-8000-000000000001";
@@ -74,11 +91,116 @@ LEFT JOIN category_tag_hierarchy h ON h.tag_id = t.id \
 WHERE t.category_id = 'topics' \
 ORDER BY t.weight, t.label, t.id";
 
-/// `GET /api/v1/conferences/{id}`.
-pub fn conference(request: &ApiRequest) -> ApiResponse {
-    let Some(id) = request
-        .params
+/// Declare the two tools.
+pub fn tools() -> Vec<ToolDeclaration> {
+    vec![
+        ToolDeclaration::read(
+            CONFERENCE_TOOL,
+            "Get a conference",
+            "One published conference by its id: title, language, dates, place, \
+             call for papers, topics, speakers, address and translations.",
+            PERMISSION,
+        )
+        .input_schema(serde_json::json!({
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "description": "The conference's id, a UUID, as the conference list returns it"
+                }
+            }
+        }))
+        .output_schema(conference_schema()),
+        ToolDeclaration::read(
+            TOPICS_TOOL,
+            "List the topics",
+            "Every conference topic, nested under its parent.",
+            PERMISSION,
+        )
+        .output_schema(topics_schema()),
+    ]
+}
+
+/// The shape [`conference_json`] answers with.
+///
+/// A field's own value is left untyped: a field may be stored bare or as an
+/// object, and the tool passes on what is stored.
+fn conference_schema() -> serde_json::Value {
+    let fields: serde_json::Map<String, serde_json::Value> = PUBLIC_FIELDS
+        .iter()
+        .map(|name| ((*name).to_string(), serde_json::json!({})))
+        .collect();
+    serde_json::json!({
+        "type": "object",
+        "required": [
+            "id", "type", "title", "language", "stage", "fields", "url",
+            "translations", "created", "changed"
+        ],
+        "properties": {
+            "id": {"type": "string"},
+            "type": {"const": "conference"},
+            "title": {"type": "string"},
+            "language": {"type": "string", "description": "The language of the record"},
+            "stage": {"const": "live"},
+            "fields": {
+                "type": "object",
+                "description": "The conference's public fields that hold a value",
+                "properties": fields,
+                "additionalProperties": false
+            },
+            "url": {"type": "string", "description": "The conference page, from the site root"},
+            "translations": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The languages the conference is translated into"
+            },
+            "created": {"type": ["integer", "null"], "description": "Unix time"},
+            "changed": {"type": ["integer", "null"], "description": "Unix time"}
+        }
+    })
+}
+
+/// The shape of the topic tree: a node holds nodes.
+fn topics_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["data", "total"],
+        "properties": {
+            "data": {"type": "array", "items": {"$ref": "#/$defs/topic"}},
+            "total": {"type": "integer", "description": "How many distinct topics there are"}
+        },
+        "$defs": {
+            "topic": {
+                "type": "object",
+                "required": ["id", "label", "slug", "weight", "children"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "label": {"type": "string"},
+                    "slug": {"type": "string"},
+                    "weight": {"type": "integer"},
+                    "url": {"type": "string", "description": "The topic page, from the site root"},
+                    "children": {"type": "array", "items": {"$ref": "#/$defs/topic"}}
+                }
+            }
+        }
+    })
+}
+
+/// Answer one tool call.
+pub fn call(request: &ToolRequest) -> ToolResponse {
+    match request.tool.as_str() {
+        CONFERENCE_TOOL => conference(&request.input),
+        TOPICS_TOOL => topics(),
+        other => ToolResponse::not_found(format!("no such tool: {other}")),
+    }
+}
+
+/// One conference by id.
+fn conference(input: &serde_json::Value) -> ToolResponse {
+    let Some(id) = input
         .get("id")
+        .and_then(serde_json::Value::as_str)
         .and_then(|raw| Uuid::parse_str(raw).ok())
     else {
         return not_found();
@@ -91,7 +213,7 @@ pub fn conference(request: &ApiRequest) -> ApiResponse {
         return not_found();
     };
     body["translations"] = serde_json::Value::Array(translations(&id.to_string()));
-    json_response(&body)
+    ToolResponse::output(body)
 }
 
 /// The conference's translation languages, or none where the site has no
@@ -107,14 +229,14 @@ fn translations(id: &str) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
-/// `GET /api/v1/topics`.
-pub fn topics() -> ApiResponse {
+/// The topic tree.
+fn topics() -> ToolResponse {
     match host::query_raw(TOPICS_SQL, &[]) {
         Ok(json) => {
             let rows = parse_rows(&json);
             let tree = topic_tree(&rows);
             let total = count_tags(&rows);
-            json_response(&serde_json::json!({ "data": tree, "total": total }))
+            ToolResponse::output(serde_json::json!({ "data": tree, "total": total }))
         }
         Err(code) => failed("topics", code),
     }
@@ -271,24 +393,19 @@ fn text(row: &serde_json::Value, key: &str) -> String {
         .to_string()
 }
 
-fn json_response(body: &serde_json::Value) -> ApiResponse {
-    ApiResponse::json(body)
-        .unwrap_or_else(|_| ApiResponse::error(500, "could not encode the response"))
-}
-
 /// The same answer for a conference that does not exist, is not Live, or is
-/// not a conference: the API does not say which.
-fn not_found() -> ApiResponse {
-    ApiResponse::error(404, "not found")
+/// not a conference, and for an id that is no id: the tool does not say which.
+fn not_found() -> ToolResponse {
+    ToolResponse::not_found("not found")
 }
 
-fn failed(what: &str, code: i32) -> ApiResponse {
-    host::log(
-        "error",
-        crate::PLUGIN_NAME,
-        &format!("API {what} query failed: host error {code}"),
-    );
-    ApiResponse::error(500, "the query failed; the site log has the error")
+/// A query that failed. Any kind the kernel does not name is an internal
+/// error: it logs this message and tells the caller nothing of it.
+fn failed(what: &str, code: i32) -> ToolResponse {
+    ToolResponse::failed(
+        "internal",
+        format!("the {what} query failed: host error {code}"),
+    )
 }
 
 #[cfg(test)]
@@ -395,6 +512,31 @@ mod tests {
         assert!(CONFERENCE_SQL.contains("i.type = 'conference'"));
         assert!(CONFERENCE_SQL.contains("i.status = 1"));
         assert!(CONFERENCE_SQL.contains(&format!("i.stage_id = '{LIVE_STAGE_ID}'")));
+    }
+
+    #[test]
+    fn the_conference_schema_lists_exactly_the_public_fields() {
+        let schema = conference_schema();
+        let mut listed: Vec<&str> = schema["properties"]["fields"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        listed.sort_unstable();
+        let mut public = PUBLIC_FIELDS.to_vec();
+        public.sort_unstable();
+        assert_eq!(listed, public);
+    }
+
+    #[test]
+    fn an_id_that_is_no_uuid_gets_the_answer_a_missing_conference_gets() {
+        let call = |id: serde_json::Value| {
+            serde_json::to_value(conference(&serde_json::json!({ "id": id }))).unwrap()
+        };
+        let missing = call("00000000-0000-0000-0000-00000000dead".into());
+        assert_eq!(missing["error"]["kind"], "not_found");
+        assert_eq!(call("rustconf".into()), missing);
     }
 
     #[test]

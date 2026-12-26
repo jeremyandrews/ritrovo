@@ -1,7 +1,7 @@
 name = "ritrovo_importer"
 description = "Import tech conferences from confs.tech into Trovato"
 version = "1.6.0"
-api_version = "0.107"
+api_version = "0.108"
 default_enabled = false
 dependencies = []
 
@@ -13,7 +13,10 @@ implements = [
     # Serves the two admin screens tap_menu registers. Without this the kernel
     # has no export to dispatch to and both paths 404, however the entries are
     # declared.
-    "tap_api",
+    "tap_page",
+    # The two read tools that replaced the plugin's /api/v1 routes (src/api.rs).
+    "tap_tools",
+    "tap_tool",
     "tap_cron",
     "tap_queue_info",
     "tap_queue_worker",

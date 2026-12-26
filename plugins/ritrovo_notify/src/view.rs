@@ -276,7 +276,7 @@ mod tests {
         );
         assert!(inner.contains("You follow this conference."), "{inner}");
         assert!(
-            inner.contains(&format!(r#"href="/user/{UID}/subscriptions""#)),
+            inner.contains(&format!(r#"href="/subscriptions/{UID}""#)),
             "{inner}"
         );
     }
@@ -300,7 +300,7 @@ mod tests {
         );
         assert!(inner.contains("&lt;b&gt;RustConf&lt;/b&gt;"), "{inner}");
         assert!(
-            inner.contains(&format!(r#"href="/user/{UID}/subscriptions""#)),
+            inner.contains(&format!(r#"href="/subscriptions/{UID}""#)),
             "{inner}"
         );
     }

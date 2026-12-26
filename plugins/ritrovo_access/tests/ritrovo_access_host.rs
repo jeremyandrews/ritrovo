@@ -557,7 +557,10 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
             let app = &app;
             async move {
                 let queue = app
-                    .get("/admin/content/editorial?stage=curated", &cookies)
+                    .get(
+                        "/admin/content/ritrovo-access/editorial?stage=curated",
+                        &cookies,
+                    )
                     .await;
                 assert_eq!(queue.status, 200, "{}", queue.body);
                 let body = format!(
@@ -565,8 +568,12 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
                     csrf(&queue.body),
                     curated.id
                 );
-                app.post_form("/admin/content/editorial?stage=curated", &body, &cookies)
-                    .await
+                app.post_form(
+                    "/admin/content/ritrovo-access/editorial?stage=curated",
+                    &body,
+                    &cookies,
+                )
+                .await
             }
         };
 
@@ -1743,17 +1750,19 @@ fn the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s() {
         assert_eq!(page.status, 200, "{}", page.body);
         let bar = admin_bar(&page.body);
         assert!(
-            bar.contains(r#"href="/admin/content/editorial""#)
+            bar.contains(r#"href="/admin/content/ritrovo-access/editorial""#)
                 && bar.contains(">Editorial queue</a>"),
             "an editor's admin bar has no Editorial queue: {bar}"
         );
-        let queue = app.get("/admin/content/editorial", &editor).await;
+        let queue = app
+            .get("/admin/content/ritrovo-access/editorial", &editor)
+            .await;
         assert_eq!(queue.status, 200, "{}", queue.body);
 
         let page = app.get("/search?q=wombat", &member).await;
         assert_eq!(page.status, 200, "{}", page.body);
         assert!(
-            !admin_bar(&page.body).contains("/admin/content/editorial"),
+            !admin_bar(&page.body).contains("/admin/content/ritrovo-access/editorial"),
             "a member's page offers the editorial queue"
         );
 
@@ -2252,7 +2261,7 @@ async fn editorial_move(
     to: &str,
     id: uuid::Uuid,
 ) -> String {
-    let path = format!("/admin/content/editorial?stage={from}");
+    let path = format!("/admin/content/ritrovo-access/editorial?stage={from}");
     let screen = app.get(&path, cookies).await;
     assert_eq!(screen.status, 200, "{}", screen.body);
     let body = format!(

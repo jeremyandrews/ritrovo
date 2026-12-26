@@ -1,7 +1,7 @@
 name = "ritrovo_access"
 description = "Editorial workflow access control for conferences"
 version = "1.2.0"
-api_version = "0.107"
+api_version = "0.108"
 default_enabled = false
 dependencies = []
 
@@ -10,11 +10,11 @@ implements = [
     "tap_perm",
     "tap_item_access",
     "tap_field_access",
-    # The editorial screen. tap_menu registers the two routes and tap_api serves
-    # them; without tap_api the kernel has no export to dispatch to and both
+    # The editorial screen. tap_menu registers the two routes and tap_page serves
+    # them; without tap_page the kernel has no export to dispatch to and both
     # paths 404 however they are declared.
     "tap_menu",
-    "tap_api",
+    "tap_page",
     # The demo seed: one-shot editorial state so the public site is not empty.
     "tap_cron",
 ]

@@ -54,16 +54,16 @@ use crate::notices::{self, Mode};
 use crate::web;
 
 /// The member's own list. `{uid}` is a path parameter the kernel extracts.
-pub const PATH_LIST: &str = "/user/{uid}/subscriptions";
+pub const PATH_LIST: &str = "/subscriptions/{uid}";
 
 /// Where the Subscribe form posts.
-pub const PATH_SUBSCRIBE: &str = "/user/{uid}/subscriptions/subscribe";
+pub const PATH_SUBSCRIBE: &str = "/subscriptions/{uid}/subscribe";
 
 /// Where the Unsubscribe form posts.
-pub const PATH_UNSUBSCRIBE: &str = "/user/{uid}/subscriptions/unsubscribe";
+pub const PATH_UNSUBSCRIBE: &str = "/subscriptions/{uid}/unsubscribe";
 
 /// Where the delivery preference form posts.
-pub const PATH_PREFERENCE: &str = "/user/{uid}/subscriptions/preference";
+pub const PATH_PREFERENCE: &str = "/subscriptions/{uid}/preference";
 
 /// One row of the member's list.
 pub struct Row {
@@ -543,7 +543,7 @@ mod tests {
     fn the_form_posts_to_the_members_own_path() {
         let html = toggle_form(UID, "tok", CONF, false, "RustConf");
         assert!(
-            html.contains(&format!(r#"action="/user/{UID}/subscriptions/subscribe""#)),
+            html.contains(&format!(r#"action="/subscriptions/{UID}/subscribe""#)),
             "{html}"
         );
         assert!(!html.contains("{uid}"), "the path template leaked: {html}");

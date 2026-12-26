@@ -11,7 +11,7 @@
 //! - **The language selector.** `tap_form_alter` turns the conference form's
 //!   free-text `field_language` into a `<select>` of languages (STATUS P16).
 //!   See [`form`].
-//! - **The translation queue.** `/admin/content/translations`, for anyone
+//! - **The translation queue.** `/admin/content/ritrovo-translate/translations`, for anyone
 //!   holding the kernel's `translate content`: upcoming conferences with no
 //!   translation in the site's other language, each linked to the kernel's own
 //!   translate screen, which is where a translation is written. See [`queue`].
@@ -172,7 +172,7 @@ pub fn tap_item_view(item: Item) -> String {
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", queue::PATH, "translation_queue")
+        MenuRoute::route("GET", queue::PATH, "translation_queue")
             .title("Translations")
             .permission(queue::PERMISSION)
             .parent("/admin/content")
@@ -183,7 +183,7 @@ pub fn tap_menu() -> Vec<MenuRoute> {
 
 /// Serve one request.
 #[plugin_tap]
-pub fn tap_api(request: ApiRequest) -> ApiResponse {
+pub fn tap_page(request: ApiRequest) -> ApiResponse {
     match request.callback.as_str() {
         "translation_queue" => queue::page(&request),
         other => ApiResponse::error(404, &format!("no such callback: {other}")),

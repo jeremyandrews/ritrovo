@@ -194,7 +194,7 @@ fn the_kernel_installs_enables_and_loads_the_module() {
             "tap_install",
             "tap_perm",
             "tap_menu",
-            "tap_api",
+            "tap_page",
             "tap_cron",
             "tap_queue_info",
             "tap_queue_worker",
@@ -562,7 +562,10 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
         assert!(app.state.is_plugin_enabled(PLUGIN));
         let admin = app.login_as_new_admin().await;
 
-        for path in ["/admin/content/conferences", "/admin/config/importer"] {
+        for path in [
+            "/admin/content/ritrovo-importer/conferences",
+            "/admin/config/ritrovo-importer",
+        ] {
             let anonymous = app.get(path, "").await;
             assert_eq!(
                 anonymous.status, 401,
@@ -572,7 +575,9 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
             assert_eq!(host::json(&anonymous.body)["error"], "Access denied");
         }
 
-        let list = app.get("/admin/content/conferences", &admin).await;
+        let list = app
+            .get("/admin/content/ritrovo-importer/conferences", &admin)
+            .await;
         assert_eq!(list.status, 200, "{}", list.body);
         assert!(
             list.content_type.starts_with("text/html"),
@@ -592,7 +597,9 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
         assert!(list.body.contains("<td>RustConf</td>"), "{}", list.body);
         assert!(list.body.contains("Page 1 of 3."), "{}", list.body);
 
-        let page_three = app.get("/admin/content/conferences?page=3", &admin).await;
+        let page_three = app
+            .get("/admin/content/ritrovo-importer/conferences?page=3", &admin)
+            .await;
         assert_eq!(page_three.status, 200);
         assert!(
             page_three.body.contains("Page 3 of 3."),
@@ -600,7 +607,7 @@ fn the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator() {
             page_three.body
         );
 
-        let status = app.get("/admin/config/importer", &admin).await;
+        let status = app.get("/admin/config/ritrovo-importer", &admin).await;
         assert_eq!(status.status, 200, "{}", status.body);
         assert!(
             status.content_type.starts_with("text/html"),

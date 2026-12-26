@@ -420,48 +420,51 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 
 /// Define admin menu routes for the importer.
 ///
-/// These are `MenuRoute::api` entries, not `MenuDefinition`. A `MenuDefinition`
-/// leaves `handler_type` at `"page"`, and the kernel routes a request to
-/// `tap_api` only for an entry whose `handler_type` is `"api"` and which names a
-/// callback — so declaring a callback on a page entry produced two admin paths
-/// that were registered, gated, listed in navigation, and 404.
+/// `MenuRoute::route` entries, which the kernel dispatches to [`tap_page`].
+/// Under `/admin/content` and `/admin/config` a plugin may serve only below a
+/// segment that is its own name, hence `ritrovo-importer` in both paths.
 ///
-/// `.visible()` because both are screens; an api route defaults to invisible,
-/// which is right for a REST endpoint and wrong for a screen.
+/// `.visible()` because both are screens and a route is in no navigation unless
+/// it says so.
 ///
-/// **No `.parent`.** Both used to name `/admin/content` and `/admin/config` as
-/// parents, meant to put them under those headings in the admin navigation. The
-/// kernel renders no plugin entry that has a parent anywhere: the admin sidebar
-/// is a fixed list in `page--admin.html`, and the only plugin entries a page
-/// template is given are ROOT entries, filtered per viewer by permission
-/// (`menus`, from `MenuRegistry::root_menus_for`). So as root entries they reach
-/// Ritrovo's `page.html`, which lists the `/admin` ones in the header for the
-/// people allowed to open them (FRICTION.md,
-/// G-PLUGIN-MENU-ENTRIES-WITH-A-PARENT-RENDER-NOWHERE).
+/// **No `.parent`.** A root entry reaches Ritrovo's `page.html` in `menus`, which
+/// lists the `/admin` ones in the header for the people allowed to open them.
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", "/admin/content/conferences", "conference_list")
+        MenuRoute::route("GET", CONFERENCES_PATH, "conference_list")
             .title("Conferences")
             .permission("view conference content")
             .visible(),
-        MenuRoute::api("GET", "/admin/config/importer", "importer_config")
+        MenuRoute::route("GET", CONFIG_PATH, "importer_config")
             .title("Conference Import")
             .permission("administer conference import")
             .visible(),
-        // The two JSON API endpoints a gather cannot serve (see `api`). Gated on
-        // `access content`, the permission the kernel's own item and gather
-        // routes ask of a reader, which the demo's anonymous role holds.
-        MenuRoute::api("GET", "/api/v1/conferences/:id", "api_conference")
-            .title("Conference (API)")
-            .permission("access content"),
-        MenuRoute::api("GET", "/api/v1/topics", "api_topics")
-            .title("Topics (API)")
-            .permission("access content"),
     ]
 }
 
-// ─── Admin screens (tap_api) ─────────────────────────────────────────
+/// Where the conference list is served.
+const CONFERENCES_PATH: &str = "/admin/content/ritrovo-importer/conferences";
+
+/// Where the import status screen is served.
+const CONFIG_PATH: &str = "/admin/config/ritrovo-importer";
+
+// ─── Tools (tap_tools, tap_tool) ─────────────────────────────────────
+
+/// Declare the two read tools (see [`api`]).
+#[plugin_tap]
+pub fn tap_tools() -> Vec<ToolDeclaration> {
+    api::tools()
+}
+
+/// Answer one tool call. The kernel has checked the input against the tool's
+/// schema and the caller's permission.
+#[plugin_tap]
+pub fn tap_tool(request: ToolRequest) -> ToolResponse {
+    api::call(&request)
+}
+
+// ─── Admin screens (tap_page) ─────────────────────────────────────────
 
 /// How many conferences one page of the conference list shows.
 const CONFERENCE_PAGE_SIZE: i64 = 50;
@@ -473,12 +476,10 @@ const CONFERENCE_PAGE_SIZE: i64 = 50;
 /// of what the importer has done, not a second content editor, and triggering an
 /// import is what cron is for.
 #[plugin_tap]
-pub fn tap_api(request: ApiRequest) -> ApiResponse {
+pub fn tap_page(request: ApiRequest) -> ApiResponse {
     match request.callback.as_str() {
         "conference_list" => conference_list(&request),
         "importer_config" => importer_config(),
-        "api_conference" => api::conference(&request),
-        "api_topics" => api::topics(),
         other => ApiResponse::error(404, &format!("no such callback: {other}")),
     }
 }
@@ -501,16 +502,6 @@ fn escape_html(raw: &str) -> String {
         }
     }
     out
-}
-
-/// Wrap a body fragment in a minimal standalone document.
-fn admin_page(title: &str, body: &str) -> ApiResponse {
-    let html = format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <title>{t}</title>\n</head>\n<body>\n<h1>{t}</h1>\n{body}\n</body>\n</html>\n",
-        t = escape_html(title),
-    );
-    ApiResponse::with_status(200, html).content_type("text/html; charset=utf-8")
 }
 
 /// Read one string field out of a row, escaped, or a placeholder.
@@ -593,20 +584,20 @@ fn conference_list(request: &ApiRequest) -> ApiResponse {
         body.push_str(&format!("<p>Page {page} of {pages}. "));
         if page > 1 {
             body.push_str(&format!(
-                "<a href=\"/admin/content/conferences?page={}\">Previous</a> ",
+                "<a href=\"{CONFERENCES_PATH}?page={}\">Previous</a> ",
                 page - 1
             ));
         }
         if page < pages {
             body.push_str(&format!(
-                "<a href=\"/admin/content/conferences?page={}\">Next</a>",
+                "<a href=\"{CONFERENCES_PATH}?page={}\">Next</a>",
                 page + 1
             ));
         }
         body.push_str("</p>\n");
     }
 
-    admin_page("Conferences", &body)
+    ApiResponse::themed("Conferences", body)
 }
 
 /// The import status screen: the importer's own state, read back.
@@ -702,7 +693,7 @@ fn importer_config() -> ApiResponse {
         interval = IMPORT_INTERVAL_SECS,
     );
 
-    admin_page("Conference Import", &body)
+    ApiResponse::themed("Conference Import", body)
 }
 
 /// Read one integer out of a single-row, single-column query, or 0.
@@ -1618,25 +1609,21 @@ mod tests {
     }
 
     #[test]
-    fn menu_returns_two_screens_and_two_api_routes() {
+    fn menu_returns_the_two_screens() {
         let menus = __inner_tap_menu();
-        assert_eq!(menus.len(), 4);
-        assert_eq!(menus[0].path, "/admin/content/conferences");
-        assert_eq!(menus[1].path, "/admin/config/importer");
-        assert_eq!(menus[2].path, "/api/v1/conferences/:id");
-        assert_eq!(menus[3].path, "/api/v1/topics");
+        assert_eq!(menus.len(), 2);
+        assert_eq!(menus[0].path, "/admin/content/ritrovo-importer/conferences");
+        assert_eq!(menus[1].path, "/admin/config/ritrovo-importer");
     }
 
-    /// The kernel dispatches to `tap_api` only for an entry whose
-    /// `handler_type` is `"api"` and which names a callback. Both were true of
-    /// the callback and false of the handler type, which is why both screens
-    /// were registered and 404.
+    /// The kernel serves only an entry whose `handler_type` is `"route"` and
+    /// which names a callback.
     #[test]
-    fn every_menu_entry_is_a_routable_api_entry() {
+    fn every_menu_entry_is_a_served_route() {
         for entry in __inner_tap_menu() {
             assert_eq!(
-                entry.handler_type, "api",
-                "{} must be an api entry to be routed",
+                entry.handler_type, "route",
+                "{} must be a route entry to be served",
                 entry.path
             );
             assert!(
@@ -1649,24 +1636,12 @@ mod tests {
                 "{} must be gated on a permission",
                 entry.path
             );
-            // The admin screens belong in navigation; a JSON endpoint does not.
-            assert_eq!(
-                entry.visible,
-                entry.path.starts_with("/admin/"),
-                "{} is in navigation if and only if it is a screen",
-                entry.path
-            );
+            assert!(entry.visible, "{} is a screen", entry.path);
         }
     }
 
-    /// Every callback the menu registers is one `tap_api` answers, and every
-    /// callback `tap_api` answers is one the menu registers. A drift either way
-    /// is a 404 or dead code.
-    ///
-    /// The screens are rendered here in full. The API callbacks read the
-    /// database, which a unit test has none of, so here they are only checked to
-    /// be answered as JSON rather than refused as an unknown callback; the host
-    /// suite drives them against a real database.
+    /// Every callback the menu registers is one `tap_page` answers. A drift is
+    /// a 404 or dead code.
     #[test]
     fn every_registered_callback_is_served() {
         for entry in __inner_tap_menu() {
@@ -1677,32 +1652,52 @@ mod tests {
                 "00000000-0000-0000-0000-000000000000",
                 true,
             );
-            let response = __inner_tap_api(request);
+            let response = __inner_tap_page(request);
             assert!(
                 !response.body.contains("no such callback"),
                 "callback {} is not served",
                 entry.callback
             );
-            if entry.path.starts_with("/admin/") {
-                assert_eq!(
-                    response.status, 200,
-                    "callback {} answered {}",
-                    entry.callback, response.status
-                );
-                assert!(
-                    response.content_type.starts_with("text/html"),
-                    "callback {} served {}",
-                    entry.callback,
-                    response.content_type
-                );
-            } else {
-                assert!(
-                    response.content_type.starts_with("application/json"),
-                    "callback {} served {}",
-                    entry.callback,
-                    response.content_type
-                );
-            }
+            assert_eq!(
+                response.status, 200,
+                "callback {} answered {}",
+                entry.callback, response.status
+            );
+            assert!(
+                response.content_type.starts_with("text/html"),
+                "callback {} served {}",
+                entry.callback,
+                response.content_type
+            );
+            assert!(response.theme, "callback {} is unthemed", entry.callback);
+        }
+    }
+
+    /// Both declared tools are read tools under the importer's name, gated on
+    /// what a reader of public content holds, and `tap_tool` answers each. The
+    /// answers are read from the database, which a unit test has none of; the
+    /// host suite checks them.
+    #[test]
+    fn every_declared_tool_is_a_read_and_is_answered() {
+        let tools = __inner_tap_tools();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, [api::CONFERENCE_TOOL, api::TOPICS_TOOL]);
+        for tool in &tools {
+            assert_eq!(tool.effect, ToolEffect::Read, "{}", tool.name);
+            assert_eq!(tool.permission, "access content", "{}", tool.name);
+            let answer = __inner_tap_tool(ToolRequest::new(
+                tool.name.clone(),
+                serde_json::json!({"id": "00000000-0000-0000-0000-00000000dead"}),
+                ToolMode::Execute,
+                "00000000-0000-0000-0000-000000000000",
+            ));
+            assert!(
+                !answer
+                    .error
+                    .is_some_and(|e| e.message.contains("no such tool")),
+                "{} is not answered",
+                tool.name
+            );
         }
     }
 
@@ -1711,11 +1706,11 @@ mod tests {
         let request = ApiRequest::new(
             "not_a_callback",
             "GET",
-            "/admin/config/importer",
+            "/admin/config/ritrovo-importer",
             "00000000-0000-0000-0000-000000000000",
             true,
         );
-        let response = __inner_tap_api(request);
+        let response = __inner_tap_page(request);
         assert_eq!(response.status, 404);
     }
 

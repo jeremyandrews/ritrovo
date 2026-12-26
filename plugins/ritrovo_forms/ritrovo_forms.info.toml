@@ -1,23 +1,23 @@
 name = "ritrovo_forms"
 description = "The forms Ritrovo serves itself: the member profile, and conference submission"
 version = "0.3.0"
-api_version = "0.107"
+api_version = "0.108"
 default_enabled = false
 dependencies = []
 
-# `tap_api` is the only surface through which a plugin serves a request, and it
+# `tap_page` is the only surface through which a plugin serves a request, and it
 # is the reason this plugin can exist at all. The kernel's own Form API
 # (`FormService`, `tap_form_alter`, `tap_form_validate`, `tap_form_submit`) is
 # dispatched by nothing, so a plugin cannot add a field to a kernel form or serve
 # one through the kernel's pipeline. See FRICTION.md, G-FORM-TAPS-UNREACHABLE.
 #
-# What `tap_api` does give is a route the plugin owns end to end, with a
+# What `tap_page` does give is a route the plugin owns end to end, with a
 # kernel-minted CSRF token to render into a hidden `_token` input, so the form
 # works with JavaScript switched off. That is what every form here is built on.
 [taps]
 implements = [
     "tap_menu",
-    "tap_api",
+    "tap_page",
 ]
 weight = 0
 

@@ -25,15 +25,15 @@ const PLUGIN: &str = "ritrovo_notify";
 
 /// The path the plugin registers, with `{uid}` filled in.
 fn list_path(uid: Uuid) -> String {
-    format!("/user/{uid}/subscriptions")
+    format!("/subscriptions/{uid}")
 }
 
 fn subscribe_path(uid: Uuid) -> String {
-    format!("/user/{uid}/subscriptions/subscribe")
+    format!("/subscriptions/{uid}/subscribe")
 }
 
 fn unsubscribe_path(uid: Uuid) -> String {
-    format!("/user/{uid}/subscriptions/unsubscribe")
+    format!("/subscriptions/{uid}/unsubscribe")
 }
 
 /// Pull the plugin's own CSRF token out of a page it rendered.
@@ -1440,7 +1440,7 @@ fn the_front_page_tile_lists_the_viewing_members_own_subscriptions() {
         );
         assert!(!tile.contains("Someone Elses Tile Conf"), "{tile}");
         assert!(
-            tile.contains(&format!(r#"href="/user/{uid}/subscriptions""#)),
+            tile.contains(&format!(r#"href="/subscriptions/{uid}""#)),
             "{tile}"
         );
 
@@ -1868,7 +1868,7 @@ fn a_member_chooses_the_daily_digest_on_their_subscriptions_page() {
         let token = hidden(&page.body[start..], "_token");
         let posted = app
             .post_form(
-                &format!("/user/{uid}/subscriptions/preference"),
+                &format!("/subscriptions/{uid}/preference"),
                 &format!("_token={token}&mode=daily"),
                 &cookies,
             )
@@ -1895,7 +1895,7 @@ fn a_member_chooses_the_daily_digest_on_their_subscriptions_page() {
         );
         let refused = app
             .post_form(
-                &format!("/user/{uid}/subscriptions/preference"),
+                &format!("/subscriptions/{uid}/preference"),
                 &format!("_token={token}&mode=hourly"),
                 &cookies,
             )

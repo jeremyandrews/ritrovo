@@ -1,4 +1,4 @@
-//! The translation queue: `/admin/content/translations`.
+//! The translation queue: `/admin/content/ritrovo-translate/translations`.
 //!
 //! A list, not an editor. Each row is an upcoming conference with no translation
 //! in the site's other language, linked to the kernel's own translate screen,
@@ -30,7 +30,7 @@ use crate::web::escape;
 /// and has no route at this path (its content routes are
 /// `/admin/content/{id}/…`, `/add`, `/bulk`, `/files` and `/comments`), so a
 /// plugin route may live here.
-pub const PATH: &str = "/admin/content/translations";
+pub const PATH: &str = "/admin/content/ritrovo-translate/translations";
 
 /// The permission the kernel's translate screen checks, declared by the
 /// kernel's `trovato_content_translation` plugin.

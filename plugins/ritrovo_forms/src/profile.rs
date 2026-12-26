@@ -21,7 +21,7 @@
 //!   to a plugin, so accepting HTML would mean shipping a sanitizer inside a
 //!   WASM module. FRICTION.md, G-NO-TEXT-FORMAT-HOST-API.
 //! - **Avatar.** Not here, and not for want of trying. A plugin cannot accept a
-//!   file: there is no host interface for one, `tap_api` hands over a body
+//!   file: there is no host interface for one, `tap_page` hands over a body
 //!   string rather than a parsed multipart request, and nothing a plugin can
 //!   call stores an upload or promotes it out of temporary. FRICTION.md,
 //!   G-FILE-NO-HOST-API. The A7 work that renders an avatar beside a comment
@@ -59,7 +59,7 @@ pub fn show(request: &ApiRequest) -> ApiResponse {
 
 /// The link to this member's own subscription list.
 ///
-/// That list lives at `/user/{uid}/subscriptions` (ritrovo_notify). The front
+/// That list lives at `/subscriptions/{uid}` (ritrovo_notify). The front
 /// page's My Subscriptions tile links it too, since templates name their viewer
 /// (Trovato `c8d1883`); this is the link from the member's profile. A uid that
 /// is not a uuid, which the kernel never sends, draws nothing rather than an
@@ -70,7 +70,7 @@ pub fn account_links(user_id: &str) -> String {
         return String::new();
     }
     format!(
-        r#"<p class="ritrovo-account-links"><a id="subscriptions" href="/user/{user_id}/subscriptions">Your subscriptions</a></p>"#
+        r#"<p class="ritrovo-account-links"><a id="subscriptions" href="/subscriptions/{user_id}">Your subscriptions</a></p>"#
     )
 }
 
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn the_profile_links_to_the_members_own_subscriptions() {
         let uid = "0193a5a0-0000-7000-8000-0000000000aa";
-        assert!(account_links(uid).contains(&format!(r#"href="/user/{uid}/subscriptions""#)));
+        assert!(account_links(uid).contains(&format!(r#"href="/subscriptions/{uid}""#)));
         assert_eq!(account_links(r#""><script>"#), "");
         assert_eq!(account_links(""), "");
     }

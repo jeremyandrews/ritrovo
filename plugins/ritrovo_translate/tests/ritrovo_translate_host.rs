@@ -503,7 +503,7 @@ fn queue_request() -> String {
     serde_json::json!({
         "callback": "translation_queue",
         "method": "GET",
-        "path": "/admin/content/translations",
+        "path": "/admin/content/ritrovo-translate/translations",
         "params": {},
         "query": {},
         "body": "",
@@ -522,7 +522,7 @@ async fn queue_html(
         pool,
         disp,
         PLUGIN,
-        "tap_api",
+        "tap_page",
         &queue_request(),
         UserContext::background(),
         host::offline_client(),

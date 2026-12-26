@@ -1,7 +1,7 @@
 name = "ritrovo_notify"
 description = "Subscription and notification system for conferences"
 version = "1.2.0"
-api_version = "0.107"
+api_version = "0.108"
 default_enabled = false
 dependencies = []
 
@@ -17,7 +17,7 @@ dependencies = []
 implements = [
     "tap_perm",
     "tap_menu",
-    "tap_api",
+    "tap_page",
     "tap_queue_info",
     "tap_item_view",
     "tap_comment_insert",
