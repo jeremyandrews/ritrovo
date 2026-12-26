@@ -25,15 +25,15 @@ const PLUGIN: &str = "ritrovo_notify";
 
 /// The path the plugin registers, with `{uid}` filled in.
 fn list_path(uid: Uuid) -> String {
-    format!("/user/{uid}/subscriptions")
+    format!("/subscriptions/{uid}")
 }
 
 fn subscribe_path(uid: Uuid) -> String {
-    format!("/user/{uid}/subscriptions/subscribe")
+    format!("/subscriptions/{uid}/subscribe")
 }
 
 fn unsubscribe_path(uid: Uuid) -> String {
-    format!("/user/{uid}/subscriptions/unsubscribe")
+    format!("/subscriptions/{uid}/unsubscribe")
 }
 
 /// Pull the plugin's own CSRF token out of a page it rendered.
@@ -735,7 +735,7 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
         let first = form(app, cookies.clone()).await;
         let posted = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 &format!("{first}&parent_id=&body=A+first+comment"),
                 &cookies,
             )
@@ -766,7 +766,7 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
         let second = form(app, cookies.clone()).await;
         let replied = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 &format!("{second}&parent_id={parent}&body=A+threaded+reply"),
                 &cookies,
             )
@@ -833,7 +833,7 @@ fn an_anonymous_visitor_cannot_comment() {
 
         let posted = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 "_token=forged&parent_id=&body=Spam",
                 "",
             )
@@ -877,7 +877,7 @@ fn an_anonymous_visitor_cannot_comment() {
 use std::sync::Arc;
 
 use trovato_kernel::services::email::EmailService;
-use trovato_kernel::tap::{RequestState, UserContext};
+use trovato_kernel::tap::RequestState;
 
 /// The front page item, as `demo/config/variable.site_front_page.yml` names it.
 const FRONT_PAGE: &str = "7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06";
@@ -918,7 +918,7 @@ async fn dispatch_with_mail(
         tap,
         input,
         PLUGIN,
-        RequestState::new(UserContext::background(), services),
+        RequestState::new(host::background(pool).await, services),
     )
     .await
     .unwrap_or_else(|| panic!("{PLUGIN} did not answer {tap}"))
@@ -1121,7 +1121,7 @@ fn a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscr
         assert!(page.body.contains(">Subscribe</button>"), "{}", page.body);
         assert!(
             page.body
-                .contains(r#"form="ritrovo-subscription-form" formaction="/user/"#),
+                .contains(r#"form="ritrovo-subscription-form" formaction="/subscriptions/"#),
             "the button does not submit the page's form: {}",
             page.body
         );
@@ -1328,7 +1328,7 @@ fn the_toggle_is_refused_off_live() {
         let (cookies, uid) = app.login_as_new_member(&[]).await;
         let admin = app.login_as_new_admin().await;
         let admin_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM users WHERE is_admin AND name LIKE 'ritrovo-test-admin-%' ORDER BY created DESC LIMIT 1",
+            "SELECT id FROM users WHERE name LIKE 'ritrovo-test-admin-%' ORDER BY created DESC LIMIT 1",
         )
         .fetch_one(&pool)
         .await
@@ -1402,22 +1402,14 @@ fn the_front_page_tile_lists_the_viewing_members_own_subscriptions() {
 
         let disp = host::dispatcher(PLUGIN);
         let items = host::items(&pool, &disp);
-        let mine = host::create_conference(
-            &pool,
-            &items,
-            "Followed Tile Conf",
-            None,
-            serde_json::json!({}),
-        )
-        .await;
-        let theirs = host::create_conference(
-            &pool,
-            &items,
-            "Someone Elses Tile Conf",
-            None,
-            serde_json::json!({}),
-        )
-        .await;
+        // Over already, so the front page's own list of upcoming conferences
+        // names neither and only the tile can.
+        let past = serde_json::json!({ "field_start_date": "2020-03-01" });
+        let mine =
+            host::create_conference(&pool, &items, "Followed Tile Conf", None, past.clone()).await;
+        let theirs =
+            host::create_conference(&pool, &items, "Someone Elses Tile Conf", None, past.clone())
+                .await;
         let (cookies, uid) = app.login_as_new_member(&[]).await;
         let (other_cookies, other) = app.login_as_new_member(&[]).await;
         subscribe(&pool, uid, mine.id).await;
@@ -1440,7 +1432,7 @@ fn the_front_page_tile_lists_the_viewing_members_own_subscriptions() {
         );
         assert!(!tile.contains("Someone Elses Tile Conf"), "{tile}");
         assert!(
-            tile.contains(&format!(r#"href="/user/{uid}/subscriptions""#)),
+            tile.contains(&format!(r#"href="/subscriptions/{uid}""#)),
             "{tile}"
         );
 
@@ -1507,7 +1499,7 @@ fn a_comment_queues_one_notice_per_subscriber_and_none_for_the_commenter() {
         let html = &page.body[start..];
         let posted = app
             .post_form(
-                &format!("/api/item/{}/comments", conference.id),
+                &format!("/api/v1/item/{}/comments", conference.id),
                 &format!(
                     "_token={}&_form_build_id={}&parent_id=&body=Is+there+a+student+discount%3F",
                     hidden(html, "_token"),
@@ -1868,7 +1860,7 @@ fn a_member_chooses_the_daily_digest_on_their_subscriptions_page() {
         let token = hidden(&page.body[start..], "_token");
         let posted = app
             .post_form(
-                &format!("/user/{uid}/subscriptions/preference"),
+                &format!("/subscriptions/{uid}/preference"),
                 &format!("_token={token}&mode=daily"),
                 &cookies,
             )
@@ -1895,7 +1887,7 @@ fn a_member_chooses_the_daily_digest_on_their_subscriptions_page() {
         );
         let refused = app
             .post_form(
-                &format!("/user/{uid}/subscriptions/preference"),
+                &format!("/subscriptions/{uid}/preference"),
                 &format!("_token={token}&mode=hourly"),
                 &cookies,
             )

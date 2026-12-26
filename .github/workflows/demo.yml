@@ -38,6 +38,7 @@ on:
       - scripts/demo-cron.sh
       - scripts/verify-demo.sh
       - scripts/assemble-overlay.sh
+      - scripts/build-kernel-plugins.sh
       - demo/config/**
       - docs/tutorial/**
       - .github/workflows/demo.yml

@@ -54,7 +54,8 @@
 # `use_stages_is_granted_to_the_roles_that_edit_and_to_no_other` holds the
 # grant to that.
 id: 0193a5a0-0002-7000-8000-000000000003
-name: publisher
+machine_name: publisher
+label: publisher
 created: "2026-01-01T00:00:00Z"
 permissions:
 - access administration pages

@@ -21,7 +21,7 @@
 //!   own table instead of squatting in the kernel's.
 //!   `G-FORM-TAPS-UNREACHABLE`, `G-NO-FORM-STATE-HOST-API`.
 //! - **A logo upload.** Step 2 has no file field. A plugin cannot accept a file:
-//!   there is no file host interface, and `tap_api` hands over a body string
+//!   there is no file host interface, and `tap_page` hands over a body string
 //!   rather than a parsed multipart request. `G-FILE-NO-HOST-API`. The review
 //!   step says so rather than leaving a reader wondering.
 //! - **Topics** are collected on step 2 as a list of checkboxes, one per term

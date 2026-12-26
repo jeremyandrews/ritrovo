@@ -4,13 +4,16 @@
 //! An editor opens it from a conference page (the kernel puts the launcher on
 //! every item of a type an item scope names) and talks to Ritrovo's chat model
 //! about that conference. The model can call three tools, all of them this
-//! plugin's:
+//! plugin's, declared with [`tools`] into the kernel's tool registry:
 //!
-//! - `find_conferences`, a read: upcoming conferences by topic and by city.
-//! - `cfps_closing_soon`, a read: open calls for papers closing within some
+//! - [`FIND`], a read: upcoming conferences by topic and by city.
+//! - [`CLOSING`], a read: open calls for papers closing within some
 //!   days, soonest first.
-//! - `propose_cfp_end_date`, the one write: a corrected CFP end date for the
-//!   conference the conversation is about.
+//! - [`SET_CFP_END`], the one write: a corrected CFP end date for the conference
+//!   the call names by id, which the snapshot gives the model.
+//!
+//! Being in the registry, they are also at `POST /api/v1/tools/{name}` and over
+//! MCP, for a caller who holds [`PERMISSION`].
 //!
 //! The kernel runs a read as soon as the model calls it. It never runs a write
 //! on the model's say-so: it asks this plugin to *describe* the change, stores
@@ -39,11 +42,20 @@ pub const SCOPE: &str = "ritrovo_conference";
 /// is what the one write tool does.
 pub const PERMISSION: &str = "edit any content";
 
+/// Upcoming conferences by topic and by city.
+pub const FIND: &str = "ritrovo_cfp_find_conferences";
+
+/// Calls for papers that close soon.
+pub const CLOSING: &str = "ritrovo_cfp_cfps_closing_soon";
+
+/// Correct a conference's CFP end date.
+pub const SET_CFP_END: &str = "ritrovo_cfp_set_cfp_end_date";
+
 /// Rows a read tool returns at most. Enough to answer a question, small enough
 /// that a tool result stays well inside the kernel's 16 KiB cap.
 const MAX_ROWS: u32 = 10;
 
-/// The longest window `cfps_closing_soon` accepts, in days.
+/// The longest window [`CLOSING`] accepts, in days.
 const MAX_DAYS: i64 = 90;
 
 /// The scope declaration.
@@ -60,71 +72,113 @@ pub fn scopes() -> Vec<AssistantScope> {
              CFP end date for this conference.",
         )
         .item_types(["conference"])
-        .prompt(
+        .prompt(format!(
             "You help a Ritrovo editor look after one conference, described in \
-             the snapshot. Use find_conferences to look conferences up by topic \
-             or city, and cfps_closing_soon for calls for papers that close soon. \
+             the snapshot. Use {FIND} to look conferences up by topic \
+             or city, and {CLOSING} for calls for papers that close soon. \
              Answer from what the tools return, never from memory, and name each \
              conference by its exact title. When the editor asks to correct this \
-             conference's CFP end date, call propose_cfp_end_date once with the \
-             date as YYYY-MM-DD: that only proposes the change, and the editor \
-             applies it. A CFP cannot close after the conference ends.",
-        )
+             conference's CFP end date, call {SET_CFP_END} once with the \
+             snapshot's Id as the conference and the date as YYYY-MM-DD: that \
+             only proposes the change, and the editor applies it. A CFP cannot \
+             close after the conference ends.",
+        ))
         .suggestions([
             "Which Rust conferences are coming up?",
             "Which calls for papers close in the next two weeks?",
             "The CFP for this conference actually closes a week later",
         ])
-        .tool(
-            AssistantTool::read(
-                "find_conferences",
-                "Upcoming conferences on the site, soonest first, filtered by topic, \
-                 by city, or both. Matching is by substring, ignoring case.",
-            )
-            .parameters(serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "topic": {
-                        "type": "string",
-                        "description": "A topic name, such as Rust, JavaScript or DevOps"
-                    },
-                    "city": {
-                        "type": "string",
-                        "description": "A city name, such as Berlin"
+        .tools([FIND, CLOSING, SET_CFP_END]),
+    ]
+}
+
+/// The tools the scope names.
+pub fn tools() -> Vec<ToolDeclaration> {
+    vec![
+        ToolDeclaration::read(
+            FIND,
+            "Find conferences",
+            "Upcoming conferences on the site, soonest first, filtered by topic, \
+             by city, or both. Matching is by substring, ignoring case.",
+            PERMISSION,
+        )
+        .input_schema(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "description": "A topic name, such as Rust, JavaScript or DevOps"
+                },
+                "city": {
+                    "type": "string",
+                    "description": "A city name, such as Berlin"
+                }
+            }
+        }))
+        .output_schema(rows_schema()),
+        ToolDeclaration::read(
+            CLOSING,
+            "CFPs closing soon",
+            "Open calls for papers that close within the next `days` days \
+             (default 14, at most 90), soonest first.",
+            PERMISSION,
+        )
+        .input_schema(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "description": "How many days ahead to look"}
+            }
+        }))
+        .output_schema(rows_schema()),
+        ToolDeclaration::write(
+            SET_CFP_END,
+            "Correct a CFP end date",
+            "Set a corrected CFP end date on a conference. In the assistant this \
+             only proposes the change; the editor reviews and applies it.",
+            PERMISSION,
+        )
+        .idempotent(true)
+        .input_schema(serde_json::json!({
+            "type": "object",
+            "required": ["conference", "date"],
+            "properties": {
+                "conference": {"type": "string", "description": "The conference's Id, a UUID"},
+                "date": {"type": "string", "description": "The corrected date, YYYY-MM-DD"},
+                "reason": {"type": "string", "description": "Why the date is wrong, in a sentence"}
+            }
+        }))
+        .output_schema(serde_json::json!({
+            "type": "object",
+            "required": ["conference", "cfp_end_date"],
+            "properties": {
+                "conference": {"type": "string"},
+                "cfp_end_date": {"type": "string"}
+            }
+        })),
+    ]
+}
+
+/// What both reads answer with: [`compact`] rows and how many there are.
+fn rows_schema() -> serde_json::Value {
+    let text = serde_json::json!({"type": ["string", "null"]});
+    serde_json::json!({
+        "type": "object",
+        "required": ["total", "conferences"],
+        "properties": {
+            "total": {"type": "integer"},
+            "conferences": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": text, "url": text, "city": text, "country": text,
+                        "start_date": text, "end_date": text, "cfp_end_date": text,
+                        "topics": text
                     }
                 }
-            })),
-        )
-        .tool(
-            AssistantTool::read(
-                "cfps_closing_soon",
-                "Open calls for papers that close within the next `days` days \
-                 (default 14, at most 90), soonest first.",
-            )
-            .parameters(serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "days": {"type": "integer", "description": "How many days ahead to look"}
-                }
-            })),
-        )
-        .tool(
-            AssistantTool::write(
-                "propose_cfp_end_date",
-                "Propose a corrected CFP end date for the conference this \
-                 conversation is about. The editor reviews and applies it.",
-                AssistantRisk::Normal,
-            )
-            .parameters(serde_json::json!({
-                "type": "object",
-                "required": ["date"],
-                "properties": {
-                    "date": {"type": "string", "description": "The corrected date, YYYY-MM-DD"},
-                    "reason": {"type": "string", "description": "Why the date is wrong, in a sentence"}
-                }
-            })),
-        ),
-    ]
+            }
+        }
+    })
 }
 
 /// What the model is told about the conference before the first message.
@@ -172,36 +226,36 @@ fn snapshot(item: &Item) -> String {
 }
 
 /// Answer one tool call.
-pub fn tool(call: &AssistantToolCall) -> AssistantToolResult {
-    // The kernel checked the scope's permission before it opened the
-    // conversation. This checks again at the moment of the call, because that
-    // is where the reading and the change happen.
+pub fn tool(request: &ToolRequest) -> ToolResponse {
+    // The kernel's invoker checked the tool's permission. This checks again at
+    // the moment of the call, because that is where the reading and the change
+    // happen.
     if !host::current_user_has_permission(PERMISSION) {
-        return AssistantToolResult::failed(
+        return ToolResponse::forbidden(
             "You need the edit any content permission to use the conference assistant.",
         );
     }
-    match call.tool.as_str() {
-        "find_conferences" => find_conferences(&call.arguments),
-        "cfps_closing_soon" => cfps_closing_soon(&call.arguments),
-        "propose_cfp_end_date" => propose_cfp_end_date(call),
-        other => AssistantToolResult::failed(format!("no such tool: {other}")),
+    match request.tool.as_str() {
+        FIND => find_conferences(&request.input),
+        CLOSING => cfps_closing_soon(&request.input),
+        SET_CFP_END => set_cfp_end_date(request),
+        other => ToolResponse::not_found(format!("no such tool: {other}")),
     }
 }
 
 // ─── The reads ───────────────────────────────────────────────────────
 
 /// Upcoming conferences by topic, city, or both.
-fn find_conferences(arguments: &serde_json::Value) -> AssistantToolResult {
+fn find_conferences(arguments: &serde_json::Value) -> ToolResponse {
     let topic = non_empty(arguments, "topic");
     let city = non_empty(arguments, "city");
     if topic.is_none() && city.is_none() {
-        return AssistantToolResult::failed("give a topic, a city, or both");
+        return ToolResponse::invalid("give a topic, a city, or both");
     }
     run(&find_definition(topic.as_deref(), city.as_deref()))
 }
 
-/// The gather `find_conferences` runs.
+/// The gather [`FIND`] runs.
 ///
 /// The Live, upcoming conferences, soonest first: the `ritrovo.by_topic` and
 /// `ritrovo.by_city` pages' filters, matched by substring on the indexed topic
@@ -223,21 +277,21 @@ pub fn find_definition(topic: Option<&str>, city: Option<&str>) -> serde_json::V
 }
 
 /// Open CFPs closing within `days`.
-fn cfps_closing_soon(arguments: &serde_json::Value) -> AssistantToolResult {
+fn cfps_closing_soon(arguments: &serde_json::Value) -> ToolResponse {
     let days = arguments
         .get("days")
         .and_then(serde_json::Value::as_i64)
         .unwrap_or(14);
     if !(1..=MAX_DAYS).contains(&days) {
-        return AssistantToolResult::failed(format!("days must be from 1 to {MAX_DAYS}"));
+        return ToolResponse::invalid(format!("days must be from 1 to {MAX_DAYS}"));
     }
     let Some(today) = crate::current_timestamp().map(|now| now.div_euclid(DAY)) else {
-        return AssistantToolResult::failed("the database clock could not be read");
+        return ToolResponse::failed("internal", "the database clock could not be read");
     };
     run(&closing_definition(&days_to_date(today + days)))
 }
 
-/// The gather `cfps_closing_soon` runs: `ritrovo.cfps_closing_soon`'s filters,
+/// The gather [`CLOSING`] runs: `ritrovo.cfps_closing_soon`'s filters,
 /// with an upper bound.
 ///
 /// The bound is a date this plugin works out, because a gather filter can name
@@ -280,13 +334,11 @@ fn conference_definition(filters: Vec<serde_json::Value>, sort: &str) -> serde_j
 }
 
 /// Run a definition and hand the model a compact list.
-fn run(definition: &serde_json::Value) -> AssistantToolResult {
+fn run(definition: &serde_json::Value) -> ToolResponse {
     match host::query(definition, &serde_json::json!({"per_page": MAX_ROWS})) {
         Ok(result) => {
             let rows: Vec<serde_json::Value> = result.items.iter().map(compact).collect();
-            AssistantToolResult::data(
-                serde_json::json!({"total": result.total, "conferences": rows}).to_string(),
-            )
+            ToolResponse::output(serde_json::json!({"total": result.total, "conferences": rows}))
         }
         Err(code) => {
             host::log(
@@ -294,7 +346,7 @@ fn run(definition: &serde_json::Value) -> AssistantToolResult {
                 "ritrovo_cfp",
                 &format!("assistant query failed with host error {code}"),
             );
-            AssistantToolResult::failed(format!("the search failed (host error {code})"))
+            ToolResponse::failed("internal", format!("the search failed (host error {code})"))
         }
     }
 }
@@ -322,38 +374,42 @@ fn compact(row: &serde_json::Value) -> serde_json::Value {
 // ─── The write ───────────────────────────────────────────────────────
 
 /// Propose, or once applied make, a corrected CFP end date.
-fn propose_cfp_end_date(call: &AssistantToolCall) -> AssistantToolResult {
-    let Some(date) = non_empty(&call.arguments, "date") else {
-        return AssistantToolResult::failed("propose_cfp_end_date needs a `date`, YYYY-MM-DD");
+fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
+    let Some(date) = non_empty(&request.input, "date") else {
+        return ToolResponse::invalid("a `date` is needed, YYYY-MM-DD");
     };
     if date_to_days(&date).is_none() {
-        return AssistantToolResult::failed(format!("{date} is not a date in the form YYYY-MM-DD"));
+        return ToolResponse::invalid(format!("{date} is not a date in the form YYYY-MM-DD"));
     }
-    let reason = non_empty(&call.arguments, "reason");
-    let Some(id) = call.scope_id.as_deref() else {
-        return AssistantToolResult::failed("this conversation is not about a conference");
+    let reason = non_empty(&request.input, "reason");
+    // The id is the caller's, so what it names is checked: a conference, or the
+    // same answer as nothing at all.
+    let item = non_empty(&request.input, "conference")
+        .and_then(|id| Uuid::parse_str(&id).ok())
+        .and_then(|id| host::get_item(&id.to_string()).ok().flatten())
+        .filter(|item| item.item_type == "conference");
+    let Some(item) = item else {
+        return ToolResponse::not_found("the conference could not be loaded");
     };
-    let item = match host::get_item(id) {
-        Ok(Some(item)) => item,
-        _ => return AssistantToolResult::failed("the conference could not be loaded"),
-    };
+    if !is_the_conversation_s(request, &item.id.to_string()) {
+        return ToolResponse::invalid(
+            "this conversation is about another conference; only that one's date can be changed here",
+        );
+    }
     let current = field_text(item.fields.get("field_cfp_end_date"));
     let end = field_text(item.fields.get("field_end_date"));
     // The date rule this plugin owns: refused here, before a proposal exists,
     // so an editor is never offered a change the site would complain about.
     if let Some(complaint) = date_complaint(Some(date.as_str()), end.as_deref()) {
-        return AssistantToolResult::failed(complaint);
+        return ToolResponse::invalid(complaint);
     }
     let summary = change_summary(&item.title, current.as_deref(), &date);
 
-    match call.mode {
+    match request.mode {
         // Describe changes nothing: what the editor reads on the proposal card
         // is produced without the change happening.
-        AssistantToolMode::Describe => {
-            let because = reason.map(|r| format!(" Reason: {r}")).unwrap_or_default();
-            AssistantToolResult::ok(format!("Proposed: {summary}.{because}"), summary)
-        }
-        AssistantToolMode::Execute => {
+        ToolMode::Describe => ToolResponse::described(summary),
+        ToolMode::Execute => {
             let mut fields = item.fields.clone();
             fields.insert(
                 "field_cfp_end_date".to_string(),
@@ -368,15 +424,73 @@ fn propose_cfp_end_date(call: &AssistantToolCall) -> AssistantToolResult {
                 "fields": fields,
                 "log": log,
             })) {
-                Ok(Some(_)) => AssistantToolResult::ok(
-                    format!("Done: {summary}."),
+                Ok(Some(_)) => ToolResponse::output_with_summary(
+                    serde_json::json!({
+                        "conference": item.id.to_string(),
+                        "cfp_end_date": date,
+                    }),
                     format!("CFP end date of {} is now {date}", item.title),
                 ),
-                Ok(None) => AssistantToolResult::failed("the conference no longer exists"),
-                Err(code) => AssistantToolResult::failed(format!(
-                    "the conference could not be saved (host error {code})"
-                )),
+                Ok(None) => ToolResponse::not_found("the conference no longer exists"),
+                Err(code) => ToolResponse::failed(
+                    "internal",
+                    format!("the conference could not be saved (host error {code})"),
+                ),
             }
+        }
+    }
+}
+
+/// The scope a stored proposal was made in; no scope for one made over MCP or
+/// the tools API.
+const PROPOSAL_SCOPE_SQL: &str = "\
+SELECT scope, scope_id FROM tool_proposal WHERE id = $1::uuid";
+
+/// Whether this person has an assistant conversation open about a conference.
+const OPEN_CONVERSATION_SQL: &str = "\
+SELECT 1 AS found FROM ai_conversation \
+WHERE user_id = $1::uuid AND scope = $2 AND scope_id = $3 AND status = 'open'";
+
+/// Whether an assistant call names the conference its conversation is about.
+///
+/// The model supplies the id, and the kernel does not tell a tool which
+/// conversation called it (FRICTION.md, G-TOOL-CALL-HIDES-ITS-CONVERSATION). So
+/// a proposal is refused unless this editor has a conversation open about the
+/// conference, and Apply, where the stored proposal does say which conversation
+/// made it, refuses any other conference. A failed read refuses too. A call over
+/// MCP or the tools API belongs to no conversation and may name any conference.
+fn is_the_conversation_s(request: &ToolRequest, conference: &str) -> bool {
+    let rows = |sql: &str, params: &[serde_json::Value]| {
+        host::query_raw(sql, params)
+            .ok()
+            .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok())
+    };
+    match (request.mode, request.proposal_id.as_deref()) {
+        (ToolMode::Describe, _) if request.channel == "assistant" => rows(
+            OPEN_CONVERSATION_SQL,
+            &[
+                serde_json::json!(request.user_id),
+                serde_json::json!(SCOPE),
+                serde_json::json!(conference),
+            ],
+        )
+        .is_some_and(|found| !found.is_empty()),
+        (ToolMode::Execute, Some(proposal)) => {
+            rows(PROPOSAL_SCOPE_SQL, &[serde_json::json!(proposal)])
+                .and_then(|found| found.into_iter().next())
+                .is_some_and(|row| in_scope(&row, conference))
+        }
+        _ => true,
+    }
+}
+
+/// Whether a proposal made in `row`'s scope may change `conference`.
+fn in_scope(row: &serde_json::Value, conference: &str) -> bool {
+    match row.get("scope").and_then(serde_json::Value::as_str) {
+        None => true,
+        Some(scope) => {
+            scope == SCOPE
+                && row.get("scope_id").and_then(serde_json::Value::as_str) == Some(conference)
         }
     }
 }
@@ -439,6 +553,18 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_changes_only_the_conference_its_conversation_is_about() {
+        let row = |scope: Option<&str>, id: Option<&str>| {
+            in_scope(&serde_json::json!({"scope": scope, "scope_id": id}), "a")
+        };
+        assert!(row(Some(SCOPE), Some("a")));
+        assert!(row(None, None));
+        assert!(!row(Some(SCOPE), Some("b")));
+        assert!(!row(Some(SCOPE), None));
+        assert!(!row(Some("another_scope"), Some("a")));
+    }
+
+    #[test]
     fn the_scope_is_one_item_scope_on_conference_for_editors() {
         let scopes = scopes();
         assert_eq!(scopes.len(), 1);
@@ -447,27 +573,27 @@ mod tests {
         assert_eq!(json["permission"], PERMISSION);
         assert_eq!(json["id_kind"], "item");
         assert_eq!(json["item_types"], serde_json::json!(["conference"]));
-        let tools: Vec<(String, String)> = json["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| {
-                (
-                    t["name"].as_str().unwrap().to_string(),
-                    t["kind"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
+        assert_eq!(
+            json["tools"],
+            serde_json::json!([FIND, CLOSING, SET_CFP_END])
+        );
+    }
+
+    #[test]
+    fn the_scope_s_tools_are_two_reads_and_a_write_for_editors() {
+        let tools: Vec<(String, ToolEffect)> =
+            tools().into_iter().map(|t| (t.name, t.effect)).collect();
         assert_eq!(
             tools,
             [
-                ("find_conferences".into(), "read".into()),
-                ("cfps_closing_soon".into(), "read".into()),
-                ("propose_cfp_end_date".into(), "write".into()),
+                (FIND.to_string(), ToolEffect::Read),
+                (CLOSING.to_string(), ToolEffect::Read),
+                (SET_CFP_END.to_string(), ToolEffect::Write),
             ]
         );
-        for tool in json["tools"].as_array().unwrap() {
-            assert_eq!(tool["parameters"]["type"], "object", "{tool}");
+        for tool in super::tools() {
+            assert_eq!(tool.permission, PERMISSION, "{}", tool.name);
+            assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
         }
     }
 

@@ -13,7 +13,7 @@
 //! G-FORM-TAPS-UNREACHABLE.
 //!
 //! What a plugin *can* do, since `KERNEL_API_VERSION (0,101)`, is own a route
-//! end to end through `tap_api`, and serve a form on it that works with
+//! end to end through `tap_page`, and serve a form on it that works with
 //! JavaScript switched off. Two kernel changes made that true and both matter
 //! here: a plugin-served POST accepts a `_token` field in the body as well as an
 //! `X-CSRF-Token` header, because a plain `<form>` cannot set a header; and the
@@ -62,7 +62,7 @@ mod web;
 
 /// The permission every route here is gated on.
 ///
-/// Seeded by a kernel migration onto the `authenticated user` role, which means
+/// Seeded by a kernel migration onto the `authenticated` role, which means
 /// every signed-in visitor holds it and no anonymous one does — exactly the gate
 /// these pages want, and a kernel permission rather than one of this plugin's
 /// own, because a plugin's permissions are declared into a void on this release
@@ -74,12 +74,12 @@ const MEMBER: &str = "view own profile";
 
 /// The permission the submission form is gated on.
 ///
-/// `create content` is a kernel permission granted to the `authenticated user`
+/// `create content` is a kernel permission granted to the `authenticated`
 /// role and to no anonymous one, which is exactly what story 36.4 asks for
 /// ("`create content` permission required; anonymous users redirected to
-/// login"). The redirect is the half that is not available: a plugin route
-/// cannot set a response header, so an anonymous visitor gets 401 rather than
-/// the login form (FRICTION.md, `G-PLUGIN-ROUTE-NO-HEADERS`).
+/// login"). The redirect is the half that is not built: the kernel checks the
+/// permission before this plugin is asked, so an anonymous visitor gets 401
+/// rather than the login form.
 const SUBMITTER: &str = "create content";
 
 /// Register the routes.
@@ -93,21 +93,21 @@ const SUBMITTER: &str = "create content";
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", profile::PATH, "profile_show")
+        MenuRoute::route("GET", profile::PATH, "profile_show")
             .title("Your profile")
             .permission(MEMBER)
             .parent("/user")
             .weight(10)
             .visible(),
-        MenuRoute::api("POST", profile::PATH, "profile_save")
+        MenuRoute::route("POST", profile::PATH, "profile_save")
             .title("Your profile")
             .permission(MEMBER),
-        MenuRoute::api("GET", submit::PATH, "submit_show")
+        MenuRoute::route("GET", submit::PATH, "submit_show")
             .title("Submit a Conference")
             .permission(SUBMITTER)
             .weight(20)
             .visible(),
-        MenuRoute::api("POST", submit::PATH, "submit_post").permission(SUBMITTER),
+        MenuRoute::route("POST", submit::PATH, "submit_post").permission(SUBMITTER),
     ]
 }
 
@@ -116,7 +116,7 @@ pub fn tap_menu() -> Vec<MenuRoute> {
 /// Routed on `callback` rather than on the path, which is what the kernel hands
 /// over and what lets one path carry two methods.
 #[plugin_tap]
-pub fn tap_api(request: ApiRequest) -> ApiResponse {
+pub fn tap_page(request: ApiRequest) -> ApiResponse {
     match request.callback.as_str() {
         "profile_show" => profile::show(&request),
         "profile_save" => profile::save(&request),
@@ -140,18 +140,18 @@ mod tests {
 
     #[test]
     fn every_route_is_reachable() {
-        // A menu entry whose `handler_type` is not "api", or which names no
+        // A menu entry whose `handler_type` is not "route", or which names no
         // callback, is a path that 404s and a handler that is dead code. The
         // kernel logs it at startup; this fails the build instead.
         for route in routes() {
-            assert_eq!(route.handler_type, "api", "{}", route.path);
+            assert_eq!(route.handler_type, "route", "{}", route.path);
             assert!(!route.callback.is_empty(), "{}", route.path);
         }
     }
 
     #[test]
     fn every_route_is_gated_on_a_permission_anonymous_cannot_hold() {
-        // Both are kernel permissions held by the `authenticated user` role and
+        // Both are kernel permissions held by the `authenticated` role and
         // by no anonymous one. The kernel checks them before dispatch, so an
         // ungated route here would be a page a stranger could post to.
         for route in routes() {
@@ -169,7 +169,7 @@ mod tests {
         for route in routes() {
             let request =
                 ApiRequest::new(&route.callback, &route.method, &route.path, NIL_UUID, true);
-            let response = tap_api_dispatch(request);
+            let response = tap_page_dispatch(request);
             assert_ne!(
                 response.status, 404,
                 "{} dispatches to nothing",
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn an_unknown_callback_is_a_404() {
         let request = ApiRequest::new("no_such_thing", "GET", "/x", NIL_UUID, true);
-        assert_eq!(tap_api_dispatch(request).status, 404);
+        assert_eq!(tap_page_dispatch(request).status, 404);
     }
 
     #[test]
@@ -222,7 +222,7 @@ mod tests {
     ///
     /// Natively the SDK's host stubs return no rows, so a page renders as if the
     /// profile were empty, which is all these tests read.
-    fn tap_api_dispatch(request: ApiRequest) -> ApiResponse {
-        __inner_tap_api(request)
+    fn tap_page_dispatch(request: ApiRequest) -> ApiResponse {
+        __inner_tap_page(request)
     }
 }

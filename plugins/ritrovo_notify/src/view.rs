@@ -207,7 +207,7 @@ pub fn tile_html(uid: &str, rows: &[(String, String)]) -> String {
     ));
     format!(
         "{TILE_MARKER}<div class=\"tile tile--plugin tile--my_subscriptions\">\n\
-         <h3 class=\"tile__title\">My Subscriptions</h3>\n\
+         <h2 class=\"tile__title\">My Subscriptions</h2>\n\
          <div class=\"tile__content\">\n{body}</div>\n</div>\n{TILE_MARKER}"
     )
 }
@@ -276,7 +276,7 @@ mod tests {
         );
         assert!(inner.contains("You follow this conference."), "{inner}");
         assert!(
-            inner.contains(&format!(r#"href="/user/{UID}/subscriptions""#)),
+            inner.contains(&format!(r#"href="/subscriptions/{UID}""#)),
             "{inner}"
         );
     }
@@ -300,7 +300,7 @@ mod tests {
         );
         assert!(inner.contains("&lt;b&gt;RustConf&lt;/b&gt;"), "{inner}");
         assert!(
-            inner.contains(&format!(r#"href="/user/{UID}/subscriptions""#)),
+            inner.contains(&format!(r#"href="/subscriptions/{UID}""#)),
             "{inner}"
         );
     }

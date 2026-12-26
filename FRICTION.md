@@ -1,11 +1,12 @@
 # Ritrovo: Friction Log
 
 Produced by running Ritrovo's six plugins on the kernel they ship against. Since
-A18 that is Trovato `main` at `rev a611404df9dfeeafe7370baf21d2d0feef0d1c85`
-(workspace version 0.106.0, `KERNEL_API_VERSION (0, 106)`, image
-`ghcr.io/jeremyandrews/trovato:nightly-a611404`), the same revision the workspace
-pins for `trovato-sdk`, the test-only `trovato-kernel` and `trovato-mcp`. The A18
-paragraph below and the entries it adds cite that revision. Entries
+A44 that is Trovato `main` at `rev 5e1efba1fd771b693fae688c832d8060007cc6b0`
+(workspace version 0.108.0, `KERNEL_API_VERSION (0, 108)`, image
+`ghcr.io/jeremyandrews/trovato:nightly-5e1efba`), the same revision the workspace
+pins for `trovato-sdk` and the test-only `trovato-kernel`. The A18
+paragraph below and the entries it adds cite
+`a611404df9dfeeafe7370baf21d2d0feef0d1c85`. Entries
 marked **FIXED at main 3a3572d** and the A17b paragraph below cite
 `3a3572d3a2c2605a5606ba55adedb8432d077d08`.
 Entries written in A13 cite `e2877ad35a19a54f44663bfb735d250c252b6ad9`. Entries written
@@ -215,6 +216,23 @@ fixed as well (`6e0d11ee`, B374), and one more entry is new there:
 the kernel's rule that nothing under `/user` is a plugin's, so Ritrovo's
 profile page moved to `/profile`).
 
+**A44, 2026-12-26, Trovato `main` at `5e1efba1`.** The pin moved from `d8061711`
+to `5e1efba1` (image `nightly-5e1efba`, 0.108.0). The kernel now keeps `/user`,
+`/admin`, `/api` and its other prefixes for itself, serves a plugin's pages
+through `tap_page` and its JSON through tools, serves MCP at `/mcp`, and holds
+embeddings in the optional `trovato_semantic` plugin. Eight entries are **FIXED
+at main 5e1efba1**: `G-CONTENT-TYPE-LIST-EMPTY-AT-THE-CACHE-TTL`,
+`G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED`,
+`G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL`, `G-TILE-ROLES-ARE-SYNTHETIC`,
+`G-PLUGIN-RESPONSE-CANNOT-REDIRECT`, `G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`,
+`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG` (read from the source, not
+exercised) and `G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES`.
+`G-MCP-RUN-GATHER-REFUSES-DOTTED-QUERY-IDS` still stands. Four new entries, at
+the end of the findings: `G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN` (Medium),
+`G-TOOLS-REFUSE-ANONYMOUS-CALLERS` (Medium),
+`G-NO-REDIRECT-FROM-A-RESERVED-PATH` (Low) and
+`G-KERNEL-PAGES-NEED-A-BLOCK-A-THEME-MAY-LACK` (Medium).
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -243,7 +261,12 @@ prompt rather than a feature: `G-PERM-TAP-NOT-DISPATCHED` (A5, A6, A7),
 
 ## Findings
 
-### G-CONTENT-TYPE-LIST-EMPTY-AT-THE-CACHE-TTL: **[Medium, NEW]** every content type disappears from `ContentTypeRegistry::list` for a moment once a cache TTL after startup, and briefly each TTL after that
+### G-CONTENT-TYPE-LIST-EMPTY-AT-THE-CACHE-TTL: **[FIXED at main 5e1efba1]** every content type disappears from `ContentTypeRegistry::list` for a moment once a cache TTL after startup, and briefly each TTL after that
+
+**Fixed at Trovato `main` `5e1efba1` (B332).** The registry's cache has no time to
+live, so no entry expires between reloads
+(`crates/kernel/src/content/type_registry.rs:439-442`). What follows is the entry as
+written at `3a3572d`.
 
 At `3a3572d` the registry is a moka cache built with `time_to_live(ttl)`
 (`crates/kernel/src/content/type_registry.rs:245-255`), and `list()` reads that
@@ -259,7 +282,7 @@ the race recurs every TTL. The TTL is `CACHE_TTL_CONTENT_TYPES`, else `CACHE_TTL
 else 60 seconds (`crates/kernel/src/config.rs:36-42`).
 
 Seen from here: the MCP host test
-`trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`
+`the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`
 (`plugins/ritrovo_access/tests/ritrovo_access_host.rs`) runs against an `App`
 built once per test binary. It passed 20 of 20 on its own, and 19 of 20 as part of
 the whole suite. The failing run took 69 seconds, crossing the 60-second boundary,
@@ -277,7 +300,7 @@ can flake on a CI runner whose access suite outlives the TTL.
 
 Seen twice more on CI at `a611404` (A12a), on two different tests, each about a
 minute into the access suite. Run 46424473510:
-`trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`,
+`the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token`,
 whose `list_content_types` came back empty. Run 46429301033:
 `the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor`,
 where `/item/{id}/edit` answered 404 `{"code":"not_found","message":"content type
@@ -2157,7 +2180,14 @@ every value as one.
 escape it). A filter whose output templates are told to mark safe must be safe for every
 input it accepts.
 
-### G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED: **[Medium, NEW]** a themed plugin page at an `/admin` path cannot render into the admin template
+### G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED: **[FIXED at main 5e1efba1]** a themed plugin page at an `/admin` path cannot render into the admin template
+
+**Fixed at Trovato `main` `5e1efba1`.** `themed_response` gives a plugin's page
+under `/admin` the kernel's own sidebar context
+(`crates/kernel/src/routes/plugin_api.rs:2354-2368`), and `page--admin.html` reads no
+`enabled_plugins`. Ritrovo's `page--admin--content--translations.html` is deleted, and
+`ritrovo_access`'s editorial queue and `ritrovo_importer`'s two screens, which built
+whole HTML pages to avoid this, are themed. What follows is the entry as written.
 
 `ApiResponse::themed` asks the kernel to wrap a plugin's body in the site theme
 (`crates/kernel/src/routes/plugin_api.rs:443`, `themed_response`). For any path under
@@ -2170,7 +2200,7 @@ input it accepts.
 kernel logs `failed to render a plugin page into the site theme; serving it unwrapped`
 and serves the bare body with no stylesheet, header or admin navigation.
 
-**Impact for Ritrovo.** The translation queue at `/admin/content/translations` rendered as
+**Impact for Ritrovo.** The translation queue, then at `/admin/content/translations`, rendered as
 an unstyled table. Ritrovo ships `page--admin--content--translations.html`, which extends
 the kernel's template and sets `enabled_plugins` to an empty list, so the page renders in
 the admin layout without the sidebar's Comments and Categories links (a template cannot
@@ -2267,7 +2297,7 @@ JWT on to the token middleware, or swap the two layers.
 
 ### G-OPENAPI-IS-A-STATIC-LIST: **[FIXED at main 81290cc]** `/api/openapi.json` lists a fixed set of kernel routes, three of which do not exist, and no plugin route
 
-**Fixed at Trovato `main` 81290cc, verified 2026-11-23 (A11).** Kernel `226fa5d` and `3b86b5a` build the document from the served routes. `verify-demo.sh` asserts `/api/v1/openapi.json` lists Ritrovo's `/api/v1/conferences/{id}` and `/api/v1/topics`. What follows is the entry as written at 0.103.0.
+**Fixed at Trovato `main` 81290cc, verified 2026-11-23 (A11).** Kernel `226fa5d` and `3b86b5a` build the document from the served routes. (Since A44 those two are tools, listed with their schemas at `/api/v1/tools`.) `verify-demo.sh` asserted `/api/v1/openapi.json` lists Ritrovo's `/api/v1/conferences/{id}` and `/api/v1/topics`. What follows is the entry as written at 0.103.0.
 
 `/api/openapi.json` (`crates/kernel/src/routes/api_v1.rs:75`, `:96`) renders the
 registry `register_kernel_routes` fills by hand (`crates/kernel/src/routes/route_metadata.rs:66`).
@@ -2521,7 +2551,13 @@ are not under `/admin`.
 
 **Recommendation.** Expose every config menu to templates as `menus_by_name`.
 
-### G-TILE-ROLES-ARE-SYNTHETIC: **[Low, NEW]** tile visibility by role sees three made-up roles, not the viewer's real ones, and every viewer is "anonymous user"
+### G-TILE-ROLES-ARE-SYNTHETIC: **[FIXED at main 5e1efba1]** tile visibility by role sees three made-up roles, not the viewer's real ones, and every viewer is "anonymous user"
+
+**Fixed at Trovato `main` `5e1efba1`.** A tile's rule is matched against the
+viewer's own role machine names, `authenticated` among them for a member and
+`anonymous` for a visitor only (`crates/kernel/src/services/tile.rs:320-331`,
+`crates/kernel/src/permissions.rs:218-221`). The Ask Ritrovo tile says
+`roles: [authenticated]`. What follows is the entry as written.
 
 The roles a tile's `visibility.roles` is matched against are built in
 `inject_site_context` from three facts: `anonymous user` always,
@@ -2562,7 +2598,11 @@ held to it by a test (`demo/checks/tests/topic_labels.rs`): Home â€º Languages â
 **Recommendation.** Let a breadcrumb follow a category reference, and resolve tag
 labels and ancestors for templates (`G-ITEM-ROUTE-DOES-NOT-RESOLVE-CATEGORY-TAGS`).
 
-### G-PLUGIN-RESPONSE-CANNOT-REDIRECT: **[Low, NEW]** a plugin route cannot answer with a redirect
+### G-PLUGIN-RESPONSE-CANNOT-REDIRECT: **[FIXED at main 5e1efba1]** a plugin route cannot answer with a redirect
+
+**Fixed at Trovato `main` `5e1efba1`.** `ApiResponse::redirect`
+(`crates/plugin-sdk/src/types.rs:2397`). Ritrovo's forms still answer with a page that
+says what happened; nothing here redirects yet. What follows is the entry as written.
 
 `ApiResponse` has a status, a body, a content type and two theming fields, and no
 headers (`crates/plugin-sdk/src/types.rs:882-918`), so a plugin cannot set
@@ -3040,7 +3080,14 @@ every non-empty `text` block (`:501-507`). The pinning test is now
 thinking block, expansion answers the model's three terms and the summary its
 sentence. Not re-checked live.
 
-### G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG: **[Medium, NEW]** every embedding call is unmetered, including one per visitor query on a similarity gather
+### G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG: **[FIXED at main 5e1efba1]** every embedding call is unmetered, including one per visitor query on a similarity gather
+
+**Fixed at Trovato `main` `5e1efba1`, read from the source and not exercised here.**
+Every embedding leaves through `embed_with`, which holds the caller to a budget first
+(`crates/kernel/src/services/ai_provider.rs:1773-1793`): a visitor's query to the site's
+anonymous cap, a member's to their own. What is embedded is still every item in every
+stage with every text field, now by `trovato_semantic`. What follows is the entry as
+written.
 
 Found at `81290cc` (A9b). `AiProviderService::embed` (`crates/kernel/src/services/ai_provider.rs:796-877`)
 checks no permission and no budget and writes no `ai_usage_log` row. The only
@@ -3073,7 +3120,7 @@ principal, with the queue's as a background principal, and log it. Cache query
 embeddings. Let `embed_policy` exclude types and fields, and the backfill take a
 stage and a type.
 
-### G-EMBEDDINGS-HAVE-NO-TEST-PROVIDER: **[Low, NEW]** no test can reach an embedding provider, so similarity ranking can only be checked live
+### G-EMBEDDINGS-HAVE-NO-TEST-PROVIDER: **[Low, FIXED at `5e1efba1`]** no test can reach an embedding provider, so similarity ranking can only be checked live
 
 Found at `81290cc` (A9b). `embed` calls `validate_base_url`, which refuses
 loopback, private and `localhost` hosts (`crates/kernel/src/services/ai_provider.rs:395-444`,
@@ -3086,7 +3133,11 @@ directly instead.
 **What Ritrovo does.** The host test checks the gather's definition, pgvector and
 the no-embedding answer; the ranking is checked live (`docs/AI.md`).
 
-**Blocks.** A host test for 31.11's ranking.
+**At `5e1efba1`** a test may allow one loopback provider URL
+(`allow_loopback_provider_for_tests`, `crates/kernel/src/services/ai_provider.rs:646`), so
+`ritrovo_similar_host.rs` checks the ranking against a stand-in it serves itself.
+
+**Blocked.** A host test for 31.11's ranking.
 
 **Recommendation.** Serve `/embeddings` from the scripted provider, and give tests
 a way to allow its loopback address.
@@ -3178,9 +3229,12 @@ checks its `query_id` with the same rule (`crates/kernel/src/tools/builtin.rs:78
 `is_valid_machine_name` at `crates/kernel/src/routes/helpers.rs:922`), so
 `gather_run {"query_id": "ritrovo.upcoming_conferences"}` gets the same answer.
 
+Still so at Trovato `5e1efba1`, over HTTP at `/mcp` and at
+`/api/v1/tools/gather_run` alike (`crates/kernel/src/tools/builtin.rs:1043`).
+
 **What Ritrovo does.** Nothing to work around it: renaming every gather to suit
 one tool would break their URLs and the tutorial they come from.
-`trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot`
+`the_site_s_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot`
 pins the refusal and fails once it is fixed. An MCP client can still list, read
 and search conferences.
 
@@ -3190,7 +3244,14 @@ and search conferences.
 under, or look it up and answer not-found, and add a `run_gather` test with a
 dotted id.
 
-### G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL: **[Low, NEW]** a write tool that refuses to describe a change still gets a proposal card, and the model is told it was proposed
+### G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL: **[FIXED at main 5e1efba1]** a write tool that refuses to describe a change still gets a proposal card, and the model is told it was proposed
+
+**Fixed at Trovato `main` `5e1efba1`.** A plugin's tool is described before its
+proposal is stored, and a refused Describe is the call's answer
+(`crates/kernel/src/tools/invoke.rs:556`): the model reads the plugin's reason, and
+there is no card and no `tool_proposal` row. The test named below now asserts that,
+and that a proposal which has gone stale is refused at Apply. What follows is the entry
+as written.
 
 Found at `81290cc` (A9b). When a write tool's Describe answers `ok: false`, the
 kernel still records a proposal, described from the raw call
@@ -3205,7 +3266,7 @@ unhelpful. That holds for a plugin that said nothing, not for one that said no.
 
 **What Ritrovo does.** `propose_cfp_end_date` refuses a date after the conference
 ends at Describe and again at Execute, so the date is never saved.
-`a_cfp_date_after_the_conference_ends_is_refused_at_apply_and_never_saved` pins
+`a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at_apply` pins
 both the card and the refusal at Apply.
 
 **Blocks.** Nothing in the brief; an editor can be offered an Apply button for a
@@ -3374,7 +3435,14 @@ still skips the alias. Pinned by
 **Recommendation.** Resolve a `url` for both, in one `canonical_urls_for_ids`
 call per page, exactly as `resolve_row_urls` does for a gather.
 
-### G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER: **[Low, NEW]** every save queues an embedding job, whether or not any embedding provider is usable
+### G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER: **[FIXED at main 5e1efba1]** every save queues an embedding job, whether or not any embedding provider is usable
+
+**Fixed at Trovato `main` `5e1efba1`.** The kernel queues no embedding job:
+embeddings are the optional `trovato_semantic` plugin's, off by default
+(`plugins/trovato_semantic/trovato_semantic.info.toml`).
+`a_save_queues_no_embed_job_without_the_semantic_plugin` asserts it. With that plugin
+on, a save does queue a job before it knows of a provider, and drops it.
+What follows is the entry as written.
 
 Found at `a611404` (A18). `ItemService::index_item` queues a kernel embed job on
 every save of an item with text, gated only on an AI provider service and a
@@ -3390,8 +3458,7 @@ conferences multiplies.
 **Impact for Ritrovo.** Ritrovo's providers ship switched off
 (`G-AI-REQUESTS-SENT-WITHOUT-A-KEY`), so on a demo with no keys every conference the
 importer writes queues a job that sends nothing and does nothing. Pinned by
-`the_kernel_queues_an_embed_job_on_save_with_no_usable_provider`, which fails when
-the kernel stops queuing.
+`the_kernel_queues_an_embed_job_on_save_with_no_usable_provider` until A44.
 
 **Recommendation.** Queue the job only when `embedding_model()` resolves, as the
 backfill does; the backfill picks up anything saved before a provider was
@@ -3778,7 +3845,15 @@ template to get that check green, since that would hide this finding.
 route, or the gather with that alias), or drop the entry; and keep an entry with
 no page behind it out of `menus_by_parent`.
 
-### G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES: **[Medium, NEW; the kernel's rule since main 97e1962d]** nothing under `/user` is a plugin's: a plugin route there is shadowed at Ritrovo's pin and skipped by rule after it
+### G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES: **[FIXED at main 5e1efba1]** nothing under `/user` is a plugin's: a plugin route there is shadowed at Ritrovo's pin and skipped by rule after it
+
+**Fixed at Trovato `main` `5e1efba1`.** A plugin route the kernel would shadow is
+skipped at startup with its reason (`crates/kernel/src/routes/plugin_api.rs:295-319`),
+which `/admin/plugins` and `trovato plugin list` show. In the same change
+`ritrovo_notify`'s four routes moved from `/user/{uid}/subscriptions` to
+`/subscriptions/{uid}`, and three plugins' admin pages to a segment that names the
+plugin, which the same rule asks under `/admin/content` and `/admin/config`. What
+follows is the entry as written.
 
 **The kernel owns all of `/user`, by rule, since Trovato `97e1962d`** (B364c, on
 `main`). `reserved_reason` in `crates/kernel/src/routes/plugin_api.rs` says so in
@@ -3841,3 +3916,99 @@ kernel at or after `97e1962d` will skip all four by rule. They must move off
 would shadow, instead of serving the kernel's 404 for it with no warning (the
 `97e1962d` rule covers `/user`; the same shadowing can happen under any kernel
 route with a parameter).
+
+### G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN: **[Medium, NEW]** the kernel image does not carry `trovato_semantic`, so an upgrade from the image loses semantic search
+
+Found at `5e1efba1` (A44). Embeddings and the `semantic_similarity` gather operator moved
+out of the kernel into `plugins/trovato_semantic`, and UPGRADING.md (v0.107.0, "Search by
+meaning needs the `trovato_semantic` plugin") tells a site to run `trovato plugin install
+trovato_semantic`. The image's build names each plugin it compiles, and that one is not
+named (`Dockerfile:112-126`), so `/app/plugins` in `nightly-5e1efba` has no such
+directory and the command has nothing to install.
+
+**Impact for Ritrovo.** On the image alone `/conferences/similar` lists nothing, whatever
+keys are set. The demo compiles the plugin itself, unchanged, from the Trovato checkout
+cargo fetches for the SDK, into its overlay (`scripts/build-kernel-plugins.sh`). Delete
+that script, and its line in `docker-compose.demo.yml`, when an image has the plugin.
+
+**Recommendation.** Add `-p trovato_semantic` to the `Dockerfile`'s plugin build, and
+check in CI that every plugin UPGRADING.md tells a site to enable is in the image.
+
+### G-SEMANTIC-SCREEN-502: **[Medium, NEW]** the semantic search screen is a 502 whenever it has something to queue
+
+Found at `5e1efba1` (A44). With a provider on and an item not yet embedded, the plugin's
+status page adds its backfill form, whose id is `semantic_backfill`
+(`plugins/trovato_semantic/src/lib.rs:95`). The kernel requires a plugin's form id to start
+with the plugin's name (`crates/kernel/src/routes/plugin_api.rs:1777`) and answers 502,
+"Plugin returned an invalid form". Items swept while no provider was on stay `pending`,
+and this button is the only thing that queues them again.
+
+**Impact for Ritrovo.** The demo ships with its providers off, so its items are swept
+before anyone sets a key. `docs/AI.md` gives the one line of SQL that has them swept again.
+
+**Recommendation.** Name the form `trovato_semantic_backfill`, and render the page with a
+provider on in the plugin's own tests.
+
+### G-TOOL-CALL-HIDES-ITS-CONVERSATION: **[Medium, NEW]** an assistant's tool is not told which conversation called it
+
+Found at `5e1efba1` (A44). The assistant's old tool call carried `scope_id`, the item the
+conversation is about. `ToolRequest` (`crates/plugin-sdk/src/types.rs:3584`) carries the
+channel and a proposal id and no scope, so an item scope's write tool must take the item's
+id from the model, which may name any item its user can edit. The kernel does store the
+scope on the proposal (`crates/kernel/src/tools/invoke.rs:374`), but only after the
+describe call has returned.
+
+**Impact for Ritrovo.** `ritrovo_cfp_set_cfp_end_date` reads the kernel's own tables by raw
+SQL to keep a conversation to its conference: `ai_conversation` before a proposal and
+`tool_proposal` at Apply. With conversations open about two conferences, the wrong one can
+still file a proposal; Apply refuses it.
+
+**Recommendation.** Give `ToolRequest` the conversation's scope and scope id, on describe
+and on execute.
+
+### G-TOOLS-REFUSE-ANONYMOUS-CALLERS: **[Medium, NEW]** a plugin has no way left to serve public JSON
+
+Found at `5e1efba1` (A44). A plugin's JSON is a tool, and every tool endpoint asks for a
+login first, whatever permission the tool declares
+(`crates/kernel/src/routes/api_tools.rs`, `principal`, which calls `require_login_json`).
+`/api` is reserved, so a plugin page cannot stand there instead. The kernel's own reads
+beside it, `/api/v1/search` and a gather's JSON, answer anyone who holds
+`access content`, visitors included.
+
+**Impact for Ritrovo.** One conference and the topic tree were public at
+`/api/v1/conferences/{id}` and `/api/v1/topics`. They are
+`ritrovo_importer_conference_get` and `ritrovo_importer_topics_list` now, both on
+`access content`, which the `anonymous` role holds, and an anonymous call is 401. A
+public client needs an account and a token.
+
+**Recommendation.** Let an anonymous caller run a `read` tool whose permission the
+`anonymous` role holds, under the `api` rate limit, as the gather and search routes do.
+
+### G-NO-REDIRECT-FROM-A-RESERVED-PATH: **[Low, NEW]** the paths a plugin had to leave cannot redirect to where they went
+
+Found at `5e1efba1` (A44). `trovato_redirects` takes redirects as configuration, but its
+middleware never looks one up under `/admin` or `/api`
+(`crates/kernel/src/middleware/redirect.rs`, `skips_redirects`), and a stored redirect
+matches one exact path, so it cannot carry a member's id from
+`/user/{uid}/subscriptions`. Those are the very prefixes the kernel took back from
+plugins, so each address that moved is a 404 for good.
+
+**Recommendation.** Look a redirect up when nothing serves a reserved path, or let a menu
+entry name the path it used to have.
+
+### G-KERNEL-PAGES-NEED-A-BLOCK-A-THEME-MAY-LACK: **[Medium, NEW]** a theme with its own `page.html` turns the kernel's search, account and item form pages into 500s until it adds a block
+
+Found at `5e1efba1` (A44). Twenty two kernel templates (`templates/search.html`,
+`templates/user/*.html`, `templates/item-form.html` among them) used to fill
+`page.html`'s `content` block and now fill `page_body`, a block inside it. A theme whose
+`page.html` predates that has no such block, so Tera renders the theme's own `content`,
+which prints a variable these pages never set: "Variable `content` not found in context
+while rendering 'search.html'", and `/search`, `/user/login`, `/user/profile` and every
+item edit form answer 500. UPGRADING.md's "Themes declare their regions" says an old
+theme keeps working.
+
+**Ritrovo's side.** `docs/tutorial/templates/page.html` has the block, once, inside its
+layout.
+
+**Recommendation.** Say so in UPGRADING.md, or refuse at startup a `page.html` without
+the block, naming it.

@@ -140,7 +140,7 @@ the bootstrap uses.
    the same kernel, a different viewer. That difference is `tap_item_access`
    returning `Grant` where it returned `Deny`, and it is the kernel that asked.
 
-6. **Open the editorial queue** at `/admin/content/editorial`. Three tabs,
+6. **Open the editorial queue** at `/admin/content/ritrovo-access/editorial`. Three tabs,
    Incoming, Curated and Live, with a count each, a checkbox per conference, and
    the transitions you are allowed to make. As `editor_alice` from Incoming
    there is one button: **Promote to Curated**.
@@ -194,9 +194,11 @@ setting and the warning are gone (docs/CACHING.md).
 ## Walkthrough 2: who may do what, and how they were told
 
 1. **Look at the roles as configuration.** `demo/config/role.*.yml`, five files:
-   `anonymous user`, `authenticated user`, `viewer`, `editor`, `publisher`.
-   Administrator is not among them because it is not a role: it is the `is_admin`
-   flag on a user, and it bypasses every check in this document.
+   `anonymous`, `authenticated`, `viewer`, `editor`, `publisher`. Those are their
+   machine names, which a config file and `trovato user role-add` use; the label
+   beside each is what people read. Administrator is not among them because the
+   kernel seeds it: it is the role marked `is_admin`, and it bypasses every check
+   in this document.
 
 2. **Import them and watch the permissions land.**
 
@@ -282,13 +284,14 @@ Note also that `publish` there is not publishing in the brief's sense. It sets
 `status`, the draft flag. It does not touch the stage, so it cannot make anything
 public that is sitting on Incoming.
 
-So bulk publish lives on Ritrovo's own screen, `/admin/content/editorial`,
+So bulk publish lives on Ritrovo's own screen, `/admin/content/ritrovo-access/editorial`,
 described in Walkthrough 1. Two further consequences of it being a plugin route,
 both visible:
 
-- **No flash message, no redirect.** A plugin's response has no headers field, so
-  a 302 would go out with no `Location`, and no host call can write the session
-  the kernel's flash messages live in (`G-PLUGIN-ROUTE-NO-HEADERS`). The POST
+- **No flash message, no redirect.** No host call can write the session the
+  kernel's flash messages live in, so the screen says what moved on the page
+  that answers the POST. (`ApiResponse::redirect` exists now; it did not when
+  this was built, `G-PLUGIN-ROUTE-NO-HEADERS`.) The POST
   renders its own result page instead. Reloading that page re-submits the POST;
   the form carries the stage it acted on and the UPDATE is conditional on the
   source stage, so a re-submission moves nothing a second time.
@@ -456,7 +459,7 @@ filtered by the session's stage — and the client hides its results as soon as
 ## Checking all of this without reading it
 
 `scripts/verify-demo.sh` asserts the load-bearing claims above on a running demo:
-that each of the three accounts can log in; that `/admin/content/editorial`
+that each of the three accounts can log in; that `/admin/content/ritrovo-access/editorial`
 answers 401 to a visitor, 403 to `viewer_carol` and 200 to `editor_alice`; that a
 conference on Incoming answers 404, 404 and 200 to the same three; that Publish
 to Live is offered to the publisher and not to the editor; and that the importer

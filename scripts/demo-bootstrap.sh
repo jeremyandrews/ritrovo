@@ -12,11 +12,11 @@
 #      before any CLI step can run at all.
 #
 #   2. ritrovo_importer resolves the topic taxonomy ONCE, in tap_install, and
-#      tap_install fires at the first server start after the plugin is enabled.
-#      Enable it before the taxonomy exists and it finds 0 of 23 terms and imports
-#      every conference untagged — recoverable only by resetting
-#      tap_install_called and restarting. So the config set is imported BEFORE
-#      any plugin is enabled, and nothing is enabled while the final server is up.
+#      tap_install runs inside its first `plugin enable`. Enable it before the
+#      taxonomy exists and it finds 0 of 23 terms and imports every conference
+#      untagged, recoverable only by uninstalling the plugin and enabling it
+#      again. So the config set is imported BEFORE the plugin is enabled, and
+#      nothing is enabled while the final server is up.
 #
 # Hence: serve (briefly) -> install -> stop -> import -> enable -> serve. The
 # last step is an exec, so the kernel is PID 1 for the life of the container and
@@ -87,7 +87,14 @@ RITROVO_PLUGINS="ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritro
 #                   forms and its presave field rules (docs/AI.md). The AI
 #                   permissions the role files grant are the kernel's own, so
 #                   the import does not need it enabled first.
-KERNEL_PLUGINS="trovato_search trovato_ai"
+#
+#   trovato_semantic  embeddings and the gather filter that ranks by meaning:
+#                   /conferences/similar lists nothing without it. The pinned
+#                   image does not carry it (FRICTION.md,
+#                   G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN), so the demo's
+#                   plugin-builder builds it into the overlay from the pinned
+#                   kernel's source (scripts/build-kernel-plugins.sh).
+KERNEL_PLUGINS="trovato_search trovato_ai trovato_semantic"
 
 say() { printf '\n==> %s\n' "$*"; }
 
@@ -127,7 +134,7 @@ wait_for_health() {
 # This start also auto-installs the six Ritrovo plugins into plugin_status. They
 # land DISABLED, because every Ritrovo manifest declares default_enabled = false,
 # which is exactly what step 4 needs: `plugin enable` requires an installed
-# plugin, and tap_install has not fired for a disabled one.
+# plugin, and tap_install has not run for a disabled one.
 
 say "starting the kernel once (schema migration, plugin discovery)"
 ./trovato serve >/tmp/bootstrap-serve.log 2>&1 &
@@ -245,9 +252,9 @@ wait "$bootstrap_pid" 2>/dev/null || true
 #
 # ritrovo_notify ALONE, and the ordering matters in both directions. It has no
 # `tap_install` and no dependencies, so enabling it early costs nothing. The
-# other five cannot come early: `tap_install` fires at the next boot for a
-# plugin that is enabled and has not had it, and `ritrovo_importer`'s needs the
-# topics taxonomy, which is in the config set that has not been imported yet.
+# other five cannot come early: a plugin's first enable runs its `tap_install`,
+# and `ritrovo_importer`'s needs the topics taxonomy, which is in the config
+# set that has not been imported yet.
 # That is the circle this step breaks at its narrowest point.
 
 say "enabling ritrovo_notify and booting once, so tap_perm registers its permission"
@@ -365,10 +372,8 @@ fi
 
 # ── 6. Serve ─────────────────────────────────────────────────────────────────
 #
-# tap_install fires here, on this start, for the six plugins step 4 enabled.
-# ritrovo_importer's runs in a background task: it fetches every confs.tech
-# topic/year file from 2015 to now and pushes the batches onto the ritrovo_import
-# queue, which takes minutes. The cron service drains the queue meanwhile.
+# ritrovo_importer's tap_install ran in step 4 and left the confs.tech batches
+# on the ritrovo_import queue. The cron service drains it from here on.
 
 export PORT="$SERVE_PORT"
 say "serving on port $PORT"

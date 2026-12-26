@@ -200,7 +200,7 @@ Users are Records (Items), demonstrating the "everything is an Item" architectur
 
 **Taps implemented:**
 
-- `tap_menu` -- Registers `/user/{uid}/subscriptions` route.
+- `tap_menu` -- Registers `/subscriptions/{uid}` route.
 - `tap_item_view` -- Injects "Subscribe/Unsubscribe" toggle button on conference detail pages (authenticated users only, via AJAX).
 - `tap_item_update` -- When a subscribed conference changes (dates, venue, CFP), queues a notification.
 - `tap_queue_info` -- Declares the `ritrovo_notifications` queue.
@@ -363,7 +363,7 @@ Registered via core + `tap_menu` from plugins:
 ### User Menu
 
 - **Anonymous:** Login (`/user/login`), Register (`/user/register`)
-- **Authenticated:** My Profile (`/user/{uid}`), My Subscriptions (`/user/{uid}/subscriptions`), Logout (`/user/logout`)
+- **Authenticated:** My Profile (`/user/{uid}`), My Subscriptions (`/subscriptions/{uid}`), Logout (`/user/logout`)
 
 ### Admin Menu
 

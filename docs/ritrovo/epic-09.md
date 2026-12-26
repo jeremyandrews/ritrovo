@@ -57,7 +57,7 @@ Build the translation workflow plugin: language detection, translation flagging,
 - `tap_item_view` -- Adds language indicator badge (flag icon or language code). Shows "View in English / Vedi in italiano" switcher on detail pages
 - `tap_cron` -- Processes the translation queue. For the tutorial, translations are seeded statically; the cron handler checks for items flagged as needing translation
 - `tap_form_alter` -- Adds a language selector dropdown to the conference edit form
-- Translation editorial workflow: translators see a queue of items needing translation at `/admin/content/translations`. Side-by-side form shows source language and target language fields
+- Translation editorial workflow: translators see a queue of items needing translation at `/admin/content/ritrovo-translate/translations`. Side-by-side form shows source language and target language fields
 - SDK features demonstrated: i18n integration, `tap_form_alter` for form modification, `tap_item_view` for language badge injection, cron-based queue processing
 - Stretch goal: optional LLM-powered auto-translation via `ai_request()` from Epic 3 (disabled by default)
 
@@ -167,7 +167,7 @@ Document the API and verify all endpoints work correctly.
 - `tap_item_view`: adds language indicator badge and "View in English / Vedi in italiano" switcher
 - `tap_cron`: processes translation queue -- checks for items needing translation
 - `tap_form_alter`: adds language selector dropdown to conference edit form
-- Translation queue visible at `/admin/content/translations` (editors+)
+- Translation queue visible at `/admin/content/ritrovo-translate/translations` (editors+)
 - Side-by-side translation form: source language fields on left, target language fields on right
 - Translation status tracked: `needs_translation`, `in_progress`, `translated`
 - SDK features: i18n integration, `tap_form_alter`, `tap_item_view` badge injection, cron processing

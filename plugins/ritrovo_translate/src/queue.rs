@@ -1,4 +1,4 @@
-//! The translation queue: `/admin/content/translations`.
+//! The translation queue: `/admin/content/ritrovo-translate/translations`.
 //!
 //! A list, not an editor. Each row is an upcoming conference with no translation
 //! in the site's other language, linked to the kernel's own translate screen,
@@ -26,11 +26,10 @@ use crate::web::escape;
 
 /// Where the queue is served.
 ///
-/// The brief's own address. The kernel reserves no `/admin` prefix for itself
-/// and has no route at this path (its content routes are
-/// `/admin/content/{id}/…`, `/add`, `/bulk`, `/files` and `/comments`), so a
-/// plugin route may live here.
-pub const PATH: &str = "/admin/content/translations";
+/// The brief's address was `/admin/content/translations`. The kernel reserves
+/// `/admin/content` and leaves a plugin only what is under a segment naming it
+/// (Trovato's `crates/kernel/src/routes/plugin_api.rs`, `reserved_reason`).
+pub const PATH: &str = "/admin/content/ritrovo-translate/translations";
 
 /// The permission the kernel's translate screen checks, declared by the
 /// kernel's `trovato_content_translation` plugin.

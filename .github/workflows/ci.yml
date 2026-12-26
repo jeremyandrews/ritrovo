@@ -115,6 +115,7 @@ jobs:
         run: |
           cargo build --target wasm32-wasip1 --release
           scripts/assemble-overlay.sh
+          scripts/build-kernel-plugins.sh
 
       # `pipefail` is not optional: without it the step's status is tee's, which
       # is always 0, and a failing suite reports green.
@@ -192,10 +193,13 @@ jobs:
             the_chat_context_carries_live_conferences_and_never_an_incoming_or_curated_one \
             a_question_with_one_word_no_conference_contains_retrieves_no_context \
             an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied \
-            a_cfp_date_after_the_conference_ends_is_refused_at_apply_and_never_saved \
+            a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at_apply \
+            a_conversation_cannot_change_another_conference_s_cfp_date \
+            similar_conferences_lists_the_closest_live_conference_first \
+            an_impossible_cfp_date_gets_no_proposal \
             a_member_without_the_scope_s_permission_is_refused_and_no_model_is_asked \
-            trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token \
-            trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot \
+            the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token \
+            the_site_s_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot \
             ai_assist_shortens_an_editor_s_text_with_ritrovo_s_model_and_refuses_a_visitor \
             ai_assist_offers_the_model_s_text_past_a_thinking_block \
             ai_assist_refuses_a_member_past_an_exhausted_budget_and_asks_no_provider \
@@ -206,7 +210,7 @@ jobs:
             a_conference_not_on_live_cannot_be_subscribed_to_and_is_not_listed \
             every_conference_and_speaker_link_keeps_the_visitor_s_language \
             with_the_providers_as_shipped_no_ai_request_leaves_the_site \
-            the_kernel_queues_an_embed_job_on_save_with_no_usable_provider \
+            a_save_queues_no_embed_job_without_the_semantic_plugin \
             the_conference_edit_form_is_generated_from_the_type_and_loads_the_block_editor \
             the_cfp_fields_show_only_while_the_cfp_switch_is_ticked \
             an_editor_adds_another_speaker_and_gets_topic_suggestions \

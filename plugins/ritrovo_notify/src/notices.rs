@@ -775,7 +775,7 @@ fn footer(site: &str, user_id: &str) -> String {
     format!(
         "\nYou get this because you follow the conference on Ritrovo. To stop following it, \
          or to have comments sent as one daily digest instead, open your subscriptions:\n\
-         {site}/user/{user_id}/subscriptions\n"
+         {site}/subscriptions/{user_id}\n"
     )
 }
 
@@ -921,7 +921,7 @@ mod tests {
             "{body}"
         );
         assert!(
-            body.contains(&format!("http://localhost:3000/user/{UID}/subscriptions")),
+            body.contains(&format!("http://localhost:3000/subscriptions/{UID}")),
             "{body}"
         );
     }

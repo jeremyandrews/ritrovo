@@ -589,6 +589,24 @@
         --gradient-mesh: none;
         --gradient-subtle: none;
         --gradient-card: none;
+
+        /* The site's compiled palette is the kernel's light one unless the
+           owner fixes another, so its surfaces and inks are set here too. */
+        --page: var(--rt-bg);
+        --surface: var(--rt-surface);
+        --surface-header: var(--rt-surface);
+        --surface-quote: var(--rt-surface-raised);
+        --surface-code: var(--rt-surface-raised);
+        --text: var(--rt-text);
+        --text-muted: var(--rt-text-muted);
+        --text-faint: var(--rt-text-muted);
+        --border: var(--rt-border);
+        --accent: var(--rt-accent);
+        --on-accent: var(--rt-accent-text);
+        --ok: #86efac;
+        --warn: #fcd34d;
+        --error: #fca5a5;
+        --on-danger: var(--rt-accent-text);
     }
 
     body { background: var(--rt-bg); color: var(--rt-text); }
@@ -607,6 +625,10 @@
 }
 
 /* ─── Base ──────────────────────────────────────────────────── */
+/* Ritrovo's colours follow the device. The kernel's reader control turns
+   only the kernel's palette, which would leave a page half light and half
+   dark, so it is not offered here. */
+.scheme-choice { display: none; }
 a { color: var(--rt-accent); }
 a:hover { color: var(--rt-accent); text-decoration: underline; }
 :focus-visible { outline: 3px solid var(--rt-accent); outline-offset: 2px; }

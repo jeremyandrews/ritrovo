@@ -40,7 +40,6 @@ const TUTORIAL_TEMPLATES: &[&str] = &[
     "page.html",
     "page--front.html",
     "page--item--7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06.html",
-    "page--admin--content--translations.html",
     "elements/item--conference.html",
     "elements/item--page.html",
     "elements/item--speaker.html",
@@ -795,7 +794,7 @@ fn kernel_release_is_named_consistently() {
     // the literal sha in the manifest is unavoidable and this is the only thing
     // holding it to the contract file.
     let manifest = read("Cargo.toml");
-    for dependency in ["trovato-sdk", "trovato-kernel", "trovato-mcp"] {
+    for dependency in ["trovato-sdk", "trovato-kernel"] {
         let line = manifest
             .lines()
             .find(|line| line.starts_with(&format!("{dependency} = ")))

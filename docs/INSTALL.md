@@ -21,7 +21,7 @@ image rather than a release, because no release carried what Ritrovo needed
 (`kernel-release.toml`):
 
 <!-- kernel-release:begin image -->
-    ghcr.io/jeremyandrews/trovato:nightly-d806171
+    ghcr.io/jeremyandrews/trovato:nightly-5e1efba
 <!-- kernel-release:end image -->
 
 It then completes the installer over HTTP, imports the tutorial config set,
@@ -81,9 +81,9 @@ just has fewer conferences in it than it will have. `serve-demo.sh` waits for th
 ## API version
 
 <!-- kernel-release:begin api -->
-Each plugin declares `api_version = "0.107"` in its `.info.toml`, matching the
-`KERNEL_API_VERSION` of (0, 107) at the commit the SDK is pinned to,
-`d80617119dcba404de2ef6acd20aaee185f9deb6` (Trovato 0.107.0).
+Each plugin declares `api_version = "0.108"` in its `.info.toml`, matching the
+`KERNEL_API_VERSION` of (0, 108) at the commit the SDK is pinned to,
+`5e1efba1fd771b693fae688c832d8060007cc6b0` (Trovato 0.108.0).
 <!-- kernel-release:end api -->
 
 That value lives in the manifest, not the compiled `.wasm`, and the kernel reads
@@ -109,15 +109,14 @@ public Trovato repository, where the crate version, the manifests and
 `KERNEL_API_VERSION` agree.)
 
 **Every feature is available.** The importer's two admin screens
-(`/admin/content/conferences`, `/admin/config/importer`) used to 404, and the
+(`/admin/content/ritrovo-importer/conferences`, `/admin/config/ritrovo-importer`) used to 404, and the
 caveat that lived here blamed the kernel: it said `tap-api` was "an export added
 after 0.99". That was wrong on both counts. `tap-api` shipped *in* 0.99.0, and
 the reason those paths 404ed was on this side of the boundary — the entries were
 built with `MenuDefinition`, which leaves `handler_type` at `"page"`, and the
-plugin exported no `tap_api` at all. The kernel routes a request to `tap_api`
-only for an entry whose `handler_type` is `"api"`, so it had nothing to dispatch
-to and correctly served a 404. Both are fixed: the entries are `MenuRoute::api`
-and the plugin serves them. The walkthrough below is what the one-command demo
+plugin exported nothing to answer them, so the kernel correctly served a 404. Both
+are fixed: the entries are `MenuRoute::route`, `tap_page` serves them, and since
+A44 they are at addresses the kernel leaves to the plugin. The walkthrough below is what the one-command demo
 runs unattended, and that was most recently verified end to end against the
 released `0.102.0` kernel on 2026-09-17.
 
@@ -139,6 +138,7 @@ repository: the SDK is a git dependency on the public Trovato repository (see
 cd ritrovo
 cargo build --target wasm32-wasip1 --release
 scripts/assemble-overlay.sh                    # -> overlay/plugins/<name>/
+scripts/build-kernel-plugins.sh                # trovato_semantic, for similar conferences
 
 # 2. Build the kernel from a Trovato checkout you never modify.
 cd ../trovato
@@ -194,8 +194,8 @@ whatever local path it names (`crates/kernel/src/routes/front.rs`, `dispatch`).
 
 Log in as the admin you created and open the importer's two screens:
 
-- `/admin/content/conferences` — what the importer has landed, newest first.
-- `/admin/config/importer` — the importer's own state: last run, which topics
+- `/admin/content/ritrovo-importer/conferences` — what the importer has landed, newest first.
+- `/admin/config/ritrovo-importer` — the importer's own state: last run, which topics
   the next cron cycle takes, how many ETags are cached, how many topic terms
   resolved, and how many jobs are waiting in the queue.
 

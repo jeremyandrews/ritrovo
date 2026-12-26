@@ -56,7 +56,6 @@ mod tests {
 
         let sdk = pin("trovato-sdk");
         let kernel = pin("trovato-kernel");
-        let mcp = pin("trovato-mcp");
         assert!(sdk.is_some(), "trovato-sdk has no pinned rev in Cargo.toml");
         assert!(
             kernel.is_some(),
@@ -65,10 +64,6 @@ mod tests {
         assert_eq!(
             sdk, kernel,
             "trovato-sdk and trovato-kernel pin different Trovato revisions"
-        );
-        assert_eq!(
-            sdk, mcp,
-            "trovato-sdk and trovato-mcp pin different Trovato revisions"
         );
     }
 }

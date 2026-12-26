@@ -1,16 +1,23 @@
 # Ritrovo's JSON API
 
-Read-only, public, JSON. Every response below was captured with `curl` against the demo
-(`scripts/serve-demo.sh`, kernel 0.103.0) on 2026-11-14 and re-checked on Trovato `main`
-`81290cc` on 2026-11-23 (A11), and `scripts/verify-demo.sh` checks each claim on this page
-against a running site. Long arrays are cut where marked.
+Read-only JSON. The list and the search are public. One conference and the topic tree
+are tools of the kernel's tool registry, which answers a signed in member or an API token
+and nobody else. The responses below were captured with `curl` against the demo
+(`scripts/serve-demo.sh`), and `scripts/verify-demo.sh` checks each claim on this page
+against a running site, last on Trovato `main` `5e1efba1` (2026-12-26). Long arrays are cut
+where marked.
 
 | Endpoint | Served by | Why |
 |---|---|---|
 | `GET /api/v1/conferences` | **a gather** (`ritrovo.upcoming_conferences`) behind a URL alias | The kernel already pages, filters and access-checks a gather. The alias, `demo/config/url_alias.47c640fe-….yml`, gives its JSON route the published address. |
-| `GET /api/v1/conferences/{id}` | **plugin** (`ritrovo_importer`, `tap_api`) | A gather has a fixed address and takes arguments as query parameters, and an alias maps one fixed path to another. Neither can carry an id in the path. |
-| `GET /api/v1/topics` | **plugin** (`ritrovo_importer`, `tap_api`) | The kernel returns the topic tags flat with no parents (`/api/category/topics/tags`), or the roots alone. A client would need one request per node to build the tree. |
+| `POST /api/v1/tools/ritrovo_importer_conference_get` | **plugin** (`ritrovo_importer`, `tap_tool`) | A gather has a fixed address and takes arguments as query parameters, and an alias maps one fixed path to another. Neither can carry one conference's id. |
+| `POST /api/v1/tools/ritrovo_importer_topics_list` | **plugin** (`ritrovo_importer`, `tap_tool`) | The kernel returns the topic tags flat with no parents (`/api/v1/category/topics/tags`), or the roots alone. A client would need one request per node to build the tree. |
 | `GET /api/v1/search?q=` | **the kernel** (`crates/kernel/src/routes/api_v1.rs:71`) | Nothing to add. |
+
+**Moved in A44.** The two tools were `GET /api/v1/conferences/{id}` and
+`GET /api/v1/topics`, which answered anyone. The kernel now keeps `/api` for itself and
+serves a plugin's JSON as a tool, so those two addresses are 404 and an anonymous caller
+needs an account and a token. There is no redirect: the kernel's redirects skip `/api`.
 
 There is no write endpoint. Through 0.103 a plugin could write `item` only by raw SQL,
 which skips the kernel's access checks, revisions and taps. On the pinned kernel a
@@ -22,21 +29,22 @@ buildable and not built (`docs/ritrovo/STATUS.md`, 38.5).
 **Live, published conferences only.** For the list and search, the kernel decides: a
 gather and a search run against the Live stage and pass every row through the item
 access taps (`ritrovo_access`'s `tap_item_access`), whatever stage is asked for. The
-detail endpoint selects only Live, published rows itself (`plugins/ritrovo_importer/src/api.rs`,
+two tools refuse an anonymous caller with 401, and to anyone else the conference tool
+serves only Live, published rows (`plugins/ritrovo_importer/src/api.rs`,
 `CONFERENCE_SQL`). Checked on the demo by `verify-demo.sh`:
 
 - an upcoming Incoming conference appears on no page of `/api/v1/conferences`;
-- `/api/v1/conferences?stage=<Incoming uuid>` returns `"total":0` to an anonymous caller;
-- `/api/v1/conferences/{that id}` is 404, the same answer as for an id that does not exist;
+- `/api/v1/conferences?stage=<Incoming uuid>` answers an anonymous caller from Live;
+- `ritrovo_importer_conference_get` with that id is 404 `not_found`, the same answer as for an id that does not exist;
 - a search for that conference's own title does not return it.
 
 **No editor's notes.** On the list, `ritrovo_access`'s `tap_field_access` removes
-`field_editor_notes` from every row for anyone but an editor. The detail endpoint copies
+`field_editor_notes` from every row for anyone but an editor. The conference tool copies
 out an allowlist of public fields (`PUBLIC_FIELDS`), so it never selects the notes, and a
 field added to the type later stays private until it is listed.
 
 > **The kernel's ad-hoc query route no longer leaks them.** Through 0.103,
-> `POST /api/gather/query` answered anonymous callers and did not field-filter a
+> `POST /api/v1/gather/query` answered anonymous callers and did not field-filter a
 > definition that selected the whole `fields` column, so editors' notes were readable
 > there (`G-ADHOC-GATHER-BYPASSES-FIELD-ACCESS`). On the pinned kernel it needs
 > `administer site` and answers an anonymous caller 401. `verify-demo.sh` asserts that
@@ -50,7 +58,7 @@ the same gather `/conferences` renders, so the page and the API always agree.
 | Parameter | Example | Meaning |
 |---|---|---|
 | `page` | `page=2` | 1-based. |
-| `fields.field_topics` | `fields.field_topics=5a4988ec-…` | A topic **tag uuid** (see `/api/v1/topics`). Matches the topic and every topic under it. |
+| `fields.field_topics` | `fields.field_topics=5a4988ec-…` | A topic **tag uuid** (see `ritrovo_importer_topics_list`). Matches the topic and every topic under it. |
 | `fields.field_country` | `fields.field_country=Germany` | Exact match on the stored value. |
 | `fields.field_online` | `fields.field_online=true` | `true` or `false`, parsed as JSON. |
 | `fields.field_language` | `fields.field_language=it` | ISO 639-1 code of the language the conference is held in. |
@@ -139,14 +147,30 @@ through `/conferences/submit` or saved through the kernel's edit form stores `"1
 `"0"` instead (`G-FRONTEND-ITEM-FORM-STORES-EVERY-FIELD-AS-A-STRING`), and
 `fields.field_online=true` does not match those.
 
-## `GET /api/v1/conferences/{id}`
+## Calling a tool
 
-One Live, published conference, upcoming or past. 404 for anything else: an unknown id,
-a malformed one, an item that is not a conference, or a conference on any other stage.
-The answer does not say which.
+`POST /api/v1/tools/{name}` with the tool's input as a JSON object. The caller is one of:
+
+- **an API token**, `Authorization: Bearer <token>`. A token with the `content:read` scope
+  is enough (see below). This is the way for a program;
+- **a signed in session**, with its CSRF token in `X-CSRF-Token`. This is the way for a
+  script on the site's own pages;
+- **an MCP client**, which lists the same tools at `/mcp` (`docs/AI.md`).
+
+Both tools need `access content`, which every member holds. An anonymous call is 401.
+`GET /api/v1/tools` lists every tool the caller may use, with its input and output
+schemas. An input the schema does not allow is refused with 422.
+
+## `ritrovo_importer_conference_get`
+
+Input `{"id": "<uuid>"}`. One Live, published conference, upcoming or past. 404 for
+anything else: an unknown id, a malformed one, an item that is not a conference, or a
+conference on any other stage. The answer does not say which.
 
 ```console
-$ curl -s http://localhost:3000/api/v1/conferences/031e0e55-59d2-4f4c-a2e2-81c50bce5b62
+$ curl -s -X POST http://localhost:3000/api/v1/tools/ritrovo_importer_conference_get \
+    -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d '{"id":"031e0e55-59d2-4f4c-a2e2-81c50bce5b62"}'
 ```
 ```json
 {
@@ -181,24 +205,28 @@ $ curl -s http://localhost:3000/api/v1/conferences/031e0e55-59d2-4f4c-a2e2-81c50
 }
 ```
 
-```console
-$ curl -s -i http://localhost:3000/api/v1/conferences/00000000-0000-0000-0000-00000000dead
-HTTP/1.1 404 Not Found
-{"error":"not found"}
+An id that nothing public has:
+
 ```
+HTTP/1.1 404 Not Found
+{"code":"not_found","message":"not found","request_id":"…"}
+```
+
+`request_id` is new on every refusal and names the request, not the conference.
 
 The fields are the public ones only: dates, place, `field_online`, `field_language`, the
 three URLs and the CFP close date, the description as Editor.js blocks, and topic and
 speaker uuids. `translations` lists the languages with a translation, each readable at
 `/{lang}/item/{id}`.
 
-## `GET /api/v1/topics`
+## `ritrovo_importer_topics_list`
 
-The topic taxonomy as a tree. `total` counts distinct tags. A tag the hierarchy gives two
+Input `{}`. The topic taxonomy as a tree. `total` counts distinct tags. A tag the hierarchy gives two
 parents appears under each. `url` is the topic's listing page.
 
 ```console
-$ curl -s http://localhost:3000/api/v1/topics
+$ curl -s -X POST http://localhost:3000/api/v1/tools/ritrovo_importer_topics_list \
+    -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d '{}'
 ```
 ```json
 {
@@ -259,19 +287,22 @@ $ curl -s 'http://localhost:3000/api/v1/search?q=Codemotion'
 
 ## Authentication and tokens
 
-None is needed: everything above is public. A signed-in session cookie makes the
+The list and the search need none. The two tools need a session or a token. A signed-in session cookie makes the
 **kernel's** endpoints answer for that user: on the demo, `editor_alice` sees
 `field_editor_notes` in `/api/v1/conferences` and gets Incoming conferences from
-`?stage=0193a5a0-0000-7000-8000-000000000002`, as the editorial roles allow. The two plugin
-endpoints answer the same for everyone: Live only, public fields only.
+`?stage=0193a5a0-0000-7000-8000-000000000002`, as the editorial roles allow. The two
+tools answer the same for every caller they answer: Live only, public fields only.
 
 The kernel issues API tokens to signed-in users: `POST /api/v1/tokens` with a JSON body
-`{"name": "…"}` and the session's CSRF token in `X-CSRF-Token` answers
-`201 {"id","name","token","expires_at"}`. `GET /api/v1/tokens` lists them and
+`{"name": "…", "scopes": ["content:read"], "expires_in_days": 30}` and the session's CSRF token in `X-CSRF-Token` answers
+`201 {"id","name","token","expires_at"}`. All three are
+required: at least one scope (`content:read` reads everything on this page) and 1 to 365
+days. Signed in, `/user/tokens` does the same from
+a form. `GET /api/v1/tokens` lists them and
 `DELETE /api/v1/tokens/{id}` revokes one. The CSRF token is single-use, so read a fresh one
 before the revoke. A token authenticates a request on its own:
-`Authorization: Bearer <token>` makes the request the token owner's, with no session.
-`verify-demo.sh` gets 200 from `GET /api/v1/tokens` with a token and 401 with none or a
+`Authorization: Bearer <token>` makes the request the token owner's, within its scopes and
+with no session. Managing tokens takes a `full` one. `verify-demo.sh` gets 200 from `GET /api/v1/tokens` with a token and 401 with none or a
 forged one. Through 0.103 every bearer was refused (`G-API-TOKENS-NEVER-AUTHENTICATE`,
 fixed). An invalid or revoked token is still a 401, so do not send a stale one to a
 public endpoint.
@@ -285,7 +316,7 @@ window is fixed at a minute. The count is **not** fixed, though the brief assume
 an operator can set it for the whole site with `TROVATO_RATE_LIMIT_API=<n>` in the
 environment or `rate_limit.api` in site configuration, the environment winning
 (`rate_limit.rs:248-292`, line numbers at 0.103.0). On the pinned kernel a limit can also
-be set per role, `TROVATO_RATE_LIMIT_API__ANONYMOUS_USER=<n>` and the like
+be set per role, `TROVATO_RATE_LIMIT_API__ANONYMOUS=<n>` and the like
 (`crates/kernel/src/middleware/rate_limit.rs:210`, `:403-421`), so the brief's 60 for
 anonymous and 300 for authenticated clients can be expressed. The demo does not set it:
 buildable, not built (`docs/ritrovo/STATUS.md`, 38.6). Over the limit:
@@ -303,18 +334,19 @@ content-type: application/json
 
 ## OpenAPI
 
-`/api/v1/openapi.json` is generated from the served routes (Trovato `226fa5d`,
-`3b86b5a`) and lists the two plugin routes, `/api/v1/conferences/{id}` and
-`/api/v1/topics`, which `verify-demo.sh` asserts. It does not list the alias
-`/api/v1/conferences`, whose parameters are a gather's, and it says nothing about stages or
-field access. This page is the reference. Through 0.103 the document was a hand-written
-list (`G-OPENAPI-IS-A-STATIC-LIST`, fixed).
+`/api/v1/openapi.json` is generated from the kernel's served routes (Trovato `226fa5d`,
+`3b86b5a`). It describes `/api/v1/tools` and `/api/v1/tools/{name}`, not each tool: the
+schemas of Ritrovo's two are in `GET /api/v1/tools`, which `verify-demo.sh` asserts lists
+them to a member. The alias `/api/v1/conferences`, whose parameters are a gather's, is in
+neither, and neither says anything about stages or field access. This page is the reference.
 
 ## Errors
 
 | Status | Body | When |
 |---|---|---|
-| 404 | `{"error":"not found"}` | `/api/v1/conferences/{id}` for anything but a Live, published conference. |
+| 404 | `{"code":"not_found","message":"not found",…}` | `ritrovo_importer_conference_get` for anything but a Live, published conference. |
+| 401 | `{"code":"unauthorized",…}` | A tool called with neither a session nor a token. |
+| 422 | `{"code":…,"message":…,…}` | A tool's input its schema refuses, such as no `id`. |
 | 401 | `{"code":"unauthorized","message":"Invalid or expired API token",…}` | An `Authorization: Bearer` header with a token that is not live. |
 | 429 | `{"code":"rate_limited","message":…,"request_id":…}` | Over the `api` bucket. |
 | 500 | `{"code":"internal_error",…}` | The kernel's answer to a gather it cannot find (`G-UNKNOWN-GATHER-IS-A-500`). Not reachable through the addresses on this page. |

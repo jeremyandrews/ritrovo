@@ -24,7 +24,8 @@
 # reads the same Live stage `access content` does, so it shows a visitor
 # nothing they could not already open.
 id: 00000000-0000-0000-0000-000000000001
-name: anonymous user
+machine_name: anonymous
+label: anonymous user
 created: "2026-01-01T00:00:00Z"
 permissions:
 - access content

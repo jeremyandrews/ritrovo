@@ -65,7 +65,7 @@ fn tap_perm_declares_the_editorial_permissions() {
             PLUGIN,
             "tap_perm",
             "{}",
-            UserContext::background(),
+            host::background(&pool).await,
             host::offline_client(),
         )
         .await;
@@ -143,7 +143,10 @@ fn incoming_and_curated_conferences_are_gated_by_permission() {
                     language: None,
                     log: None,
                 },
-                &UserContext::background(),
+                &trovato_kernel::tap::UserContext::administrator(
+                    host::any_user(&pool).await,
+                    vec![],
+                ),
             )
             .await
             .unwrap();
@@ -515,14 +518,14 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
 
         // A role that is everything a publisher used to be on this screen
         // except the kernel's publish permission.
-        let role = "ritrovo-test-deleter";
-        sqlx::query("DELETE FROM roles WHERE name = $1")
+        let role = "ritrovo_test_deleter";
+        sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
             .execute(&pool)
             .await
             .unwrap();
         let role_id = uuid::Uuid::now_v7();
-        sqlx::query("INSERT INTO roles (id, name) VALUES ($1, $2)")
+        sqlx::query("INSERT INTO roles (id, machine_name, name) VALUES ($1, $2, $2)")
             .bind(role_id)
             .bind(role)
             .execute(&pool)
@@ -557,7 +560,10 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
             let app = &app;
             async move {
                 let queue = app
-                    .get("/admin/content/editorial?stage=curated", &cookies)
+                    .get(
+                        "/admin/content/ritrovo-access/editorial?stage=curated",
+                        &cookies,
+                    )
                     .await;
                 assert_eq!(queue.status, 200, "{}", queue.body);
                 let body = format!(
@@ -565,8 +571,12 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
                     csrf(&queue.body),
                     curated.id
                 );
-                app.post_form("/admin/content/editorial?stage=curated", &body, &cookies)
-                    .await
+                app.post_form(
+                    "/admin/content/ritrovo-access/editorial?stage=curated",
+                    &body,
+                    &cookies,
+                )
+                .await
             }
         };
 
@@ -593,7 +603,7 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
             published.body
         );
 
-        sqlx::query("DELETE FROM roles WHERE name = $1")
+        sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
             .execute(&pool)
             .await
@@ -1627,7 +1637,7 @@ fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
                     PLUGIN,
                     "tap_cron",
                     &serde_json::json!({"timestamp": host::now()}).to_string(),
-                    UserContext::background(),
+                    host::background(&pool).await,
                     host::offline_client(),
                 )
                 .await,
@@ -1677,7 +1687,7 @@ fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
     });
 }
 
-/// The titles `/api/search` answered, in order.
+/// The titles `/api/v1/search` answered, in order.
 fn search_titles(body: &str) -> Vec<String> {
     let value = host::json(body);
     value["data"]
@@ -1743,17 +1753,19 @@ fn the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s() {
         assert_eq!(page.status, 200, "{}", page.body);
         let bar = admin_bar(&page.body);
         assert!(
-            bar.contains(r#"href="/admin/content/editorial""#)
+            bar.contains(r#"href="/admin/content/ritrovo-access/editorial""#)
                 && bar.contains(">Editorial queue</a>"),
             "an editor's admin bar has no Editorial queue: {bar}"
         );
-        let queue = app.get("/admin/content/editorial", &editor).await;
+        let queue = app
+            .get("/admin/content/ritrovo-access/editorial", &editor)
+            .await;
         assert_eq!(queue.status, 200, "{}", queue.body);
 
         let page = app.get("/search?q=wombat", &member).await;
         assert_eq!(page.status, 200, "{}", page.body);
         assert!(
-            !admin_bar(&page.body).contains("/admin/content/editorial"),
+            !admin_bar(&page.body).contains("/admin/content/ritrovo-access/editorial"),
             "a member's page offers the editorial queue"
         );
 
@@ -2252,7 +2264,7 @@ async fn editorial_move(
     to: &str,
     id: uuid::Uuid,
 ) -> String {
-    let path = format!("/admin/content/editorial?stage={from}");
+    let path = format!("/admin/content/ritrovo-access/editorial?stage={from}");
     let screen = app.get(&path, cookies).await;
     assert_eq!(screen.status, 200, "{}", screen.body);
     let body = format!(
@@ -2483,7 +2495,7 @@ fn the_roles_grant_ai_to_members_usage_to_editors_and_nothing_to_visitors() {
         }
         let anonymous: Vec<String> = sqlx::query_scalar(
             "SELECT rp.permission FROM role_permissions rp JOIN roles r ON r.id = rp.role_id \
-             WHERE r.name = 'anonymous user'",
+             WHERE r.machine_name = 'anonymous'",
         )
         .fetch_all(&pool)
         .await
@@ -2855,7 +2867,7 @@ fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
                     language: None,
                     log: None,
                 },
-                &UserContext::background(),
+                &host::background(&pool).await,
             )
             .await
             .unwrap();
@@ -3061,7 +3073,6 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
             let provider = providers.resolve_provider(op, None).await.unwrap();
             resolved.push((op, provider.is_some()));
         }
-        let embedding_model = providers.embedding_model().await;
 
         let probe = "no-provider probe 7e2a41";
         let (member, token) = member_session(app).await;
@@ -3094,10 +3105,6 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
                 "the shipped configuration resolves a {op:?} provider with no key set"
             );
         }
-        assert_eq!(
-            embedding_model, None,
-            "an embedding backfill would be queued against the shipped providers"
-        );
         assert_ne!(chat.status, 500, "{}", chat.body);
         assert_ne!(
             chat.status, 200,
@@ -3113,23 +3120,23 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
     });
 }
 
-/// The kernel queues an embedding job on every save of an item with text,
-/// whether or not any embedding provider is usable, so with Ritrovo's providers
-/// switched off each save still leaves a job that the drain discards without
-/// embedding anything. Pins
-/// `FRICTION.md`, `G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`
-/// (`crates/kernel/src/content/item_service.rs:1863-1893` checks only that a
-/// provider service and a vector store exist): when the kernel stops queuing
-/// a job it has no provider for, this fails, and the entry changes with it.
+/// A save queues no embedding job on a site without `trovato_semantic`.
+///
+/// Until Trovato 0.108 the kernel itself queued one on every save of an item
+/// with text, whether or not a provider was usable, and this test pinned that
+/// (`FRICTION.md`, `G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`). The embedding code
+/// is now that optional plugin's, which these suites do not load, so nothing at
+/// all may queue here. With the plugin on, as in the demo, a save queues one
+/// job, and the worker drops it when no provider is configured.
 #[test]
-fn the_kernel_queues_an_embed_job_on_save_with_no_usable_provider() {
+fn a_save_queues_no_embed_job_without_the_semantic_plugin() {
     serial(async {
         ai::unset_keys();
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
         host::import_demo_config(&pool).await;
         let app = host::app().await;
-        assert_eq!(app.state.ai_providers().embedding_model().await, None);
+        assert!(!app.state.is_plugin_enabled("trovato_semantic"));
 
         let item = app
             .state
@@ -3144,34 +3151,30 @@ fn the_kernel_queues_an_embed_job_on_save_with_no_usable_provider() {
                     sticky: None,
                     fields: Some(serde_json::json!({
                         "field_start_date": "2027-10-01",
+                        "field_end_date": "2027-10-02",
                         "field_description": "A probe for the embedding queue.",
                     })),
                     stage_id: None,
                     language: None,
                     log: None,
                 },
-                &UserContext::background(),
+                &host::background(&pool).await,
             )
             .await
             .unwrap();
 
-        let queued: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM plugin_queue \
-              WHERE plugin_name = '__kernel_embed' AND payload->>'item_id' = $1",
-        )
-        .bind(item.id.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let queued: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM plugin_queue WHERE payload->>'item_id' = $1")
+                .bind(item.id.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
 
-        sqlx::query(
-            "DELETE FROM plugin_queue \
-              WHERE plugin_name = '__kernel_embed' AND payload->>'item_id' = $1",
-        )
-        .bind(item.id.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("DELETE FROM plugin_queue WHERE payload->>'item_id' = $1")
+            .bind(item.id.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("DELETE FROM item WHERE id = $1")
             .bind(item.id)
             .execute(&pool)
@@ -3188,11 +3191,7 @@ fn the_kernel_queues_an_embed_job_on_save_with_no_usable_provider() {
         .unwrap();
         assert_eq!(leftover, 0, "the test left rows behind");
 
-        assert_eq!(
-            queued, 1,
-            "the kernel no longer queues an embed job with no usable provider: \
-             G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER is fixed, update FRICTION.md"
-        );
+        assert_eq!(queued, 0, "a save queued a job for the item");
     });
 }
 
@@ -3661,9 +3660,7 @@ fn the_search_ai_stages_read_the_model_s_text_past_a_thinking_block() {
 /// its own so the kernel's relevance order stands, and the Postgres it runs on
 /// has pgvector, so the kernel made its embedding table. With no embedding it
 /// can reach, which is CI and every keyless install, the page answers 200 with
-/// no rows and no error. The ranking itself needs a live embedding provider:
-/// the kernel refuses a loopback one on this path and its scripted provider
-/// serves no embeddings (`FRICTION.md`, `G-EMBEDDINGS-HAVE-NO-TEST-PROVIDER`).
+/// no rows and no error. The ranking itself is `ritrovo_similar_host.rs`'s.
 #[test]
 fn similar_conferences_ranks_live_conferences_by_q_and_is_empty_without_embeddings() {
     serial(async {
@@ -3849,69 +3846,51 @@ fn the_chat_context_carries_live_conferences_and_never_an_incoming_or_curated_on
 // The kernel's MCP server over Ritrovo (A9b, 31.10)
 // ===========================================================================
 //
-// `trovato-mcp` at the pinned rev, served in process on one end of a byte pipe
-// exactly as its binary serves it on STDIO, with an MCP client's raw JSON-RPC
-// on the other end. Each session is opened with a real API token, resolved the
-// way the binary resolves `--token`.
+// The site's own `/mcp`, over the router the rest of this suite requests pages
+// from, with an MCP client's raw JSON-RPC in each POST and an API token in its
+// `Authorization` header.
 
 mod mcp {
-    use rmcp::ServiceExt;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use super::host;
 
-    /// An MCP session for one raw API token, over an in-process pipe.
+    /// A protocol revision with sessions, which this client keeps.
+    const PROTOCOL: &str = "2025-11-25";
+
+    /// An MCP session for one raw API token.
     pub struct Session {
-        write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
-        read: BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        app: &'static host::App,
+        token: String,
+        id: String,
         next_id: u64,
     }
 
     impl Session {
-        /// Resolve the token as `trovato-mcp --token` does and serve a session
-        /// for its user, or the resolver's refusal.
-        pub async fn open(state: &trovato_kernel::AppState, raw: &str) -> Result<Self, String> {
-            let user = trovato_mcp::auth::resolve_token(state, raw)
-                .await
-                .map_err(|e| e.to_string())?;
-            let ctx = trovato_mcp::auth::build_user_context(state, &user)
-                .await
-                .map_err(|e| e.to_string())?;
-            let server =
-                trovato_mcp::server::TrovatoMcpServer::new(state.clone(), raw.to_string(), ctx);
-            let (client_end, server_end) = tokio::io::duplex(1024 * 1024);
-            let (server_read, server_write) = tokio::io::split(server_end);
-            tokio::spawn(async move {
-                if let Ok(running) = server.serve((server_read, server_write)).await {
-                    let _ = running.waiting().await;
+        /// Initialize a session with `raw`, or the status that refused it.
+        pub async fn open(app: &'static host::App, raw: &str) -> Result<Self, u16> {
+            let initialize = serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": PROTOCOL,
+                    "capabilities": {},
+                    "clientInfo": {"name": "ritrovo-host-test", "version": "0"}
                 }
             });
-            let (read, write) = tokio::io::split(client_end);
-            let mut session = Self {
-                write,
-                read: BufReader::new(read),
-                next_id: 1,
+            let (status, headers, body) = app.send_raw(request(raw, None, &initialize)).await;
+            if status != 200 {
+                return Err(status);
+            }
+            assert!(message_of(&body).get("result").is_some(), "{body}");
+            let session = Self {
+                app,
+                token: raw.to_string(),
+                id: headers["mcp-session-id"].to_str().unwrap().to_string(),
+                next_id: 2,
             };
-            let init = session
-                .request(
-                    "initialize",
-                    serde_json::json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "ritrovo-host-test", "version": "0"}
-                    }),
-                )
-                .await;
-            assert!(init.get("result").is_some(), "initialize: {init}");
-            session
-                .send(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
-                .await;
+            let ready =
+                serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+            let (status, _, body) = app.send_raw(request(raw, Some(&session.id), &ready)).await;
+            assert_eq!(status, 202, "{body}");
             Ok(session)
-        }
-
-        async fn send(&mut self, message: serde_json::Value) {
-            let mut line = serde_json::to_vec(&message).unwrap();
-            line.push(b'\n');
-            self.write.write_all(&line).await.unwrap();
-            self.write.flush().await.unwrap();
         }
 
         /// One JSON-RPC request and its response.
@@ -3922,22 +3901,16 @@ mod mcp {
         ) -> serde_json::Value {
             let id = self.next_id;
             self.next_id += 1;
-            self.send(
-                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
-            )
-            .await;
-            loop {
-                let mut line = String::new();
-                let n = self.read.read_line(&mut line).await.unwrap();
-                assert!(
-                    n > 0,
-                    "the server closed the pipe before answering {method}"
-                );
-                let message: serde_json::Value = serde_json::from_str(&line).unwrap();
-                if message.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
-                    return message;
-                }
-            }
+            let message =
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let (status, _, body) = self
+                .app
+                .send_raw(request(&self.token, Some(&self.id), &message))
+                .await;
+            assert_eq!(status, 200, "{method}: {body}");
+            let answer = message_of(&body);
+            assert_eq!(answer["id"], id, "{answer}");
+            answer
         }
 
         /// `tools/call`, returning the whole response.
@@ -3953,29 +3926,84 @@ mod mcp {
             .await
         }
     }
+
+    fn request(
+        token: &str,
+        session: Option<&str>,
+        message: &serde_json::Value,
+    ) -> axum::http::Request<axum::body::Body> {
+        let mut request = axum::http::Request::post("/mcp")
+            .header("host", "localhost")
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(session) = session {
+            request = request
+                .header("mcp-session-id", session)
+                .header("mcp-protocol-version", PROTOCOL);
+        }
+        request
+            .body(axum::body::Body::from(message.to_string()))
+            .unwrap()
+    }
+
+    /// The JSON-RPC answer in a body that is plain JSON or an event stream.
+    fn message_of(body: &str) -> serde_json::Value {
+        if let Ok(value) = serde_json::from_str(body) {
+            return value;
+        }
+        body.lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+            .find(|v| v.get("result").is_some() || v.get("error").is_some())
+            .unwrap_or_else(|| panic!("no JSON-RPC answer in {body:?}"))
+    }
 }
 
-/// A raw API token for `user`, as `/api/v1/tokens` issues one.
+/// A raw API token for `user` that may do what the user may, as
+/// `/api/v1/tokens` issues one.
 async fn api_token(pool: &sqlx::PgPool, user: uuid::Uuid) -> String {
-    let (_, raw) =
-        trovato_kernel::models::api_token::ApiToken::create(pool, user, "mcp host test", None)
-            .await
-            .unwrap();
+    let (_, raw) = trovato_kernel::models::api_token::ApiToken::create(
+        pool,
+        user,
+        "mcp host test",
+        &trovato_kernel::auth_scope::TokenGrant::full(),
+    )
+    .await
+    .unwrap();
     raw
+}
+
+/// Remove members this test made. Their tokens go with them.
+async fn remove_members(pool: &sqlx::PgPool, members: &[uuid::Uuid]) {
+    sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+        .bind(members)
+        .execute(pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM users WHERE id = ANY($1)) \
+              + (SELECT COUNT(*) FROM api_tokens WHERE user_id = ANY($1))",
+    )
+    .bind(members)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0, "the test left members or tokens behind");
 }
 
 /// An editor's token lists conference content and reads a Curated conference;
 /// a member's token lists the Live conference and cannot read the Curated one;
 /// a token that is not one is refused before any session exists.
 #[test]
-fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token() {
+fn the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token() {
     serial(async {
         let (app, pool, _recorder) = ai_app().await;
         let [live, _incoming, curated] = wombat_conferences(&pool).await;
         let (_, editor) = app.login_as_new_member(&["editor"]).await;
         let (_, member) = app.login_as_new_member(&[]).await;
 
-        let mut as_editor = mcp::Session::open(&app.state, &api_token(&pool, editor).await)
+        let mut as_editor = mcp::Session::open(app, &api_token(&pool, editor).await)
             .await
             .unwrap();
         let tools = as_editor.request("tools/list", serde_json::json!({})).await;
@@ -3989,7 +4017,10 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
         // The tools are the kernel's tool registry since Trovato `d22d9158`
         // (B419ab), named noun first; `b3b2c0c2` (B419b) added `proposal_get`,
         // and the registry carries the stage tools of `2a2a32f6` (B429), of
-        // which an editor's token lists `stage_list`.
+        // which an editor's token lists `stage_list`. The rest of the item
+        // operations are the last part of the registry (`41f3d0ca`, B419h),
+        // with `oauth_consent_revoke` (`7adc89e4`) and `theme_images_set`
+        // (`ff0980e2`) after it. `ritrovo_access` declares none of its own.
         assert_eq!(
             names,
             [
@@ -3997,14 +4028,20 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
                 "category_list_tags",
                 "content_type_list",
                 "gather_run",
+                "item_bulk",
+                "item_clone",
                 "item_create",
                 "item_delete",
                 "item_get",
                 "item_list",
+                "item_revert",
+                "item_revision_delete",
                 "item_update",
+                "oauth_consent_revoke",
                 "proposal_get",
                 "search_query",
                 "stage_list",
+                "theme_images_set",
             ]
         );
 
@@ -4041,7 +4078,7 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
             "an editor could not read a Curated conference: {editor_reads}"
         );
 
-        let mut as_member = mcp::Session::open(&app.state, &api_token(&pool, member).await)
+        let mut as_member = mcp::Session::open(app, &api_token(&pool, member).await)
             .await
             .unwrap();
         let member_reads_live = as_member
@@ -4072,11 +4109,14 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
         );
 
         for bad in ["", "not-a-token", &"0".repeat(64)] {
-            assert!(
-                mcp::Session::open(&app.state, bad).await.is_err(),
-                "the token {bad:?} opened a session"
+            assert_eq!(
+                mcp::Session::open(app, bad).await.err(),
+                Some(401),
+                "the token {bad:?} was not refused"
             );
         }
+
+        remove_members(&pool, &[editor, member]).await;
     });
 }
 
@@ -4086,11 +4126,11 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
 /// (FRICTION.md, G-MCP-RUN-GATHER-REFUSES-DOTTED-QUERY-IDS). When this fails,
 /// the kernel has fixed it: run `ritrovo.upcoming_conferences` here instead.
 #[test]
-fn trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot() {
+fn the_site_s_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot() {
     serial(async {
         let (app, pool, _recorder) = ai_app().await;
         let (_, editor) = app.login_as_new_member(&["editor"]).await;
-        let mut session = mcp::Session::open(&app.state, &api_token(&pool, editor).await)
+        let mut session = mcp::Session::open(app, &api_token(&pool, editor).await)
             .await
             .unwrap();
         let ran = session
@@ -4106,6 +4146,8 @@ fn trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot(
                 .is_some_and(|m| m.contains("invalid query_id")),
             "{ran}"
         );
+
+        remove_members(&pool, &[editor]).await;
     });
 }
 

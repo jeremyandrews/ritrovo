@@ -101,7 +101,7 @@ done
 echo "    up"
 
 if [ "$WAIT" = "1" ]; then
-    # ritrovo_importer's tap_install fetches every confs.tech topic/year file from
+    # ritrovo_importer's tap_install, run by the bootstrap, fetches every confs.tech topic/year file from
     # 2015 to now and queues a batch each; the cron service drains them. This is
     # the slow part of the demo, and the site is already browsable while it runs —
     # it just has fewer conferences in it than it will have.
@@ -226,8 +226,8 @@ Ritrovo is serving on $BASE
   $BASE/cfps                    open calls for papers
   $BASE/it/conferenze           the same listing in Italian
   $BASE/search?q=rust           search
-  $BASE/admin/content/conferences   what the importer has landed
-  $BASE/admin/config/importer       the importer's own state
+  $BASE/admin/content/ritrovo-importer/conferences   what the importer has landed
+  $BASE/admin/config/ritrovo-importer               the importer's own state
 
   log in as ${DEMO_ADMIN_USER:-admin} / ${DEMO_ADMIN_PASSWORD:-ritrovo-demo-password}
 

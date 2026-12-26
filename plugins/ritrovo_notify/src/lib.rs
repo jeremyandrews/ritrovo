@@ -7,7 +7,7 @@
 //! | tap | what it does | where |
 //! |---|---|---|
 //! | [`tap_perm`] | `manage own subscriptions`, the one permission | here |
-//! | [`tap_menu`] + [`tap_api`] | the member's list, subscribe, unsubscribe, the delivery preference | `subscriptions` |
+//! | [`tap_menu`] + [`tap_page`] | the member's list, subscribe, unsubscribe, the delivery preference | `subscriptions` |
 //! | [`tap_item_view`] | the toggle on a conference page, the My Subscriptions tile on the front page | `view` |
 //! | [`tap_comment_insert`] | one queued notice per subscriber but the commenter | `notices` |
 //! | [`tap_queue_info`] + [`tap_queue_worker`] | mail the notice now, or store it for the digest | `notices` |
@@ -19,7 +19,7 @@
 //! plugin was emptied for at 0.102, when its menu entry 404ed and its button did
 //! nothing. One permission is declared, not the two `README.md` once listed:
 //! `administer notifications` would gate a settings screen that does not exist.
-//! Every menu entry is a `MenuRoute::api` whose callback [`tap_api`] serves,
+//! Every menu entry is a `MenuRoute::route` whose callback [`tap_page`] serves,
 //! asserted by a unit test below rather than by reading. `tap_item_update` is
 //! not declared: its producer, the importer firing a tap when it changes a
 //! conference, is still blocked on the kernel (STATUS P9).
@@ -38,7 +38,7 @@ pub const PLUGIN_NAME: &str = "ritrovo_notify";
 /// The permission every route here is gated on.
 ///
 /// This plugin's own, declared by [`tap_perm`] and granted to the
-/// `authenticated user` role in `demo/config`, so every signed-in member holds
+/// `authenticated` role in `demo/config`, so every signed-in member holds
 /// it and no anonymous visitor does. The kernel checks it before dispatch, so
 /// an anonymous request never reaches this module — and, because the kernel
 /// filters the menu it renders to what the viewer may open, an anonymous
@@ -80,15 +80,15 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", subscriptions::PATH_LIST, "subscriptions_show")
+        MenuRoute::route("GET", subscriptions::PATH_LIST, "subscriptions_show")
             .title("Your subscriptions")
             .permission(MEMBER)
             .parent("/user")
             .weight(15)
             .visible(),
-        MenuRoute::api("POST", subscriptions::PATH_SUBSCRIBE, "subscribe").permission(MEMBER),
-        MenuRoute::api("POST", subscriptions::PATH_UNSUBSCRIBE, "unsubscribe").permission(MEMBER),
-        MenuRoute::api("POST", subscriptions::PATH_PREFERENCE, "preference").permission(MEMBER),
+        MenuRoute::route("POST", subscriptions::PATH_SUBSCRIBE, "subscribe").permission(MEMBER),
+        MenuRoute::route("POST", subscriptions::PATH_UNSUBSCRIBE, "unsubscribe").permission(MEMBER),
+        MenuRoute::route("POST", subscriptions::PATH_PREFERENCE, "preference").permission(MEMBER),
     ]
 }
 
@@ -97,7 +97,7 @@ pub fn tap_menu() -> Vec<MenuRoute> {
 /// Routed on `callback` rather than on the path, which is what the kernel hands
 /// over and what lets one path carry two methods.
 #[plugin_tap]
-pub fn tap_api(request: ApiRequest) -> ApiResponse {
+pub fn tap_page(request: ApiRequest) -> ApiResponse {
     match request.callback.as_str() {
         "subscriptions_show" => subscriptions::show(&request),
         "subscribe" => subscriptions::subscribe(&request),
@@ -173,11 +173,11 @@ mod tests {
 
     #[test]
     fn every_route_is_reachable() {
-        // A menu entry whose `handler_type` is not "api", or which names no
+        // A menu entry whose `handler_type` is not "route", or which names no
         // callback, is a path that 404s and a handler that is dead code. This
         // plugin was emptied for shipping exactly that.
         for route in routes() {
-            assert_eq!(route.handler_type, "api", "{}", route.path);
+            assert_eq!(route.handler_type, "route", "{}", route.path);
             assert!(!route.callback.is_empty(), "{}", route.path);
         }
     }
@@ -188,7 +188,7 @@ mod tests {
             let request =
                 ApiRequest::new(&route.callback, &route.method, &route.path, NIL_UUID, true);
             assert_ne!(
-                __inner_tap_api(request).status,
+                __inner_tap_page(request).status,
                 404,
                 "{} dispatches to nothing",
                 route.callback
@@ -199,13 +199,13 @@ mod tests {
     #[test]
     fn an_unknown_callback_is_a_404() {
         let request = ApiRequest::new("no_such_thing", "GET", "/x", NIL_UUID, true);
-        assert_eq!(__inner_tap_api(request).status, 404);
+        assert_eq!(__inner_tap_page(request).status, 404);
     }
 
     #[test]
     fn every_route_is_gated_on_the_members_permission() {
         // An ungated route here would be a page a stranger could post to. The
-        // kernel treats an empty permission as public, and `MenuRoute::api`
+        // kernel treats an empty permission as public, and `MenuRoute::route`
         // defaults to empty, so forgetting one is silent without this.
         for route in routes() {
             assert_eq!(route.permission, MEMBER, "{} is ungated", route.path);
