@@ -210,7 +210,8 @@ at the end of the findings: `G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`
 `G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH` (Low) and
 `G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE` (Low, fixed since at Trovato
 `d8061711`, B394, Ritrovo's pin). At that pin `G-AI-FIELD-RULES-NEVER-LOAD` is
-fixed as well (`6e0d11ee`, B374).
+fixed as well (`6e0d11ee`, B374), and one more entry is new there:
+`G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES` (Medium).
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -3774,3 +3775,39 @@ template to get that check green, since that would hide this finding.
 **Recommendation.** Serve the plugin's listing at the path its entry names (a
 route, or the gather with that alias), or drop the entry; and keep an entry with
 no page behind it out of `menus_by_parent`.
+
+### G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES: **[Medium, NEW]** a plugin route at a fixed path under `/user` answers the kernel's 404, because the kernel's `/user/{id}` now matches it first
+
+Found in A12c at Trovato `d8061711`. `ritrovo_forms` declares its profile page
+with `tap_menu` at the fixed path `/user/bio` (`plugins/ritrovo_forms/src/profile.rs:37`).
+Up to `268e5d9` the plugin API router was merged into the kernel's own router
+(`crates/kernel/src/main.rs:1042-1044` at `268e5d9`), where axum prefers a fixed
+segment to a parameter, so `/user/bio` reached the plugin. Since `feafac19`
+(BG4g, "live routers") the plugin routes are built into the live route set that
+the kernel router reaches only through its fallback
+(`crates/kernel/src/main.rs:1313-1316`, `crates/kernel/src/routes/live.rs:14-20`
+and `:445-448`). The kernel's own `/user/{id}` (`crates/kernel/src/routes/user_profile.rs:218-222`)
+now matches `/user/bio` before any fallback runs, and `profile_by_id` answers a
+segment that is not a UUID with the not-found page (`user_profile.rs:51-58`).
+So any plugin route with a fixed path where a kernel route has a parameter is no
+longer served, with no warning at startup.
+
+On the demo, signed in as `viewer_carol`, `/user/bio` answers 404 with the
+kernel's page, exactly as `/user/nothing-here` does, while
+`/user/{uid}/subscriptions` (three segments, no kernel route) and
+`/conferences/submit` are served. The "Your profile" link in the account menu
+leads to that 404.
+
+**What Ritrovo does.** Nothing to hide it: moving the page off `/user` would put
+the brief's profile where a member does not look for it, only to step around
+this. `scripts/verify-demo.sh` follows every signed-in menu link and fails on
+`signed-in menu link /user/bio is 404`. The host suites do not see it: their
+router merges the plugin routes into the kernel's as the kernel did before
+(`tests/host/mod.rs:662`), so `ritrovo_forms`' tests still reach the page.
+
+**Blocks.** STATUS 36.7's profile page on a running site.
+
+**Recommendation.** Try the live routes before answering 404 from a kernel route
+whose parameter did not validate (or let `profile_by_id` fall through for a
+non-UUID, as the B426 account table already marks `/user/{id}` UUID-only), and
+refuse, at startup, a plugin route a kernel route pattern would shadow.

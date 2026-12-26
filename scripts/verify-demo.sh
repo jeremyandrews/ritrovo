@@ -904,8 +904,36 @@ else
     bad "${permanent:-no} of the four shipped files are in file_managed as Permanent"
 fi
 
+# A shipped JPEG as the kernel stores it. Since Trovato 499d1a05 (B380a) an
+# image's metadata is stripped on the way in by default, losslessly: every APPn
+# segment but APP2 ICC and APP14 Adobe, and every COM, goes
+# (crates/kernel/src/file/metadata.rs). Only the segments before the first scan
+# are walked; one with an EXIF block, which the kernel may rewrite to keep its
+# orientation, prints nothing, so the check fails rather than guess.
+jpeg_as_stored() {
+    perl -e '
+        local $/; binmode STDIN; binmode STDOUT; my $d = <STDIN>;
+        exit 1 unless substr($d, 0, 2) eq "\xFF\xD8";
+        my ($i, $out) = (2, "\xFF\xD8");
+        while ($i + 4 <= length $d) {
+            my $m = ord substr($d, $i + 1, 1);
+            last if $m == 0xDA;
+            my $len = unpack("n", substr($d, $i + 2, 2));
+            my $seg = substr($d, $i, 2 + $len);
+            my $payload = substr($seg, 4);
+            exit 1 if $m == 0xE1 && substr($payload, 0, 6) eq "Exif\0\0";
+            my $keep = !(($m >= 0xE0 && $m <= 0xEF) || $m == 0xFE)
+                || ($m == 0xE2 && substr($payload, 0, 12) eq "ICC_PROFILE\0")
+                || ($m == 0xEE && substr($payload, 0, 5) eq "Adobe");
+            $out .= $seg if $keep;
+            $i += 2 + $len;
+        }
+        print $out, substr($d, $i);
+    '
+}
+
 # Each renders where its template draws it, from referenced_files, and the URL
-# serves exactly the bytes the repository ships.
+# serves exactly the bytes the repository ships, a JPEG as the kernel stores it.
 served_file() {
     # $1 label, $2 page html, $3 grep pattern for the URL, $4 shipped file, $5 type
     local url got_type got_sha want_sha
@@ -916,7 +944,11 @@ served_file() {
     fi
     got_type="$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$BASE$url")"
     got_sha="$(curl -s "$BASE$url" | sha_of)"
-    want_sha="$(sha_of <"$SHIPPED/$4")"
+    if [ "$5" = "image/jpeg" ]; then
+        want_sha="$(jpeg_as_stored <"$SHIPPED/$4" | sha_of)"
+    else
+        want_sha="$(sha_of <"$SHIPPED/$4")"
+    fi
     if [[ "$got_type" == "200 $5"* ]] && [ "$got_sha" = "$want_sha" ]; then
         ok "$1: $url serves the shipped $4 ($5)"
     else
@@ -1059,24 +1091,28 @@ fi
 
 # D23's filters keep working without JavaScript: the listing's filter is a GET
 # form, and a topic picked there narrows the page on the server to exactly the
-# upcoming Live conferences under that topic or below it.
-devops_id="$(sql "select id from category_tag where category_id='topics' and label='DevOps'")"
+# upcoming Live conferences under that topic or below it. The topic is the one
+# most upcoming Live conferences name, so the seeded ones passing their dates
+# never leaves the check with nothing to compare.
+live_upcoming="i.type='conference' and i.status = 1 and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD')"
+topic_id="$(sql "select v from item i cross join jsonb_array_elements_text(i.fields->'field_topics') v where $live_upcoming group by v order by count(*) desc, v limit 1")"
+topic_label="$(sql_text "select label from category_tag where category_id='topics' and id::text = '$topic_id'")"
 # Compared by item id, page one only: the gather's own order (start date, then
 # title) and page size (25), so a page of the right size holding the wrong
 # conferences fails, and so does more than one page's worth being shown.
-devops_where="with recursive below(id) as (select '$devops_id'::uuid union select h.tag_id from category_tag_hierarchy h join below b on h.parent_id = b.id) select i.id, i.fields->>'field_start_date' as start, i.title from item i where i.type='conference' and i.status = 1 and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') and exists (select 1 from jsonb_array_elements_text(i.fields->'field_topics') v join below b on b.id::text = v)"
-devops_total="$(sql "select count(*) from ($devops_where) m")"
-devops_want="$(sql "select coalesce(string_agg(id::text, ',' order by id::text collate \"C\"), '') from (select id from ($devops_where) m order by start, title limit 25) p")"
+topic_where="with recursive below(id) as (select '$topic_id'::uuid union select h.tag_id from category_tag_hierarchy h join below b on h.parent_id = b.id) select i.id, i.fields->>'field_start_date' as start, i.title from item i where $live_upcoming and exists (select 1 from jsonb_array_elements_text(i.fields->'field_topics') v join below b on b.id::text = v)"
+topic_total="$(sql "select count(*) from ($topic_where) m")"
+topic_want="$(sql "select coalesce(string_agg(id::text, ',' order by id::text collate \"C\"), '') from (select id from ($topic_where) m order by start, title limit 25) p")"
 listing="$(curl -s "$BASE/conferences")"
-devops_got="$(curl -s "$BASE/conferences?fields.field_topics=$devops_id" | tr '\n' ' ' \
+topic_got="$(curl -s "$BASE/conferences?fields.field_topics=$topic_id" | tr '\n' ' ' \
     | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="&#x2F;item&#x2F;[0-9a-f-]*"' \
     | sed 's/.*&#x2F;item&#x2F;//; s/"$//' | LC_ALL=C sort | paste -sd, -)"
 if grep -q '<form id="gather_exposed_filters" action="/conferences" method="get"' <<<"$listing" \
     && grep -q 'name="fields.field_topics"' <<<"$listing" \
-    && [ -n "$devops_want" ] && [ "$devops_got" = "$devops_want" ]; then
-    ok "the conference filters are a GET form; the DevOps topic's first page is exactly the upcoming Live conferences Postgres has under it ($devops_total in all)"
+    && [ -n "$topic_want" ] && [ "$topic_got" = "$topic_want" ]; then
+    ok "the conference filters are a GET form; the $topic_label topic's first page is exactly the upcoming Live conferences Postgres has under it ($topic_total in all)"
 else
-    bad "the conference filters: no GET form, or the DevOps topic's page held [${devops_got:-nothing}], Postgres has [${devops_want:-?}]"
+    bad "the conference filters: no GET form, or the ${topic_label:-?} topic's page held [${topic_got:-nothing}], Postgres has [${topic_want:-?}]"
 fi
 
 head_ "search and the cache, by stage"
@@ -1150,7 +1186,9 @@ done
 # the batch's name), never another edition that happens to share the name.
 restore_cache_snapshot
 cache_cron_key="${CRON_KEY:-ritrovo-demo-cron-key}"
-cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and title ~ '^[A-Za-z0-9 ]+\$' and title ~ '[a-z]' and fields->>'field_start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' and fields->>'field_end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' order by title limit 1")"
+# A conference the importer landed (it carries the importer's source id): a
+# seeded one has none, so a batch of it would be added, not matched.
+cache_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and coalesce(fields->>'field_source_id', '') <> '' and title ~ '^[A-Za-z0-9 ]+\$' and title ~ '[a-z]' and fields->>'field_start_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' and fields->>'field_end_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}\$' order by title limit 1")"
 if [ -n "$cache_id" ]; then
     cache_title="$(sql_text "select title from item where id='$cache_id'")"
     cache_upper="$(sql_text "select upper(title) from item where id='$cache_id'")"

@@ -124,7 +124,29 @@ fn incoming_and_curated_conferences_are_gated_by_permission() {
             dates.clone(),
         )
         .await;
-        let live = host::create_conference(&pool, &items, "Public Conf", None, dates).await;
+        let live = host::create_conference(&pool, &items, "Public Conf", None, dates.clone()).await;
+        // A member's submission as `ritrovo_forms` stores it: on Incoming and
+        // unpublished. Since Trovato `2dbac18e` (B411) only a plugin's
+        // `GrantUnpublished` opens an unpublished item; a plain `Grant` counts
+        // as Neutral on it.
+        let submitted = items
+            .create(
+                trovato_kernel::models::CreateItem {
+                    item_type: "conference".to_string(),
+                    title: "Submitted Conf".to_string(),
+                    author_id: host::any_user(&pool).await,
+                    status: Some(0),
+                    promote: None,
+                    sticky: None,
+                    fields: Some(dates),
+                    stage_id: Some(uuid::Uuid::parse_str(INCOMING_STAGE).unwrap()),
+                    language: None,
+                    log: None,
+                },
+                &UserContext::background(),
+            )
+            .await
+            .unwrap();
 
         let reader = host::visitor(&pool, &["access content"]).await;
         let incoming_viewer =
@@ -170,6 +192,24 @@ fn incoming_and_curated_conferences_are_gated_by_permission() {
             ("editor", &editor, &curated, "delete", true),
             ("editor", &editor, &live, "update", true),
             ("reader", &reader, &live, "update", false),
+            ("reader", &reader, &submitted, "view", false),
+            (
+                "incoming viewer",
+                &incoming_viewer,
+                &submitted,
+                "view",
+                true,
+            ),
+            ("curated viewer", &curated_viewer, &submitted, "view", false),
+            ("editor", &editor, &submitted, "view", true),
+            ("editor", &editor, &submitted, "edit", true),
+            (
+                "incoming viewer",
+                &incoming_viewer,
+                &submitted,
+                "edit",
+                false,
+            ),
         ];
 
         let mut wrong = Vec::new();
@@ -202,6 +242,21 @@ fn incoming_and_curated_conferences_are_gated_by_permission() {
                 .await
                 .unwrap()
                 .is_some()
+        );
+        assert!(
+            items
+                .load_for_view(submitted.id, &editor)
+                .await
+                .unwrap()
+                .is_some(),
+            "an editor cannot open an unpublished submission on Incoming"
+        );
+        assert!(
+            items
+                .load_for_view(submitted.id, &reader)
+                .await
+                .unwrap()
+                .is_none()
         );
     });
 }
