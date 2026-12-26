@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! `ritrovo_forms` on the real kernel: install, enable, migrate, and serve the
-//! member profile over HTTP through the kernel's own plugin-API router.
+//! member profile over HTTP through the kernel's own routes.
 //!
-//! Every request here goes through `build_plugin_api_router`, a Redis-backed
+//! Every request here goes through the kernel's router with the plugin routes
+//! behind it, as the server serves them (`routes::live`), a Redis-backed
 //! session and the kernel's CSRF verification, as a browser's would. In
 //! particular the POSTs are `application/x-www-form-urlencoded` with the token in
 //! a `_token` body field and **no `X-CSRF-Token` header**, because that is what a
@@ -22,7 +23,7 @@ mod host;
 use host::serial;
 
 const PLUGIN: &str = "ritrovo_forms";
-const PATH: &str = "/user/bio";
+const PATH: &str = "/profile";
 const SUBMIT: &str = "/conferences/submit";
 
 #[test]
@@ -1052,4 +1053,19 @@ fn form_element(html: &str) -> &str {
         .find("</form>")
         .map_or(html.len(), |end| start + end);
     &html[start..end]
+}
+
+/// Every page this plugin shows in a menu is reached through the kernel's
+/// router as the server builds it: no kernel route answers the path first, and
+/// the plugin serves it (`host::App::assert_every_plugin_menu_page_is_reached`).
+#[test]
+fn every_menu_page_of_the_plugin_is_reached_behind_the_kernel_routes() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        let checked = app.assert_every_plugin_menu_page_is_reached().await;
+        assert!(checked > 0, "{PLUGIN} shows no page in a menu");
+    });
 }

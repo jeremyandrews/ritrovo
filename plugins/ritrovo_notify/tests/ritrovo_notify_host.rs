@@ -2257,3 +2257,18 @@ fn a_failed_digest_read_keeps_every_notice_and_only_its_own_days_claim() {
         clean_up(&pool, &[author, reader], &[first.id, second.id]).await;
     });
 }
+
+/// Every page this plugin shows in a menu is reached through the kernel's
+/// router as the server builds it: no kernel route answers the path first, and
+/// the plugin serves it (`host::App::assert_every_plugin_menu_page_is_reached`).
+#[test]
+fn every_menu_page_of_the_plugin_is_reached_behind_the_kernel_routes() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        let checked = app.assert_every_plugin_menu_page_is_reached().await;
+        assert!(checked > 0, "{PLUGIN} shows no page in a menu");
+    });
+}

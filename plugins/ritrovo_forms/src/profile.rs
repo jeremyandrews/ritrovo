@@ -34,7 +34,13 @@ use crate::web;
 
 /// Where the page lives. One path, two methods, so the form posts back to the
 /// URL it was served from.
-pub const PATH: &str = "/user/bio";
+///
+/// Not under `/user`: that prefix is the kernel's. At Ritrovo's pin the
+/// kernel's own `/user/{id}` answers `/user/bio` before any plugin route is
+/// tried (FRICTION.md, G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES), and since
+/// Trovato `97e1962d` (B364c) the kernel skips every plugin route under
+/// `/user` by rule ("Nothing under `/user` is a plugin's").
+pub const PATH: &str = "/profile";
 
 /// Longest bio accepted, in characters.
 ///

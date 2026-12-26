@@ -615,7 +615,7 @@ else
     bad "the admin menu does not carry the importer's tap_menu entries, or shows to a visitor"
 fi
 user_nav_admin="$(printf '%s' "$front_admin" | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
-if [[ "$user_nav_admin" == *'href="/user/bio"'* ]] && [[ "$user_nav_admin" == *'/user/logout'* ]] \
+if [[ "$user_nav_admin" == *'href="/profile"'* ]] && [[ "$user_nav_admin" == *'/user/logout'* ]] \
     && [[ "$user_nav_admin" == *'href="/conferences/submit"'* ]]; then
     ok "the account menu offers Submit a Conference (ritrovo_forms' tap_menu), Your profile and Logout to a member"
 else
@@ -748,6 +748,23 @@ for account in \
         bad "$name could not log in (the account, or its password, is wrong)"
     fi
 done
+
+# 36.7: ritrovo_forms' member profile is at /profile, off /user, which is the
+# kernel's (its /user/{id} answers /user/bio first at the pin,
+# G-KERNEL-USER-ROUTE-SHADOWS-PLUGIN-ROUTES, and Trovato 97e1962d skips every
+# plugin route under /user). viewer_carol, a member, finds "Your profile" in her
+# account menu and is served the form there; a visitor is refused 401 by the
+# kernel's permission check before the plugin runs, and gets no form.
+carol_profile_nav="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
+carol_profile="$(curl -s -b "$viewer_jar" -w '\n%{http_code}' "$BASE/profile")"
+anon_profile="$(curl -s -w '\n%{http_code}' "$BASE/profile")"
+if [[ "$carol_profile_nav" == *'<a href="/profile"'*'>Your profile</a>'* ]] \
+    && [ "${carol_profile##*$'\n'}" = "200" ] && [[ "$carol_profile" == *'name="bio"'* ]] \
+    && [ "${anon_profile##*$'\n'}" = "401" ] && [[ "$anon_profile" != *'name="bio"'* ]]; then
+    ok "viewer_carol's account menu links Your profile -> /profile and it serves her the bio form (200); a visitor gets 401 and no form"
+else
+    bad "/profile: viewer_carol's menu link $( [[ "$carol_profile_nav" == *'href="/profile"'* ]] && echo present || echo missing ), member ${carol_profile##*$'\n'}, visitor ${anon_profile##*$'\n'} (want present, 200 with the form, 401)"
+fi
 
 # D18: a plugin menu entry with a parent. ritrovo_notify's "Your subscriptions"
 # is registered under /user with a {uid} path; the kernel hands a page every

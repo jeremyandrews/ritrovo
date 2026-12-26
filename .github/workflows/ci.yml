@@ -167,6 +167,7 @@ jobs:
             an_editor_lists_previews_compares_and_reverts_revisions \
             the_kernel_saves_contradictory_cfp_dates_because_no_tap_can_refuse \
             a_member_writes_a_bio_and_finds_it_again \
+            every_menu_page_of_the_plugin_is_reached_behind_the_kernel_routes \
             a_post_without_a_token_is_refused_and_writes_nothing \
             the_three_steps_in_order_create_one_incoming_conference_with_every_field \
             skipping_a_step_is_refused_and_creates_nothing \

@@ -24,8 +24,10 @@
 //!
 //! # What is served here
 //!
-//! - [`profile`] — `/user/bio`, the member profile the kernel's `/user/profile`
-//!   has no room for.
+//! - [`profile`] — `/profile`, the member profile the kernel's `/user/profile`
+//!   has no room for. Its menu entry still sits in the account menu
+//!   (`parent("/user")`); only its address is off `/user`, which is the
+//!   kernel's.
 //! - [`submit`] — `/conferences/submit`, a three-step "Submit a Conference" for
 //!   signed-in members, with its state on the server between steps.
 //!
