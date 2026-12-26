@@ -183,7 +183,7 @@ jobs:
             a_list_that_does_not_name_the_plugin_reads_absent \
             the_bootstrap_servers_listen_on_a_private_port_and_only_the_last_on_port \
             the_final_site_url_is_set_before_any_server_starts \
-            trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have \
+            trovato_ai_reads_ritrovo_s_field_rule_through_its_plugin_variable \
             the_search_ai_stages_read_the_model_s_text_past_a_thinking_block \
             a_member_s_follow_up_is_classified_off_the_request_path_and_counted \
             similar_conferences_ranks_live_conferences_by_q_and_is_empty_without_embeddings \
