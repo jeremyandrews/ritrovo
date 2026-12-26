@@ -26,10 +26,9 @@ use crate::web::escape;
 
 /// Where the queue is served.
 ///
-/// The brief's own address. The kernel reserves no `/admin` prefix for itself
-/// and has no route at this path (its content routes are
-/// `/admin/content/{id}/…`, `/add`, `/bulk`, `/files` and `/comments`), so a
-/// plugin route may live here.
+/// The brief's address was `/admin/content/translations`. The kernel reserves
+/// `/admin/content` and leaves a plugin only what is under a segment naming it
+/// (Trovato's `crates/kernel/src/routes/plugin_api.rs`, `reserved_reason`).
 pub const PATH: &str = "/admin/content/ritrovo-translate/translations";
 
 /// The permission the kernel's translate screen checks, declared by the

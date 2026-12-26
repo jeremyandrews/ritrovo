@@ -2271,7 +2271,7 @@ fi
 # 200 to the issued one (G-API-TOKENS-NEVER-AUTHENTICATE, fixed on the pinned
 # kernel). The kernel's CSRF token is single-use, so the revoke reads a fresh
 # one, and the token is revoked whatever the checks found.
-token_json="$(curl -s -b "$editor_jar" -X POST "$BASE/api/v1/tokens" -H 'Content-Type: application/json' -H "X-CSRF-Token: $(csrf_of "$editor_jar")" -d '{"name":"verify-demo"}')"
+token_json="$(curl -s -b "$editor_jar" -X POST "$BASE/api/v1/tokens" -H 'Content-Type: application/json' -H "X-CSRF-Token: $(csrf_of "$editor_jar")" -d '{"name":"verify-demo","scopes":["full"],"expires_in_days":1}')"
 api_token="$(printf '%s' "$token_json" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
 token_id="$(printf '%s' "$token_json" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
 if [ -n "$api_token" ] && [ -n "$token_id" ]; then
@@ -2431,8 +2431,8 @@ else
 fi
 
 # Similar conferences (STATUS 31.11): the kernel's semantic_similarity gather
-# over pgvector, which trovato_semantic answers. The demo's Postgres carries
-# pgvector, so that plugin's migration made its embedding table; every conference page links to the page (the main menu's link
+# over pgvector, which the kernel's trovato_semantic plugin answers when the image
+# carries it. The demo's Postgres has pgvector, so the embedding table is there; every conference page links to the page (the main menu's link
 # is checked with the others); and
 # with no OpenAI key the page answers with no rows and no error. With a key each
 # request is an embedding call, so the rows are not checked here.

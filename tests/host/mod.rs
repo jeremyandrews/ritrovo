@@ -1040,7 +1040,7 @@ impl App {
     /// checks and half the kernel's screens are gated on it, so a test that only
     /// ever logs in as an administrator cannot tell a working permission from a
     /// bypassed one. Every authenticated user additionally holds whatever the
-    /// `authenticated user` role grants, which is where `view own profile` and
+    /// `authenticated` role grants, which is where `view own profile` and
     /// `create content` come from; `demo/config` has to be imported for those to
     /// exist.
     ///

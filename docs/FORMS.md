@@ -46,7 +46,7 @@ generates and what Ritrovo serves:
 | :- | :- | :- |
 | Example | the conference edit form | the member profile, Submit a Conference |
 | Built from | the item type definition | plugin code |
-| Ritrovo's part | configuration only | `tap_api` + `tap_menu` |
+| Ritrovo's part | configuration only | `tap_page` + `tap_menu` |
 | Can a plugin change it? | no | it is the plugin |
 | Rich text | yes, administrators only | no |
 
@@ -255,9 +255,9 @@ kernel is the worked example that exists because those seams were added for it.
 
 Three things have to be true, and now are:
 
-1. **A route the plugin owns.** `tap_menu` registers a `MenuRoute::api` with a
+1. **A route the plugin owns.** `tap_menu` registers a `MenuRoute::route` with a
    method, a path and a callback; the kernel builds an axum route for it at
-   startup and dispatches matching requests to `tap_api`.
+   startup and dispatches matching requests to `tap_page`.
 2. **A token the form can carry.** A plain HTML `<form>` cannot set an
    `X-CSRF-Token` header. A plugin-served POST therefore also accepts a `_token`
    field in the body, and the kernel mints a token per request and hands it over
@@ -272,9 +272,9 @@ The whole route registration is:
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::api("GET", "/profile", "profile_show")
+        MenuRoute::route("GET", "/profile", "profile_show")
             .permission("view own profile").parent("/user").visible(),
-        MenuRoute::api("POST", "/profile", "profile_save")
+        MenuRoute::route("POST", "/profile", "profile_save")
             .permission("view own profile"),
     ]
 }
@@ -286,7 +286,7 @@ is a link that cannot be followed.
 
 **The permission is the gate and the kernel applies it**, before dispatch, so an
 anonymous request never reaches the plugin. `view own profile` is a kernel
-permission held by the `authenticated user` role, which is every signed-in
+permission held by the `authenticated` role, which is every signed-in
 visitor and no anonymous one. It is not one of this plugin's own permissions,
 because a plugin's permissions are declared into a void: `tap_perm` is never
 dispatched, so no role can hold one (`G-PERM-TAP-NOT-DISPATCHED`).
@@ -304,7 +304,7 @@ changes, because there is no JavaScript in it.
 ### What it cannot do
 
 **No avatar.** A plugin cannot accept a file. There is no file host interface,
-`tap_api` hands over a body string rather than a parsed multipart request, and
+`tap_page` hands over a body string rather than a parsed multipart request, and
 nothing a plugin can call stores an upload or promotes it out of temporary.
 `G-FILE-NO-HOST-API`. The A7 work that renders an avatar beside a comment waits
 on the same entry.
@@ -427,7 +427,7 @@ so trying again keeps them.
 ### What step 2 does not ask for, and why the review says so
 
 **No logo.** A plugin cannot accept a file: there is no file host interface, and
-`tap_api` hands over a body string rather than a parsed multipart request.
+`tap_page` hands over a body string rather than a parsed multipart request.
 `G-FILE-NO-HOST-API`.
 
 The review step says so out loud, and says an editor adds it afterwards. A form
@@ -541,7 +541,7 @@ or the "Log in to post a comment" prompt by asking whether the viewer holds
 `post comments`. That permission belongs to a plugin, and until Trovato 0.103.0
 dispatched `tap_perm` no role could hold a plugin's permission at all, so every
 signed-in member on this site was told to log in. `demo/config` now grants it,
-and `edit own comments` beside it, to the `authenticated user` role.
+and `edit own comments` beside it, to the `authenticated` role.
 
 **The token field is `_token`**, on the kernel's comment form as on every
 plugin route. Until Trovato `76136d04` the comment form posted `_csrf`, a second
@@ -568,7 +568,7 @@ depth class and the moderation queue, in `scripts/verify-demo.sh`.
 ## 6. Subscribe and unsubscribe
 
 **Where it comes from:** `ritrovo_notify`. On a conference page (A12b,
-STATUS P8), and at `/user/{uid}/subscriptions` with its POST siblings. A
+STATUS P8), and at `/subscriptions/{uid}` with its POST siblings. A
 `<form method="post">` with a `_token`, no JavaScript, gated on `manage own
 subscriptions` — the plugin's own permission, which the kernel checks before
 dispatch.
@@ -590,12 +590,11 @@ follows. A visitor is shown a sign in link instead, never a control that would
 refuse them.
 
 **Every response states the resulting state** in words ("You are now subscribed
-to X") with a link back to the conference, because a form post is all there is:
-a plugin route cannot set a header, so it cannot redirect
-(`G-PLUGIN-RESPONSE-CANNOT-REDIRECT`), and there is no AJAX half (STATUS 37.3).
+to X") with a link back to the conference. It was built when a plugin route could
+not redirect (`G-PLUGIN-RESPONSE-CANNOT-REDIRECT`), and there is no AJAX half (STATUS 37.3).
 
 The subscriptions page also carries the **delivery preference**, two radio
-buttons posted to `/user/{uid}/subscriptions/preference`: each comment by mail
+buttons posted to `/subscriptions/{uid}/preference`: each comment by mail
 as it is posted (the default), or one daily digest.
 
 **Verified by:** `ritrovo_notify_host.rs::a_member_subscribes_from_the_conference_page_and_the_toggle_turns_to_unsubscribe`,

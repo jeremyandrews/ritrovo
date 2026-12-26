@@ -38,7 +38,7 @@ pub const PLUGIN_NAME: &str = "ritrovo_notify";
 /// The permission every route here is gated on.
 ///
 /// This plugin's own, declared by [`tap_perm`] and granted to the
-/// `authenticated user` role in `demo/config`, so every signed-in member holds
+/// `authenticated` role in `demo/config`, so every signed-in member holds
 /// it and no anonymous visitor does. The kernel checks it before dispatch, so
 /// an anonymous request never reaches this module — and, because the kernel
 /// filters the menu it renders to what the viewer may open, an anonymous

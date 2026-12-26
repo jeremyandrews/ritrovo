@@ -62,7 +62,7 @@ mod web;
 
 /// The permission every route here is gated on.
 ///
-/// Seeded by a kernel migration onto the `authenticated user` role, which means
+/// Seeded by a kernel migration onto the `authenticated` role, which means
 /// every signed-in visitor holds it and no anonymous one does — exactly the gate
 /// these pages want, and a kernel permission rather than one of this plugin's
 /// own, because a plugin's permissions are declared into a void on this release
@@ -74,12 +74,12 @@ const MEMBER: &str = "view own profile";
 
 /// The permission the submission form is gated on.
 ///
-/// `create content` is a kernel permission granted to the `authenticated user`
+/// `create content` is a kernel permission granted to the `authenticated`
 /// role and to no anonymous one, which is exactly what story 36.4 asks for
 /// ("`create content` permission required; anonymous users redirected to
-/// login"). The redirect is the half that is not available: a plugin route
-/// cannot set a response header, so an anonymous visitor gets 401 rather than
-/// the login form (FRICTION.md, `G-PLUGIN-ROUTE-NO-HEADERS`).
+/// login"). The redirect is the half that is not built: the kernel checks the
+/// permission before this plugin is asked, so an anonymous visitor gets 401
+/// rather than the login form.
 const SUBMITTER: &str = "create content";
 
 /// Register the routes.
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn every_route_is_gated_on_a_permission_anonymous_cannot_hold() {
-        // Both are kernel permissions held by the `authenticated user` role and
+        // Both are kernel permissions held by the `authenticated` role and
         // by no anonymous one. The kernel checks them before dispatch, so an
         // ungated route here would be a page a stranger could post to.
         for route in routes() {

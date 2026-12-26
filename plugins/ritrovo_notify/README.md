@@ -10,7 +10,7 @@ waits on the importer firing taps (STATUS P9).
 
 | tap | state | behaviour |
 |---|---|---|
-| `tap_perm` | **built** | `manage own subscriptions`, gating every route below. Granted to the `authenticated user` role in `demo/config`; the kernel checks it before dispatch. |
+| `tap_perm` | **built** | `manage own subscriptions`, gating every route below. Granted to the `authenticated` role in `demo/config`; the kernel checks it before dispatch. |
 | `tap_menu` + `tap_page` | **built** | `GET /subscriptions/{uid}`, the member's own list and delivery preference, private to them; `POST .../subscribe`, `.../unsubscribe` and `.../preference`, as `_token` form posts. |
 | `tap_item_view` | **built (P8, D12)** | The Subscribe toggle on a Live conference's page, and the My Subscriptions tile on the front page. See "The toggle and the tile". |
 | `tap_comment_insert` | **built (37.6)** | A published comment on a Live conference queues one notice per subscriber, the commenter excepted. |

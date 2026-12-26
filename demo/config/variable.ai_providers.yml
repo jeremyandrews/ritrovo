@@ -19,10 +19,7 @@
 # chat, the search AI stages and AI Assist answer without a provider, the
 # similar-conferences page is empty, and the provider screen says "(not set)".
 # To use AI, set the key and switch the provider on at
-# /admin/system/ai-providers (docs/AI.md). The kernel still queues an
-# embedding job on every save while no provider is usable
-# (G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER); with the providers off, none of those
-# jobs sends anything.
+# /admin/system/ai-providers (docs/AI.md).
 #
 # The Anthropic `base_url` ends in `/v1` because the kernel appends `/messages`
 # to it (`crates/kernel/src/host/ai.rs`, `build_anthropic_request`).

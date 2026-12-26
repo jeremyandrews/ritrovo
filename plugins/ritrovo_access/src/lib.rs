@@ -529,10 +529,9 @@ pub fn tap_page(request: ApiRequest) -> ApiResponse {
 /// The editorial queue: what is waiting on each stage, and what may be done.
 ///
 /// `notice` carries the outcome of a POST. It is rendered into this same page
-/// rather than flashed through a redirect because a plugin cannot redirect: an
-/// `ApiResponse` has no headers field, so a 302 would go out with no `Location`,
-/// and the kernel's flash message lives in a session no host call can write
-/// (`G-PLUGIN-ROUTE-NO-HEADERS`). The cost is a page that re-submits its POST on
+/// rather than flashed through a redirect, because the kernel's flash message
+/// lives in a session no host call can write (`G-PLUGIN-ROUTE-NO-HEADERS`): an
+/// `ApiResponse::redirect` would arrive at a page that says nothing. The cost is a page that re-submits its POST on
 /// reload, which is why the form carries the stage it acted on.
 fn editorial_queue(request: &ApiRequest, notice: Option<&str>) -> ApiResponse {
     let stage = request

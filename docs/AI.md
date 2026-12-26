@@ -94,11 +94,11 @@ output), a call of 1,000 tokens in and 300 out costs about 0.00025 USD.
 | Translation drafts (`ritrovo_translate`) | one per drafted conference, at most three per cron cycle | the plugin's background budget, 20,000 tokens a day | no: plugin variable `assist_enabled`, off |
 | Chat (the Ask Ritrovo tile, `POST /api/v1/chat`) | one per message, at most 20 an hour per member | the member's daily budget | yes, for signed-in members |
 | The conference assistant | one per model turn, up to six tool calls a message; at most 20,000 tokens a conversation and 30 messages an hour | the editor's daily budget | yes, for editors and publishers |
-| The MCP server (`trovato-mcp`) | none: it reads and writes content and calls no model | nothing | run by hand, below |
+| The MCP server (`/mcp`) | none: it reads and writes content and calls no model | nothing | yes, for whoever holds an API token |
 | AI Assist on the edit form | one per button press, at most 10 a minute | the editor's daily budget; logged as `trovato_ai` | yes, for whoever can open an item form: editors and publishers |
 | Search expansion and summary | one each per search | the member's daily budget, or the kernel's site-level cap for anonymous visitors | **no**, see below |
-| Similar conferences (`/conferences/similar?q=`) | one embedding call per page view with a `q` | nobody: the kernel meters no embedding call | yes, for everyone |
-| Embedding backfill | one embedding call per item | nobody, as above | by hand, below |
+| Similar conferences (`/conferences/similar?q=`) | one embedding call per page view with a `q`, once `trovato_semantic` is on | the member's daily budget, or the site's cap for anonymous visitors | not at the pinned image, see below |
+| Embedding the items (`trovato_semantic`) | one embedding call per item, and one per later save | the plugin's background budget | by itself, from cron, once `trovato_semantic` is on and `RITROVO_OPENAI_API_KEY` is set |
 | Conference summaries (`trovato_ai` field rule) | one per save through the edit form, by a member holding `use ai` | the member's daily budget | configured, but never runs at the pinned kernel |
 
 ### Why the search AI stages are off
@@ -198,100 +198,46 @@ member is refused.
 
 Live on the demo (2026-11-23), as `editor_alice` on Big Data Europe, one
 message asked for upcoming Rust conferences and reported a two-day CFP
-extension. `find_conferences` returned betterCode() Rust, and the extension
+extension. `ritrovo_cfp_find_conferences` returned betterCode() Rust, and the extension
 became the card "Change the CFP end date of Big Data Europe from 2026-11-23 to
 2026-11-25" with Apply and Discard. Unapplied, the stored date stayed
 2026-11-23. Two model calls, 4,089 tokens.
 
 ## The MCP server
 
-`trovato-mcp` is the kernel's MCP server: it lets an MCP client, Claude Desktop
-for one, list, read, search, create and edit content on the site as one Trovato
-user, with exactly that user's permissions. It calls no model and spends no
-tokens. It runs on your machine, beside the demo, and reads the demo's database
-and Redis directly. These are the steps against `scripts/serve-demo.sh`'s demo,
-from the repository root.
+The site is its own MCP server: at `/mcp` an MCP client, Claude Code or Claude
+Desktop for one, lists, reads and searches content and proposes changes to it as
+one Trovato user, with exactly that user's permissions. It calls no model and
+spends no tokens. There is nothing to install and no database or Redis address to
+give out; `trovato-mcp`, the separate program that needed both, is gone from the
+kernel, and `docker-compose.mcp.yml` from here with it. Trovato's `docs/mcp.md` is
+the whole story, signing in with OAuth included.
 
-1. **Install it from the pinned kernel revision.** The revision is
-   `kernel-release.toml`'s, the one the demo's image was built from, so read it
-   from there rather than typing it:
-
-   ```bash
-   rev="$(sed -n 's/^rev = "\(.*\)"$/\1/p' kernel-release.toml)"
-   cargo install --git https://github.com/jeremyandrews/trovato.git --rev "$rev" --locked trovato-mcp
-   ```
-
-2. **Give it the database and Redis.** The demo publishes neither; the override
-   publishes both, on loopback only. It recreates the two containers, which
-   signs everyone out:
-
-   ```bash
-   docker compose -f docker-compose.demo.yml -f docker-compose.mcp.yml up -d postgres redis
-   ```
-
-   | Variable | Value |
-   | :- | :- |
-   | `DATABASE_URL` | `postgres://trovato:trovato@127.0.0.1:55433/ritrovo` |
-   | `REDIS_URL` | `redis://127.0.0.1:56380/0` |
-
-3. **Give it the demo's plugins and templates.** The server builds the same
-   kernel state the site runs, so it loads the same plugins (`ritrovo_access`
-   among them, which decides who reads Incoming and Curated conferences) and
-   refuses to start without the kernel's templates. Copy them out of the running
-   demo:
-
-   ```bash
-   mkdir -p ~/.ritrovo-mcp
-   docker compose -f docker-compose.demo.yml cp trovato:/app/templates ~/.ritrovo-mcp/kernel-templates
-   docker compose -f docker-compose.demo.yml cp trovato:/app/plugins ~/.ritrovo-mcp/kernel-plugins
-   docker compose -f docker-compose.demo.yml cp trovato:/ritrovo/overlay/plugins ~/.ritrovo-mcp/ritrovo-plugins
-   ```
-
-   | Variable | Value |
-   | :- | :- |
-   | `TEMPLATES_DIR` | `~/.ritrovo-mcp/kernel-templates:<this checkout>/docs/tutorial/templates` |
-   | `PLUGINS_DIR` | `~/.ritrovo-mcp/kernel-plugins:~/.ritrovo-mcp/ritrovo-plugins` |
-
-4. **Get an API token** for the user the client should act as. Signed in, open
+1. **Get an API token** for the user the client should act as. Signed in, open
    `/user/tokens` and create one; it is shown once. Or from a script, with the
    session's CSRF token from the `csrf-token` meta tag of any page:
 
    ```bash
    curl -s -b cookies.txt -X POST http://localhost:3000/api/v1/tokens \
      -H 'Content-Type: application/json' -H "X-CSRF-Token: $csrf" \
-     -d '{"name":"claude-desktop","expires_in_days":30}'
-   # {"id":"...","name":"claude-desktop","token":"<64 hex characters>","expires_at":...}
+     -d '{"name":"claude-code","scopes":["content:read"],"expires_in_days":30}'
    ```
 
-   Put the token in a file only you can read, `~/.ritrovo-mcp/token`
-   (`chmod 600`). The server takes it with `--token-file`, or `--token`, or the
-   `TROVATO_API_TOKEN` variable, and refuses to start on a token that is not
-   one. Revoke it on `/user/tokens` when you are done.
+   Revoke it on `/user/tokens` when you are done.
 
-5. **Tell Claude Desktop about it**, in `claude_desktop_config.json`, with every
-   path absolute (Claude Desktop expands no `~`):
+2. **Give the client the address and the token.** For Claude Code:
 
-   ```json
-   {
-     "mcpServers": {
-       "ritrovo": {
-         "command": "/Users/you/.cargo/bin/trovato-mcp",
-         "args": ["--token-file", "/Users/you/.ritrovo-mcp/token"],
-         "env": {
-           "DATABASE_URL": "postgres://trovato:trovato@127.0.0.1:55433/ritrovo",
-           "REDIS_URL": "redis://127.0.0.1:56380/0",
-           "TEMPLATES_DIR": "/Users/you/.ritrovo-mcp/kernel-templates:/Users/you/ritrovo/docs/tutorial/templates",
-           "PLUGINS_DIR": "/Users/you/.ritrovo-mcp/kernel-plugins:/Users/you/.ritrovo-mcp/ritrovo-plugins"
-         }
-       }
-     }
-   }
+   ```bash
+   claude mcp add --transport http ritrovo http://localhost:3000/mcp \
+     --header "Authorization: Bearer <token>"
    ```
 
-The tools are the kernel's tool registry (Trovato `d22d9158`). An editor's token
-lists twelve: `item_list`, `item_get`, `item_create`, `item_update`,
-`item_delete`, `search_query`, `content_type_list`, `category_list`,
-`category_list_tags`, `gather_run`, `stage_list` and `proposal_get`. What each
+The tools are the kernel's tool registry (Trovato `d22d9158`) and the plugins'
+own, the same list `GET /api/v1/tools` gives. Ritrovo adds five:
+`ritrovo_importer_conference_get` and `ritrovo_importer_topics_list` for anyone
+who may read content (`docs/API.md`), and the conference assistant's
+`ritrovo_cfp_find_conferences`, `ritrovo_cfp_cfps_closing_soon` and
+`ritrovo_cfp_set_cfp_end_date` for whoever holds `edit any content`. What each
 one may do is the token's user's permissions, checked as the web checks them: an
 editor's token reads Incoming and Curated conferences, a member's reads Live
 ones only. A write over MCP runs nothing: it files a proposal that a person
@@ -300,10 +246,10 @@ reads its state. `gather_run` cannot run any of Ritrovo's gathers: their ids
 carry a dot, and the tool accepts letters, digits and underscores only
 (`G-MCP-RUN-GATHER-REFUSES-DOTTED-QUERY-IDS`).
 
-`ritrovo_access`'s suite serves the same server in process over a pipe, with
-real tokens: an editor's token lists the twelve tools and conference content, a
-member's cannot read a Curated conference, a bad token opens no session, and
-`gather_run` refuses `ritrovo.upcoming_conferences`.
+`ritrovo_access`'s suite drives `/mcp` over HTTP with real tokens: an editor's
+token lists the tools and conference content, a member's cannot read a Curated
+conference, a bad token opens no session (401), and `gather_run` refuses
+`ritrovo.upcoming_conferences`.
 
 ## AI Assist on the edit form
 
@@ -356,34 +302,36 @@ against the kernel's scripted provider.
 `/conferences/similar?q=rust+conferences+in+europe` lists Live conferences
 ranked by how close their text is to the query. Every conference page links to
 it with its own title as the query, and so does the main menu ("Similar"). It is
-the kernel's `semantic_similarity` gather operator over pgvector, configured in
-`gather_query.ritrovo.similar_conferences.yml`:
+the `semantic_similarity` gather operator over pgvector, configured in
+`gather_query.ritrovo.similar_conferences.yml` and answered by the kernel's
+optional `trovato_semantic` plugin. **The pinned kernel image does not carry that
+plugin** (`G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN`), so for now the demo's page answers 200
+and lists nothing, with a key or without. `scripts/demo-bootstrap.sh` enables the plugin
+as soon as an image has it. On a Trovato you build yourself, build and enable it, and
+then:
 
 1. The demo's Postgres is `pgvector/pgvector:pg16`, and CI's is
-   `pgvector/pgvector:pg17`. On a Postgres without the extension the kernel
+   `pgvector/pgvector:pg17`. On a Postgres without the extension the site
    starts, keeps no embeddings, and the page lists nothing.
 2. Each page view with a `q` embeds `q` once, with the embedding provider, and
    asks pgvector for the nearest items.
-3. The items' own embeddings come from the kernel's backfill. The importer writes
-   conferences by raw SQL, so no save queues one. As the administrator:
-
-   ```bash
-   curl -b <admin session> -X POST -H "X-CSRF-Token: <token from any admin page>" \
-     "http://localhost:3000/admin/embed/backfill?limit=5000"
-   curl -b <admin session> http://localhost:3000/admin/embed/status
-   ```
-
-   The backfill only queues work; cron embeds at most 100 items a run, so the
-   demo's cron container gets through it in its own time.
+3. The items' own embeddings are `trovato_semantic`'s work. The importer writes
+   conferences by raw SQL, so no save queues one, but the plugin's cron looks at
+   a page of items each run and queues those it has never seen. **So with
+   `RITROVO_OPENAI_API_KEY` set and the provider switched on, every item is
+   embedded without anybody asking.** The plugin's screen, **Semantic search**
+   under the search settings, counts what is pending, indexed and failed, and
+   has a button that queues again what is not embedded under the present model.
+   (`/admin/embed/backfill` and `/admin/embed/status` are gone from the kernel.)
 
 What leaves the site, and what it costs:
-- **Every item is sent.** The backfill takes every item in every stage, not
-  only Live conferences, and the kernel sends every text field of each, editors'
+- **Every item is sent.** The plugin takes every item in every stage, not
+  only Live conferences, and sends every text field of each, editors'
   notes included (`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG`).
-- **The full backfill is cheap.** On the demo, 5,698 items (every stage, 5,635 of them Incoming) came to 2.48 million characters, at most about 620,000 tokens: under 0.013 USD. Cron took about 40 minutes to work through the queue.
+- **Embedding everything is cheap.** Measured with the kernel's old backfill: On the demo, 5,698 items (every stage, 5,635 of them Incoming) came to 2.48 million characters, at most about 620,000 tokens: under 0.013 USD. Cron took about 40 minutes to work through the queue.
 - **A query costs almost nothing:** a few tokens, about two millionths of a dollar.
-- **None of it is metered.** No embedding call counts against a budget or appears
-  on the usage dashboard (same entry).
+- **It is metered since Trovato `main` `5e1efba1`:** every embedding call is held to
+  its caller's budget first (same entry, fixed; read from the source, not tried here).
 
 With no key, the page answers 200 and says no similar conferences were found.
 
@@ -429,9 +377,9 @@ goes out whole, so a member's chat message reaches the provider even though the
 site has no account with it. That is why both providers ship switched off: a
 disabled provider is never resolved, so as shipped every AI surface gives its
 "not available" answer without sending anything
-(`with_the_providers_as_shipped_no_ai_request_leaves_the_site`). The kernel does
-still queue an embedding job on each save while no provider is usable
-(`G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`); the job sends nothing.
+(`with_the_providers_as_shipped_no_ai_request_leaves_the_site`). Where
+`trovato_semantic` is on, a save queues an embedding job even so; the job finds no
+provider and is dropped, sending nothing.
 
 These are asserted by the host tests in `plugins/ritrovo_access/tests/` and
 `plugins/ritrovo_translate/tests/` and, against the running demo, by the "AI"

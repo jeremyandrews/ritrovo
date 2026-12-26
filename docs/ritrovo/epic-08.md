@@ -95,7 +95,7 @@ Let authenticated users subscribe to conferences they care about, with a persona
 - Subscription storage: join table (`user_subscriptions`) linking user_id to item_id
 - Subscribe/unsubscribe toggle on conference detail pages (authenticated users only)
 - AJAX toggle: clicking the button subscribes/unsubscribes without full page reload
-- My Subscriptions page at `/user/{uid}/subscriptions` (private, own user only)
+- My Subscriptions page at `/subscriptions/{uid}` (private, own user only)
 - Subscription privacy: users can only view their own subscriptions
 - Subscription count shown on conference detail pages (optional)
 - `ritrovo_notify` plugin registers the subscription route via `tap_menu`
@@ -106,7 +106,7 @@ Build the notification and subscription plugin: queue processing, digest emails,
 
 **What to cover:**
 
-- `tap_menu` -- Registers `/user/{uid}/subscriptions` route
+- `tap_menu` -- Registers `/subscriptions/{uid}` route
 - `tap_item_view` -- Injects "Subscribe/Unsubscribe" toggle button on conference detail pages (authenticated users only, via AJAX endpoint)
 - `tap_item_update` -- When a subscribed conference changes (dates, venue, CFP status), queues a notification for each subscriber
 - `tap_queue_info` -- Declares the `ritrovo_notifications` queue
@@ -192,7 +192,7 @@ Wire comments into the notification system: new comments on subscribed conferenc
 - `user_subscriptions` join table linking user_id to item_id
 - Subscribe/unsubscribe toggle button on conference detail pages (authenticated users only)
 - AJAX toggle: subscribe/unsubscribe without full page reload, with visual feedback
-- My Subscriptions page at `/user/{uid}/subscriptions` showing subscribed conferences with dates and status
+- My Subscriptions page at `/subscriptions/{uid}` showing subscribed conferences with dates and status
 - Subscription privacy: users can only view their own subscriptions (403 for other users)
 - Subscription state reflected in the conference detail template (button shows "Subscribed" or "Subscribe")
 - Progressive enhancement: toggle works via standard POST if JavaScript is disabled
@@ -208,7 +208,7 @@ Wire comments into the notification system: new comments on subscribed conferenc
 **Acceptance criteria:**
 
 - WASM plugin `ritrovo_notify` compiled and installable
-- `tap_menu`: registers `/user/{uid}/subscriptions` route
+- `tap_menu`: registers `/subscriptions/{uid}` route
 - `tap_item_view`: injects Subscribe/Unsubscribe toggle on conference detail pages (AJAX endpoint)
 - `tap_item_update`: when a subscribed conference changes (dates, venue, CFP), queues a notification per subscriber
 - `tap_queue_info`: declares the `ritrovo_notifications` queue
