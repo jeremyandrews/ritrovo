@@ -194,57 +194,36 @@ at once, on the kernel's default 300-second cache lifetime.
          LEFT JOIN role_permissions rp ON rp.role_id = r.id GROUP BY 1 ORDER BY 1;"
    ```
 
-3. **Notice what is missing** (at 0.102; since A7 `tap_perm` is dispatched and the
-   roles carry `ritrovo_access`'s own permissions, so this step is history). The
-   brief asks for seven permissions:
-   `view incoming`, `view curated`, `edit conferences`, `publish conferences`,
-   `post comments`, `edit own comments`, `edit any comments`. `ritrovo_access`
-   declares all seven through `tap_perm`. **Not one of them is held by any role,
-   and none can be.**
+3. **Read the brief's permissions off the roles.** `ritrovo_access` declares them
+   through `tap_perm`, and the kernel registers a plugin's permissions when it
+   starts with the plugin enabled.
 
-   | Brief's permission | Declared by | What the demo uses instead |
+   | Permission | Held by | What it decides |
    | :- | :- | :- |
-   | `view incoming conferences` | `ritrovo_access` | `edit any content` |
-   | `view curated conferences` | `ritrovo_access` | `edit any content` |
-   | `edit conferences` | `ritrovo_access` | `edit any content` |
-   | `publish conferences` | `ritrovo_access` | `delete any content` |
-   | `post comments` | `trovato_comments` | nothing; comments are Part 6 |
-   | `edit own comments` | `trovato_comments` | nothing; comments are Part 6 |
-   | `edit any comments` | `trovato_comments` | nothing; comments are Part 6 |
+   | `view incoming conferences` | editor, publisher | opening a conference on Incoming |
+   | `view curated conferences` | editor, publisher | opening a conference on Curated |
+   | `edit conferences` | editor, publisher | editing or deleting any conference, both stages, and `field_editor_notes` |
+   | `post comments`, `edit own comments` | authenticated | commenting |
 
-   **Why.** The kernel never dispatches `tap_perm`, so a plugin's permissions
-   reach no registry, no permission grid and no config-import validation. Config
-   import rejects a permission string it has never seen, and the grid at
-   `/admin/people/permissions` cannot render one. `G-PERM-TAP-NOT-DISPATCHED`.
+   `publish conferences` is declared and held by nobody, because nothing asks for
+   it: publishing is a move in the workflow, which names the kernel's
+   `publish content`. `edit any comments` is the same: the kernel asks for
+   `administer comments`.
 
-   **There is a loophole, and this demo deliberately does not use it.** Config
-   import accepts a permission the kernel defines *or that some role in the
-   database already holds*, and `trovato_comments` seeds its three onto its own
-   role when it installs. Because that install happens before the config import
-   in `scripts/demo-bootstrap.sh`, naming the comment permissions in the role
-   files did import cleanly — and then failed everywhere else. The
-   host-in-the-loop suites import the same set into a bare database where that
-   plugin has never installed, and since import is all-or-nothing, three
-   ungrantable strings failed all 94 files and wrote nothing.
+   The kernel's `system` account, which cron and the queue worker act as, gets
+   `edit conferences` from `ritrovo_access`'s own migration.
 
-   The lesson is worth more than the three permissions: **naming another plugin's
-   permission in a configuration set makes the set depend on that plugin's
-   install order.** `demo/config` now names only permissions the kernel itself
-   defines, so it imports into any Trovato database.
+   **Naming a plugin's permission makes the set depend on that plugin.** The
+   import refuses a permission nothing has declared, and one refusal imports
+   nothing, so `scripts/demo-bootstrap.sh` enables `ritrovo_access` and
+   `ritrovo_notify` and starts the server once before it imports.
 
-4. **Understand the cost of the substitution.** `edit any content` is a site-wide
-   kernel permission, so a Ritrovo editor is an editor of every item type rather
-   than of conferences only. That is a real widening of access, recorded in
-   `FRICTION.md` and in the role files themselves. `delete any content` is worse:
-   the kernel has no permission that means "publish", because promoting a stage
-   is not an operation it models, so nothing means the same thing and
-   `delete any content` is used purely as the marker that separates a publisher
-   from an editor. (Since A11 it no longer does: publishing needs the kernel's
-   `publish content`, as step 9 of Walkthrough 1 says.)
-
-   `ritrovo_access` reads the brief's permission **first** and the substitute
-   second, so the day the kernel dispatches `tap_perm` the role files gain four
-   lines and nothing else changes.
+4. **Notice what stays site-wide.** The kernel's content list and the workflow's
+   move from Incoming to Curated ask for the kernel's `edit any content`, so the
+   editor role holds that too, and with it may edit every other item type. It is
+   not enough for a conference: `ritrovo_access` refuses whoever lacks
+   `edit conferences`. Until A42 the plugin accepted `edit any content` in its
+   place (`FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`).
 
 5. **Do not save the permission grid.** Saving `/admin/people/permissions`
    rebuilds every role's permissions from the checkboxes it rendered, and it

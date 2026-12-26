@@ -8,16 +8,10 @@
 # authoritative, so removing a line here revokes that permission on the next
 # import.
 #
-# FOUR OF THE BRIEF'S PERMISSIONS ARE NOT HERE:
-#   - view incoming conferences   (declared by ritrovo_access)
-#   - view curated conferences    (declared by ritrovo_access)
-#   - edit conferences            (declared by ritrovo_access)
-#   - publish conferences         (declared by ritrovo_access)
-# `tap_perm` was not dispatched when this file was written (`FRICTION.md`,
-# `G-PERM-TAP-NOT-DISPATCHED`); it has been since 0.103.0, and listing them is
-# STATUS row 35.2's work, not done. The editor role's file explains the substitution
-# in full; the short version is that `edit any content` is the editorial signal
-# `ritrovo_access` reads instead.
+# `view incoming conferences`, `view curated conferences` and `edit conferences`
+# are ritrovo_access's; the editor role's file has the account of them. The
+# brief's fourth, `publish conferences`, is not here because nothing asks for it:
+# the workflow names the kernel's `publish content`.
 #
 # What separates a publisher from an editor is the kernel's `publish content`.
 # Since the kernel's 0.107 line, changing whether an item is published, and the
@@ -63,6 +57,9 @@ permissions:
 - create content
 - edit own content
 - edit any content
+- view incoming conferences
+- view curated conferences
+- edit conferences
 - delete any content
 - publish content
 - access files

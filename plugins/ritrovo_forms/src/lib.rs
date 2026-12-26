@@ -64,9 +64,7 @@ mod web;
 ///
 /// Seeded by a kernel migration onto the `authenticated` role, which means
 /// every signed-in visitor holds it and no anonymous one does — exactly the gate
-/// these pages want, and a kernel permission rather than one of this plugin's
-/// own, because a plugin's permissions are declared into a void on this release
-/// (FRICTION.md, G-PERM-TAP-NOT-DISPATCHED).
+/// these pages want.
 ///
 /// The check happens in the kernel, before dispatch, so an anonymous request
 /// never reaches this module.

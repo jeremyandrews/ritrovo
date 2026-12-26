@@ -287,9 +287,7 @@ is a link that cannot be followed.
 **The permission is the gate and the kernel applies it**, before dispatch, so an
 anonymous request never reaches the plugin. `view own profile` is a kernel
 permission held by the `authenticated` role, which is every signed-in
-visitor and no anonymous one. It is not one of this plugin's own permissions,
-because a plugin's permissions are declared into a void: `tap_perm` is never
-dispatched, so no role can hold one (`G-PERM-TAP-NOT-DISPATCHED`).
+visitor and no anonymous one.
 
 ### Try it
 

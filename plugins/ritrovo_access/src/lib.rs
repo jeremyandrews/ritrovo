@@ -23,13 +23,12 @@
 //! for the same reason: the kernel drops a denied field before it renders
 //! anything. Both are enforced by the kernel, not by a template.
 //!
-//! The permission names are the compromise. Every permission this plugin
-//! declares through `tap_perm` is invisible to the kernel, which never
-//! dispatches that tap, so no role can hold one (`G-PERM-TAP-NOT-DISPATCHED`).
-//! The editorial roles therefore carry kernel permissions instead, and this
-//! plugin reads those as its editorial signal. See [`EDITOR_PERMISSIONS`] and
-//! [`PUBLISHER_PERMISSIONS`], and `demo/config/role.*.yml`, which say the same
-//! thing from the configuration side.
+//! # Who is an editor
+//!
+//! Whoever holds `edit conferences`, which this plugin declares through
+//! `tap_perm` and `demo/config` grants to the editor and publisher roles. The
+//! kernel's site-wide `edit any content` says nothing here: it stood in for
+//! `edit conferences` while the kernel could not grant a plugin's permission.
 
 use trovato_sdk::host;
 use trovato_sdk::prelude::*;
@@ -48,21 +47,10 @@ const CURATED: &str = "curated";
 /// Machine name of the public stage.
 const LIVE: &str = "live";
 
-// ─── The permission substitution ─────────────────────────────────────
+// ─── Permissions ─────────────────────────────────────────────────────
 
-/// What this plugin accepts as "this viewer is an editor".
-///
-/// `edit conferences` is what the brief asks for and what `tap_perm` declares.
-/// It is listed first because it is the right answer and the one this plugin
-/// will use alone once the kernel dispatches `tap_perm`. Until then no role can
-/// hold it, so `edit any content` — a kernel permission, granted to the editor
-/// and publisher roles in `demo/config` — stands in for it.
-///
-/// The substitution is coarser than the brief: `edit any content` is site-wide,
-/// so it makes a Ritrovo editor an editor of every item type rather than of
-/// conferences only. That is a real widening of access and it is recorded in
-/// `FRICTION.md` under `G-PERM-TAP-NOT-DISPATCHED`, not hidden here.
-const EDITOR_PERMISSIONS: &[&str] = &["edit conferences", "edit any content"];
+/// What makes a viewer an editor of conferences.
+const EDIT_CONFERENCES: &str = "edit conferences";
 
 /// Register conference-specific permissions.
 #[plugin_tap]
@@ -76,7 +64,7 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
             "view curated conferences",
             "View curated (reviewed) conferences",
         ),
-        PermissionDefinition::new("edit conferences", "Edit conference content"),
+        PermissionDefinition::new(EDIT_CONFERENCES, "Edit conference content"),
         PermissionDefinition::new("publish conferences", "Publish conferences to live"),
         PermissionDefinition::new("post comments", "Post comments on conferences"),
         PermissionDefinition::new("edit own comments", "Edit own comments"),
@@ -87,21 +75,16 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 /// Control access to conference items based on editorial stage and operation.
 ///
 /// **View operations** on internal stages:
-/// - **Incoming:** `view incoming conferences`, or an editor's permission
-/// - **Curated:** `view curated conferences`, or an editor's permission
+/// - **Incoming:** `view incoming conferences`, or `edit conferences`
+/// - **Curated:** `view curated conferences`, or `edit conferences`
 /// - **Live (or no stage info):** Neutral, so the kernel decides public access
 ///
 /// **Non-view operations** (`edit`, `delete`):
-/// - Require an editor's permission on any stage
+/// - Require `edit conferences` on any stage
 /// - A viewer who may see an internal stage still may not change what is on it
 ///
 /// Non-conference items always return Neutral, so this plugin never speaks about
 /// content it does not own.
-///
-/// "An editor's permission" is [`EDITOR_PERMISSIONS`], which is the brief's
-/// `edit conferences` plus the kernel permission standing in for it until
-/// `tap_perm` is dispatched. Reading both means the plugin needs no change on
-/// the day the kernel starts dispatching it.
 ///
 /// # What this tap is never asked
 ///
@@ -138,11 +121,11 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
         return AccessResult::Neutral;
     };
 
-    // Non-view operations (edit, delete) require an editor's permission
+    // Non-view operations (edit, delete) require `edit conferences`
     // regardless of stage. This prevents viewers from mutating content
     // on internal stages even though they can see it.
     if input.operation != "view" {
-        return if has_any_permission(&input, EDITOR_PERMISSIONS) {
+        return if has_permission(&input, EDIT_CONFERENCES) {
             AccessResult::GrantUnpublished
         } else {
             AccessResult::Deny
@@ -152,8 +135,8 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
     // View operations: check stage-specific permissions
     match stage {
         INCOMING => {
-            if has_any_permission(&input, &["view incoming conferences"])
-                || has_any_permission(&input, EDITOR_PERMISSIONS)
+            if has_permission(&input, "view incoming conferences")
+                || has_permission(&input, EDIT_CONFERENCES)
             {
                 AccessResult::GrantUnpublished
             } else {
@@ -161,8 +144,8 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
             }
         }
         CURATED => {
-            if has_any_permission(&input, &["view curated conferences"])
-                || has_any_permission(&input, EDITOR_PERMISSIONS)
+            if has_permission(&input, "view curated conferences")
+                || has_permission(&input, EDIT_CONFERENCES)
             {
                 AccessResult::GrantUnpublished
             } else {
@@ -174,11 +157,9 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
     }
 }
 
-/// Check if the user has any of the given permissions.
-fn has_any_permission(input: &ItemAccessInput, perms: &[&str]) -> bool {
-    perms
-        .iter()
-        .any(|p| input.user_permissions.iter().any(|up| up == p))
+/// Whether the viewer holds a permission.
+fn has_permission(input: &ItemAccessInput, permission: &str) -> bool {
+    input.user_permissions.iter().any(|held| held == permission)
 }
 
 /// The field only an editor may read.
@@ -235,7 +216,7 @@ const EDITOR_ONLY_FIELD: &str = "field_editor_notes";
 ///
 /// The kernel evaluates field access for `view` only (`routes/item.rs:369`,
 /// `:1382`), so a field hidden on the page is still rendered on the **edit
-/// form** for anyone who can open it. Nobody who lacks an editor's permission
+/// form** for anyone who can open it. Nobody who lacks `edit conferences`
 /// can open a conference's edit form — `tap_item_access` denies the `edit`
 /// operation to them — so the hole is closed by the item-access tap rather than
 /// by this one, and it would open the moment that stopped being true.
@@ -252,7 +233,7 @@ pub fn tap_field_access(input: FieldAccessBatchInput) -> FieldAccessBatchResult 
         .user
         .permissions
         .iter()
-        .any(|held| EDITOR_PERMISSIONS.iter().any(|p| held == p));
+        .any(|held| held == EDIT_CONFERENCES);
 
     // Answer only about the fields the kernel actually asked about, and only
     // about the one field this plugin has a rule for. Every other field is left
@@ -282,7 +263,7 @@ pub fn tap_field_access(input: FieldAccessBatchInput) -> FieldAccessBatchResult 
 /// another stage. `changed_in` is the list's "Changed in stage" filter, which
 /// takes a stage's id and is read for a holder of `use stages`, as the editor
 /// and publisher roles are. The entry asks for the permission the list and the
-/// move ask for.
+/// move ask for, the kernel's own.
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
@@ -775,10 +756,7 @@ mod tests {
     //
     // Columns: who, which stage, which operation, what this tap must answer.
     // "who" is the permission set, named for the role in demo/config that holds
-    // it. The kernel permissions are the ones those roles really carry; the
-    // `conference` permissions are the ones the brief asks for and no role can
-    // hold until `tap_perm` is dispatched. Both are here because the tap accepts
-    // either, and must keep accepting either.
+    // it.
 
     /// The permission sets the five roles really resolve to.
     fn anonymous_perms() -> Vec<&'static str> {
@@ -788,7 +766,13 @@ mod tests {
         vec!["access content"]
     }
     fn editor_perms() -> Vec<&'static str> {
-        vec!["access content", "edit any content"]
+        vec![
+            "access content",
+            "edit any content",
+            "view incoming conferences",
+            "view curated conferences",
+            "edit conferences",
+        ]
     }
     fn publisher_perms() -> Vec<&'static str> {
         vec![
@@ -796,11 +780,18 @@ mod tests {
             "edit any content",
             "delete any content",
             "publish content",
+            "view incoming conferences",
+            "view curated conferences",
+            "edit conferences",
         ]
     }
-    /// What an editor would hold if `tap_perm` were dispatched.
-    fn brief_editor_perms() -> Vec<&'static str> {
+    /// An editor of conferences and of nothing else on the site.
+    fn conference_editor_perms() -> Vec<&'static str> {
         vec!["access content", "edit conferences"]
+    }
+    /// An editor of the site's other content, whom conferences are not for.
+    fn site_editor_perms() -> Vec<&'static str> {
+        vec!["access content", "edit any content"]
     }
     /// A reader granted one internal stage and nothing else.
     fn incoming_reader_perms() -> Vec<&'static str> {
@@ -931,20 +922,44 @@ mod tests {
                 GrantUnpublished,
             ),
             (
-                "brief editor",
-                brief_editor_perms(),
+                "conference editor",
+                conference_editor_perms(),
                 "conference",
                 Some("incoming"),
                 "view",
                 GrantUnpublished,
             ),
             (
-                "brief editor",
-                brief_editor_perms(),
+                "conference editor",
+                conference_editor_perms(),
                 "conference",
                 Some("curated"),
                 "view",
                 GrantUnpublished,
+            ),
+            (
+                "site editor",
+                site_editor_perms(),
+                "conference",
+                Some("incoming"),
+                "view",
+                Deny,
+            ),
+            (
+                "site editor",
+                site_editor_perms(),
+                "conference",
+                Some("curated"),
+                "view",
+                Deny,
+            ),
+            (
+                "site editor",
+                site_editor_perms(),
+                "conference",
+                Some("live"),
+                "edit",
+                Deny,
             ),
             (
                 "incoming reader",
@@ -1022,8 +1037,8 @@ mod tests {
                 GrantUnpublished,
             ),
             (
-                "brief editor",
-                brief_editor_perms(),
+                "conference editor",
+                conference_editor_perms(),
                 "conference",
                 Some("curated"),
                 "edit",
@@ -1093,7 +1108,7 @@ mod tests {
             Some(&FieldAccessResult::Deny)
         );
 
-        for who in [editor_perms(), publisher_perms(), brief_editor_perms()] {
+        for who in [editor_perms(), publisher_perms(), conference_editor_perms()] {
             let allowed =
                 __inner_tap_field_access(field_input("conference", &who, &[EDITOR_ONLY_FIELD]));
             assert_eq!(

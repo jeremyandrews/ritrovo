@@ -498,6 +498,9 @@ pub async fn register_declared_permissions(pool: &PgPool) {
         (
             "ritrovo_access".to_string(),
             serde_json::json!([
+                {"name": "view incoming conferences", "description": "View incoming (unreviewed) conferences"},
+                {"name": "view curated conferences", "description": "View curated (reviewed) conferences"},
+                {"name": "edit conferences", "description": "Edit conference content"},
                 {"name": "post comments", "description": "Post comments on conferences"},
                 {"name": "edit own comments", "description": "Edit own comments"},
             ])

@@ -40,10 +40,12 @@ fn the_kernel_installs_enables_and_loads_the_module() {
             host::plugin_status(&pool, PLUGIN).await,
             Some(trovato_kernel::plugin::status::STATUS_ENABLED)
         );
-        assert!(
-            host::applied_migrations(&pool, PLUGIN).await.is_empty(),
-            "{PLUGIN} declares no migrations"
+        assert_eq!(
+            host::applied_migrations(&pool, PLUGIN).await,
+            ["migrations/001_grant_system_edit_conferences.sql"]
         );
+        // The account cron and the queue worker act as may edit a conference.
+        assert!(host::background(&pool).await.can("edit conferences"));
 
         let disp = host::dispatcher(PLUGIN);
         let compiled = disp.runtime().get_plugin(PLUGIN).unwrap();
@@ -303,15 +305,13 @@ fn demo_role_ids_granting(permission: &str) -> Vec<String> {
 /// the real roles rather than through a permission set the test made up.
 ///
 /// The suite above proves the tap decides correctly when the kernel hands it a
-/// permission set. It cannot prove that anybody can hold that set, because it
-/// builds the set itself — and on this kernel that is precisely the thing most
-/// likely to be false, since none of the permissions the brief names can be
-/// granted to any role at all (`G-PERM-TAP-NOT-DISPATCHED`).
+/// permission set. It cannot prove that anybody holds that set, because it
+/// builds the set itself.
 ///
 /// So this one imports `demo/config`, creates the three editorial users with
 /// their real roles as the demo bootstrap does, and resolves each viewer's permissions
 /// the way a request does. If a role file stops granting what the plugin reads,
-/// or the substitution drifts, this fails and the other suite still passes.
+/// this fails and the other suite still passes.
 #[test]
 fn the_real_roles_grant_what_the_editorial_workflow_needs() {
     serial(async {
@@ -366,9 +366,9 @@ fn the_real_roles_grant_what_the_editorial_workflow_needs() {
 
         // The roles have to be real before anything below means anything.
         assert!(
-            editor.permissions.iter().any(|p| p == "edit any content"),
+            editor.permissions.iter().any(|p| p == "edit conferences"),
             "editor_alice does not hold the permission the plugin reads as \
-             editorial standing; demo/config/role.*.yml and EDITOR_PERMISSIONS \
+             editorial standing; demo/config/role.*.yml and the plugin \
              have drifted apart. She holds: {:?}",
             editor.permissions
         );
@@ -382,7 +382,7 @@ fn the_real_roles_grant_what_the_editorial_workflow_needs() {
             publisher.permissions
         );
         assert!(
-            !reader.permissions.iter().any(|p| p == "edit any content"),
+            !reader.permissions.iter().any(|p| p == "edit conferences"),
             "viewer_carol holds an editor's permission, so the roles no longer \
              differ. She holds: {:?}",
             reader.permissions
@@ -705,6 +705,7 @@ fn publishing_from_the_content_list_needs_publish_content() {
             "access administration pages",
             "use stages",
             "edit any content",
+            "edit conferences",
             "delete any content",
         ] {
             sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
@@ -831,7 +832,7 @@ fn editor_notes_is_stripped_from_the_item_a_reader_is_given() {
 // editor `ritrovo_access` decides may reach it, and record what comes back.
 //
 // They live in this suite because reaching that form at all is this plugin's
-// decision: `tap_item_access` is what turns "holds `edit any content`" into a
+// decision: `tap_item_access` is what turns "holds `edit conferences`" into a
 // 200 on an internal stage, and a test of the form that ran as an administrator
 // would prove nothing about whether an editor can use it.
 
@@ -1855,7 +1856,7 @@ fn search_titles(body: &str) -> Vec<String> {
 /// with Live beneath it, whatever that stage is. So the grant is the whole of
 /// the decision about who searches an editorial stage, and it belongs only on a
 /// role that may edit what is on those stages: in this demo, a role holding
-/// `edit any content` (the editorial signal `ritrovo_access` reads, see the
+/// `edit conferences` (the editorial signal `ritrovo_access` reads, see the
 /// editor role file). Visitors, members and viewers never hold it.
 #[test]
 fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
@@ -1868,7 +1869,7 @@ fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
     );
     for role in demo_role_ids_granting("use stages") {
         assert!(
-            demo_role_ids_granting("edit any content").contains(&role),
+            demo_role_ids_granting("edit conferences").contains(&role),
             "role {role} may search an editorial stage but may not edit what is on it"
         );
     }
