@@ -285,9 +285,7 @@ fn cfps_closing_soon(arguments: &serde_json::Value) -> ToolResponse {
     if !(1..=MAX_DAYS).contains(&days) {
         return ToolResponse::invalid(format!("days must be from 1 to {MAX_DAYS}"));
     }
-    let Some(today) = crate::current_timestamp().map(|now| now.div_euclid(DAY)) else {
-        return ToolResponse::failed("internal", "the database clock could not be read");
-    };
+    let today = crate::current_timestamp().div_euclid(DAY);
     run(&closing_definition(&days_to_date(today + days)))
 }
 

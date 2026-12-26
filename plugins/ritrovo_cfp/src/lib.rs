@@ -6,7 +6,7 @@
 //! - Red badge: 7 days or fewer remaining
 //! - No badge: deadline has passed
 //!
-//! "Remaining" is measured against the database clock, read at render time. It
+//! "Remaining" is measured against the clock, read at render time. It
 //! used to be measured against the item's `changed` timestamp, on the grounds
 //! that plugins have no clock, which made the badge describe the day the record
 //! was last saved rather than today: a conference untouched for months kept
@@ -21,25 +21,12 @@ const DAY: i64 = 86_400;
 
 /// Render a CFP badge when viewing a conference with an active CFP deadline.
 ///
-/// The clock is read only once a deadline is known to exist, so a conference
-/// without one costs no query. If the clock cannot be read, no badge renders:
-/// a missing badge is a smaller fault than one that states the wrong date.
 #[plugin_tap]
 pub fn tap_item_view(item: Item) -> String {
     if item.item_type != "conference" || cfp_deadline(&item).is_none() {
         return String::new();
     }
-    match current_timestamp() {
-        Some(now) => render_badge(&item, now),
-        None => {
-            host::log(
-                "warn",
-                "ritrovo_cfp",
-                "database clock unavailable; rendering no CFP badge",
-            );
-            String::new()
-        }
-    }
+    render_badge(&item, current_timestamp())
 }
 
 /// The badge for `item` as of the Unix timestamp `now`.
@@ -302,20 +289,11 @@ fn date_to_days(date: &str) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-/// The current Unix timestamp from the database clock, or `None` if it cannot
-/// be read.
-///
-/// The same query `ritrovo_importer` uses: the kernel links no WASI clock into a
-/// plugin, so the database is the only clock a plugin can reach. Unlike the
-/// importer's copy this does not fall back to 0, because a badge computed from
-/// the epoch would show every deadline as decades away.
-fn current_timestamp() -> Option<i64> {
-    let result = host::query_raw("SELECT EXTRACT(EPOCH FROM NOW())::bigint AS ts", &[]);
-    result
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-        .and_then(|rows| rows.into_iter().next())
-        .and_then(|row| row.get("ts").and_then(|v| v.as_i64()))
+/// The current Unix timestamp.
+fn current_timestamp() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() as i64)
 }
 
 #[cfg(test)]
@@ -421,12 +399,17 @@ mod tests {
         }
     }
 
-    // The tap must not fall back to `changed` when there is no clock. Natively
-    // the SDK's `query_raw` stub returns no rows, which is exactly that case.
+    // The tap counts from the clock and never from `changed`: a CFP that closed
+    // after the last save has no badge, and one ten days off is closing however
+    // long ago the record was saved.
     #[test]
-    fn tap_renders_no_badge_without_a_clock() {
-        let item = make_conference(NOW + 3 * DAY, NOW);
-        assert!(__inner_tap_item_view(item).is_empty());
+    fn the_tap_counts_from_the_clock_and_not_from_changed() {
+        let now = current_timestamp();
+        assert!(now > NOW, "the clock reads {now}");
+        let closed = make_conference(now - 30 * DAY, now - 60 * DAY);
+        assert!(__inner_tap_item_view(closed).is_empty());
+        let closing = make_conference(now + 10 * DAY, now - 400 * DAY);
+        assert!(__inner_tap_item_view(closing).contains("cfp-badge--closing"));
     }
 
     // What the importer actually writes: a Date field, as `YYYY-MM-DD`. The old

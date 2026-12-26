@@ -5,9 +5,8 @@
 //!
 //! The deadlines are stored the way the kernel stores a `Date` field and the way
 //! `ritrovo_importer` writes one, `YYYY-MM-DD`, and the countdown is read against
-//! the database clock through the kernel's `db` host function, which the unit
-//! tests cannot reach: natively the SDK's `query_raw` stub returns no rows, so
-//! there the tap renders nothing at all.
+//! the clock the kernel gives a module (WASI `clock_time_get`,
+//! `crates/kernel/src/plugin/runtime.rs`), which only a run on the kernel proves.
 //!
 //! Needs Postgres (`DATABASE_URL`) and the assembled overlay:
 //!
@@ -51,8 +50,7 @@ fn the_kernel_installs_enables_and_loads_the_module() {
 
 /// One conference per deadline, each rendered through the view path.
 ///
-/// Each date is taken relative to the database's own today, which is the clock
-/// the plugin reads. Every Item's `changed` is then pushed 400 days into the
+/// Each date is taken relative to today in UTC, as the plugin counts it. Every Item's `changed` is then pushed 400 days into the
 /// past, because the badge used to count from `changed` and must not any more.
 #[test]
 fn each_deadline_renders_the_badge_for_its_distance() {

@@ -1183,17 +1183,11 @@ fn timestamp_to_year(ts: i64) -> u16 {
     year
 }
 
-/// Return the current Unix timestamp via the DB clock.
-///
-/// Used in `tap_queue_worker` where no `CronInput` is available.
+/// The current Unix timestamp, where no `CronInput` carries one.
 fn current_timestamp() -> i64 {
-    let result = host::query_raw("SELECT EXTRACT(EPOCH FROM NOW())::bigint AS ts", &[]);
-    result
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-        .and_then(|rows| rows.into_iter().next())
-        .and_then(|row| row.get("ts").and_then(|v| v.as_i64()))
-        .unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() as i64)
 }
 
 // ─── Database helpers ─────────────────────────────────────────────────
