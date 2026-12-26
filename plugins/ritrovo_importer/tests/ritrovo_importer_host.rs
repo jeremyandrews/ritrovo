@@ -1062,6 +1062,93 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
     });
 }
 
+/// Search finds a conference and a speaker by name with nothing written into
+/// `fields` for it: the kernel's search vector weights the title column A, and
+/// its Pagefind export puts the title inside the indexed body at the weight of
+/// an A (`crates/kernel/src/cron/pagefind.rs`, `render_fragment`).
+#[test]
+fn both_search_indexes_read_the_title_column_at_the_brief_s_weight() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        sqlx::query("DELETE FROM item WHERE title LIKE 'Quollsearch%'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let author = host::any_user(&pool).await;
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        for (item_type, title, fields) in [
+            (
+                "conference",
+                "Quollsearch Conf",
+                serde_json::json!({
+                    "field_start_date": "2099-06-01",
+                    "field_end_date": "2099-06-02",
+                }),
+            ),
+            ("speaker", "Quollsearch Rossi", serde_json::json!({})),
+        ] {
+            let made = items
+                .create(
+                    trovato_kernel::models::CreateItem {
+                        item_type: item_type.to_string(),
+                        title: title.to_string(),
+                        author_id: author,
+                        status: Some(1),
+                        promote: None,
+                        sticky: None,
+                        fields: Some(fields),
+                        stage_id: None,
+                        language: None,
+                        log: None,
+                    },
+                    &trovato_kernel::tap::UserContext::administrator(author, Vec::new()),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("create {title}: {e:#}"));
+
+            let (mirrored, weighted): (bool, bool) = sqlx::query_as(
+                "SELECT fields ? 'title', search_vector @@ to_tsquery('english', 'quollsearch:A') \
+                   FROM item WHERE id = $1",
+            )
+            .bind(made.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(!mirrored, "{title} carries a copy of its title in fields");
+            assert!(weighted, "{title} is not in the search vector at A");
+
+            let documents =
+                trovato_kernel::cron::indexable_documents_for(&pool, &items, Some(&[made.id]))
+                    .await
+                    .unwrap();
+            assert_eq!(documents.len(), 1, "{title} is not in the Pagefind export");
+            let page = trovato_kernel::cron::render_fragment(&documents[0]);
+            let body = &page[page.find("data-pagefind-body").expect("an indexed body")..];
+            // 10.0 is Pagefind's highest weight, the kernel's for an A.
+            assert!(
+                body.contains(&format!("data-pagefind-weight=\"10.0\">{title}</h1>")),
+                "{title} is not in the indexed body at A: {page}"
+            );
+
+            sqlx::query("DELETE FROM item WHERE id = $1")
+                .bind(made.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM item WHERE title LIKE 'Quollsearch%'"
+            )
+            .await,
+            0,
+            "the test left rows behind"
+        );
+    });
+}
+
 // ===========================================================================
 // Repairing what the source-id bug left behind
 // ===========================================================================
