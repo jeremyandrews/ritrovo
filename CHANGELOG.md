@@ -10,6 +10,7 @@
 - **behavior change** `ritrovo_access` asks for `edit conferences`, now granted to the editor and publisher roles; `edit any content` alone no longer opens or edits a conference ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - Search indexes titles from the kernel's own column; `ritrovo_importer` no longer copies them into `fields.title`, and migration 006 removes the copies ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** The editorial workflow has a Live to Incoming transition for `publish content` ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- FRICTION: 33 entries fixed at `ee7e9d01`, two new; STATUS: 39.2 done, eight rows no longer blocked on the kernel ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - `field_language` lists ten more languages, every one confs.tech names first ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 
 - Pin Trovato `main` `5e1efba1` (image `nightly-5e1efba`, 0.108.0); plugin pages are `MenuRoute::route` served by `tap_page`, JSON is tools ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))

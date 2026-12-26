@@ -138,9 +138,8 @@ field access (above), so `item.*` is the only shape that is both typed and safe.
 `fields.field_language` is the language the conference is **held** in. `url` is the
 conference's alias when it has one, otherwise `/item/{id}`.
 
-Under `/it/` (`/it/api/v1/conferences`) the kernel overlays Italian translations. Today
-that changes the title only: the gather merges a translation's fields with the original
-winning (`G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS`).
+Under `/it/` (`/it/api/v1/conferences`) the kernel overlays Italian translations, the
+title and the translated fields.
 
 `fields.field_online` is a JSON boolean for imported conferences. A conference submitted
 through `/conferences/submit` or saved through the kernel's edit form stores `"1"` or

@@ -114,10 +114,8 @@ anonymous visitor to the kernel's site-level anonymous cap. They are still off:
 any provider work. Switching them on is now a configuration decision, not a
 kernel gap.
 
-A change to `variable.search.yml` imported into a running site takes up to five
-minutes to apply: the kernel caches the search settings and `config import`
-does not drop the cached copy (`G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED`).
-Saving the search settings form at `/admin/config/search` applies it at once.
+A change to `variable.search.yml` imported into a running site applies at once:
+`config import` clears the kernel's cached copies.
 The demo's bootstrap keeps every outside request away until its imports are
 done, so the stages are off from the first request.
 
@@ -280,10 +278,6 @@ it. Two calls, 361 tokens. The form was not saved.
 
 What to know before relying on it:
 
-- **One press per page.** The second press on the same page answers "Invalid or
-  missing CSRF token": the script reuses the page's token and the route spends
-  it. Save, or reload, before the next one; a reload loses unsaved edits
-  (`G-AI-ASSIST-WORKS-ONCE-PER-PAGE`).
 - **No button on the description.** It is a `Blocks` field, and the buttons go
   on plain-text fields only (`G-AI-ASSIST-SKIPS-BLOCK-FIELDS`).
 - **Held to the budget** since the pin moved to `3a3572d`: a member past the

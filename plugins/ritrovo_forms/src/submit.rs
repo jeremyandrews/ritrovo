@@ -682,13 +682,8 @@ fn store(user_id: &str, draft: &str, step: i16, answers: &Answers) -> Option<Str
 
 /// A random UUID, generated here rather than by the database.
 ///
-/// **Why the plugin generates the key.** `INSERT ... RETURNING` is the obvious
-/// way to learn the id of a row just written, and a plugin cannot use it:
-/// `query_raw` refuses any statement that is not read-only, and `execute_raw`
-/// returns a row count and nothing else. The WIT declares a structured
-/// `db.insert` that does return the inserted row, and the SDK does not wrap it,
-/// so there is no way to call it from a plugin either. See FRICTION.md,
-/// `G-PLUGIN-CANNOT-READ-BACK-AN-INSERT`.
+/// **Why the plugin generates the key.** `execute_raw` returns a row count and
+/// nothing else, so a raw insert cannot say what id it was given.
 ///
 /// Generating the key on the writing side is a normal answer to that and not a
 /// workaround: the id is random, the database still enforces the primary key,

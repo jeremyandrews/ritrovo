@@ -726,13 +726,9 @@ viewer_jar="$(mktemp)"
 # conference it changed in its snapshot table; put it back on the way out.
 trap 'restore_cache_snapshot; rm -f "$JAR" "$editor_jar" "$publisher_jar" "$viewer_jar"' EXIT
 
-# Log in, retrying past the rate limiter.
-#
-# The kernel counts one login against the limit TWICE, once in the middleware and
-# once in the handler, so the documented five-per-minute is really two and a
-# script that logs in three users in a row trips it
-# (FRICTION.md, G-RATE-LIMIT-COUNTED-TWICE). Retrying is what makes these checks
-# about the editorial workflow rather than about the rate limiter.
+# Log in, retrying past the rate limiter: the kernel admits a few logins a
+# minute from one address, and this script makes several. Retrying is what makes
+# these checks about the editorial workflow rather than about the rate limiter.
 login_as() {
     jar="$1"
     username="$2"

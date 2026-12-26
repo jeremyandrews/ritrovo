@@ -68,20 +68,14 @@ Log in at `/user/login`.
 
 ### Why the bootstrap creates them rather than the registration form
 
-The brief's recipe is to register the three and activate them by SQL, and that is
-what this did first. It cannot work on this kernel. **The registration rate limit
-is counted twice per request** — once in the middleware and once in the handler —
-so the configured three per hour admits **one** account per hour. On a completely
-clean install the first POST succeeds, the second is refused by the handler and
-the third by the middleware, each with a different error shape.
-`FRICTION.md`, `G-RATE-LIMIT-COUNTED-TWICE`.
+The brief's recipe is to register the three and activate them by SQL. The kernel
+admits three registrations an hour from one address, and an administrator can
+make an active account directly, so the bootstrap does that.
 
 To watch registration itself, register a fourth account by hand at
-`/user/register`. Exactly one will succeed per hour, for the reason above. It
-will land inactive and with no role. Through 0.103 nothing in the kernel could activate
-it or give it one. On the pinned kernel the administrator can, at `/admin/people`, and
-`trovato user role-add <name> <role>` gives a role from the command line, which is what
-the bootstrap uses.
+`/user/register`. It will land inactive and with no role. The administrator
+activates it at `/admin/people`, and `trovato user role-add <name> <role>` gives it
+a role from the command line, which is what the bootstrap uses.
 
 ---
 

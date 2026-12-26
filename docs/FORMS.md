@@ -555,7 +555,6 @@ both.
 **Moderation.** `/admin/content/comments` is the kernel's, and at 0.103.0 it
 asks for `administer comments` rather than the administrator flag, so
 `demo/config` gives it to the editor and publisher roles.
-`G-ADMIN-SCREENS-ARE-ADMIN-ONLY` is narrowed to the content list.
 
 **Verified by:** `ritrovo_notify_host.rs::a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it`
 and `::an_anonymous_visitor_cannot_comment`; the rendered half, including the
