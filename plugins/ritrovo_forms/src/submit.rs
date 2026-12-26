@@ -728,11 +728,15 @@ fn discard(user_id: &str, draft: &str) {
 
 /// Create the conference on the Incoming stage, authored by the submitter.
 ///
-/// A raw insert rather than a host call, because there is no host call that
-/// creates an item on a named stage, and the kernel's own create ignores the
-/// stage marked default. This is the same insert `ritrovo_importer` makes and
-/// carries the same cost: it fires no taps.
-/// `G-NO-ITEM-STAGE-TRANSITION`, `G-ITEM-API-BYPASSES-ITEM-SERVICE`.
+/// A raw insert rather than `host::save_item`, because the kernel refuses the
+/// submitter that call: it wants `create conference content`, which would also
+/// open the kernel's own conference form to every member, and a create on
+/// Incoming is a move there from Live, which wants a workflow transition the
+/// submitter may make (`crates/kernel/src/host/item.rs`, `may_create_type`;
+/// `crates/kernel/src/content/item_service.rs`, `create_inner` and `may_move`).
+/// `the_kernel_still_refuses_a_member_s_create_on_incoming` fails on the day it
+/// does not. The cost is that no item tap fires and no revision is written.
+/// FRICTION.md, `G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`.
 ///
 /// The item's own `language` is the detected one when the site offers it and the
 /// site default otherwise, as `ritrovo_importer` writes it: the column is a
