@@ -898,6 +898,24 @@ else
     bad "nothing is on Incoming; the importer is landing conferences somewhere else"
 fi
 
+# The import and the demo seed write through the kernel's item service, so other
+# plugins' item taps fire on their writes. trovato_semantic shows it: its tap on
+# a saved item stamps the item's row in item_embed_state. Its own cron sweep
+# looks at Live items only, so an Incoming or a Curated row is the tap's work.
+imported_with="exists (select 1 from item_revision r where r.item_id = i.id and r.log = 'Imported from confs.tech')"
+tapped="$(sql "select count(*) || '/' || count(s.item_key) from item i left join item_embed_state s on s.item_key = i.id::text where i.type='conference' and i.stage_id='$INCOMING_STAGE' and $imported_with")"
+if [ "${tapped%%/*}" -gt 0 ] 2>/dev/null && [ "${tapped%%/*}" = "${tapped##*/}" ]; then
+    ok "another plugin's item tap fired for each of the ${tapped%%/*} imported conferences on Incoming"
+else
+    bad "another plugin's item tap did not fire for every import (imported/tapped: ${tapped:-nothing})"
+fi
+seed_tapped="$(sql "select count(*) || '/' || count(*) filter (where s.updated_at >= r.created and r.created > i.created) from item i join item_revision r on r.item_id = i.id and r.log = 'Demo seed: moved to curated' left join item_embed_state s on s.item_key = i.id::text where i.type='conference' and i.stage_id='$CURATED_STAGE'")"
+if [ "${seed_tapped%%/*}" -gt 0 ] 2>/dev/null && [ "${seed_tapped%%/*}" = "${seed_tapped##*/}" ]; then
+    ok "and again when the demo seed moved a conference to Curated (${seed_tapped%%/*} there)"
+else
+    bad "another plugin's item tap did not fire for the demo seed's moves (moved/tapped: ${seed_tapped:-nothing})"
+fi
+
 head_ "topics, shipped files and the conference form (A12a)"
 
 # STATUS 29.1, 34.2, D1, 36.3 and D23, each against the seeded conference whose
@@ -1148,15 +1166,15 @@ listing="$(curl -s "$BASE/conferences")"
 topic_links="$(curl -s "$BASE/conferences?fields.field_topics=$topic_id" | tr '\n' ' ' \
     | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="[^"]*"' \
     | sed 's/.*href="//; s/"$//; s/&#x2F;/\//g' || true)"
-topic_got="$(while IFS= read -r topic_link; do
-    [ -n "$topic_link" ] || continue
-    if [ "${topic_link#/item/}" != "$topic_link" ]; then
-        printf '%s\n' "${topic_link#/item/}"
-    else
-        topic_link_id="$(sql "select distinct replace(source, '/item/', '') from url_alias where alias = '${topic_link//\'/\'\'}' and source like '/item/%'" </dev/null)"
-        printf '%s\n' "${topic_link_id:-unresolved:$topic_link}"
-    fi
-done <<<"$topic_links" | LC_ALL=C sort | paste -sd, -)"
+# In one query for the whole page. A link no conference answers to stays in the
+# list as `unresolved:`, so it fails the comparison.
+topic_got="$(sql "select coalesce(string_agg(got, ',' order by got collate \"C\"), '') from (
+    select coalesce(case when link like '/item/%' then substr(link, 7) end,
+                    (select replace(min(a.source), '/item/', '') from url_alias a
+                      where a.alias = link and a.source like '/item/%'),
+                    'unresolved:' || link) as got
+      from unnest(string_to_array('${topic_links//\'/\'\'}', E'\\n')) as link
+     where link <> '') g")"
 if grep -q '<form id="gather_exposed_filters" action="/conferences" method="get"' <<<"$listing" \
     && grep -q 'name="fields.field_topics"' <<<"$listing" \
     && [ -n "$topic_want" ] && [ "$topic_got" = "$topic_want" ]; then
@@ -2291,6 +2309,27 @@ if printf '%s' "$search_live" | grep -q '"title":"Codemotion Roma 2026"'; then
     ok "/api/v1/search?q=Codemotion finds the Live seed conference"
 else
     bad "/api/v1/search?q=Codemotion did not find Codemotion Roma 2026: $(printf '%s' "$search_live" | head -c 120)"
+fi
+# An imported conference is among the first three results for its own name, for a
+# visitor and for a signed in editor: in the server's search with each session,
+# and in the Pagefind index, one file that every browser is given.
+title_where="i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' and i.title ~ '^[A-Za-z0-9 -]+\$' and exists (select 1 from item_revision r where r.item_id = i.id and r.log = 'Imported from confs.tech')"
+title_want="$(sql_text "select i.title from item i where $title_where order by i.fields->>'field_start_date', i.title limit 1")"
+if [ -n "$title_want" ]; then
+    top_three() { grep -o '"title":"[^"]*"' | sed 's/^"title":"//; s/"$//' | head -n 3 | grep -cxF "$title_want" || true; }
+    top_visitor="$(curl -s -G "$BASE/api/v1/search" --data-urlencode "q=$title_want" | top_three)"
+    top_editor="$(curl -s -b "$editor_jar" -G "$BASE/api/v1/search" --data-urlencode "q=$title_want" | top_three)"
+    top_browser=1
+    if command -v node >/dev/null 2>&1; then
+        top_browser="$(node "$ROOT/scripts/pagefind-query.mjs" "$BASE" "$title_want" 2>/dev/null | head -n 3 | cut -f1 | grep -cxF "$title_want" || true)"
+    fi
+    if [ "$top_visitor" -ge 1 ] && [ "$top_editor" -ge 1 ] && [ "$top_browser" -ge 1 ]; then
+        ok "the imported conference \"$title_want\" is in the first three results for its name, for a visitor, for editor_alice and in the browser's index"
+    else
+        bad "\"$title_want\" is not in the first three results for its name (visitor $top_visitor, editor $top_editor, browser index $top_browser)"
+    fi
+else
+    bad "no imported conference is on Live to search for"
 fi
 if [ -n "$hidden_id" ]; then
     hidden_title="$(sql_text "select title from item where id='$hidden_id'")"
