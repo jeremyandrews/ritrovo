@@ -13,7 +13,7 @@
 - No old address redirects: the kernel's redirects skip `/admin` and `/api`, and cannot carry a member's id ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - **behavior change** `ritrovo_cfp`: the assistant's tools are `ritrovo_cfp_find_conferences`, `ritrovo_cfp_cfps_closing_soon` and `ritrovo_cfp_set_cfp_end_date`, also on the tools API and MCP for holders of `edit any content`; a CFP date after the conference ends gets no proposal ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - **behavior change** MCP is the site's own `/mcp`, with an API token; `trovato-mcp` and `docker-compose.mcp.yml` are gone ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
-- `/conferences/similar` is answered by the kernel's `trovato_semantic` plugin, which its image lacks; the demo builds it from the pinned source (`scripts/build-kernel-plugins.sh`) ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
+- `/conferences/similar` is answered by the kernel's `trovato_semantic` plugin, which its image lacks; the demo builds it from the pinned source (`scripts/build-kernel-plugins.sh`), and a host test checks the ranking ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - The conference assistant changes only the conference its conversation is about, and refuses a date no calendar has, such as `2027-02-31` ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - `verify-demo.sh` never prints a token answer and always removes its token ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - The importer's two screens and the editorial queue render in the site's admin theme ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
@@ -23,7 +23,7 @@
 - Host tests fail on any route, menu entry or tool of a Ritrovo plugin the kernel skips or drops; `verify-demo.sh` checks the same, both tools, and the old addresses' 404s ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - `/api/v1/conferences` keeps answering anyone: its alias points at the kernel's `/api/v1/query/...` address, since the unversioned `/api` paths are gone ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - Dark mode sets the kernel's new palette tokens too, and the kernel's colour scheme control, which cannot turn Ritrovo's own colours, is hidden; the editorial queue and the importer's list use the admin theme's table ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
-- FRICTION: eight entries fixed at `5e1efba1`, five new ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
+- FRICTION: nine entries fixed at `5e1efba1`, six new ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 
 - **behavior change** The demo no longer sets `CACHE_TTL_ITEMS: 10`; the item cache keeps the kernel's 300-second default, and a plugin's raw write shows on the page within the kernel's 250 ms poll ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
 - The editorial screen no longer warns that a promoted conference can take the cache's lifetime to appear ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))

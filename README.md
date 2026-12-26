@@ -109,6 +109,7 @@ scripts/
   demo-cron.sh            The cron poker: drains the first import fast
   verify-demo.sh          What a populated site looks like, asserted over HTTP
   assemble-overlay.sh     Stage built plugins into overlay/ for PLUGINS_DIR
+  build-kernel-plugins.sh Add the kernel plugins its image lacks to overlay/
   sync-kernel-release.sh  Write kernel-release.toml into every file that names
                           the pinned release
 plugins/                  Each plugin's tests/ holds its host-in-the-loop suite
@@ -255,6 +256,7 @@ docker run -d --name ritrovo-test-pg -p 127.0.0.1:55432:5432 \
 docker run -d --name ritrovo-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine
 
 cargo build --target wasm32-wasip1 --release && scripts/assemble-overlay.sh
+scripts/build-kernel-plugins.sh
 DATABASE_URL=postgres://trovato:trovato@127.0.0.1:55432/trovato \
 REDIS_URL=redis://127.0.0.1:56379 \
 cargo test --workspace

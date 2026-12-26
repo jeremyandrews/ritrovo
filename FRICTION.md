@@ -3120,7 +3120,7 @@ principal, with the queue's as a background principal, and log it. Cache query
 embeddings. Let `embed_policy` exclude types and fields, and the backfill take a
 stage and a type.
 
-### G-EMBEDDINGS-HAVE-NO-TEST-PROVIDER: **[Low, NEW]** no test can reach an embedding provider, so similarity ranking can only be checked live
+### G-EMBEDDINGS-HAVE-NO-TEST-PROVIDER: **[Low, FIXED at `5e1efba1`]** no test can reach an embedding provider, so similarity ranking can only be checked live
 
 Found at `81290cc` (A9b). `embed` calls `validate_base_url`, which refuses
 loopback, private and `localhost` hosts (`crates/kernel/src/services/ai_provider.rs:395-444`,
@@ -3133,7 +3133,11 @@ directly instead.
 **What Ritrovo does.** The host test checks the gather's definition, pgvector and
 the no-embedding answer; the ranking is checked live (`docs/AI.md`).
 
-**Blocks.** A host test for 31.11's ranking.
+**At `5e1efba1`** a test may allow one loopback provider URL
+(`allow_loopback_provider_for_tests`, `crates/kernel/src/services/ai_provider.rs:646`), so
+`ritrovo_similar_host.rs` checks the ranking against a stand-in it serves itself.
+
+**Blocked.** A host test for 31.11's ranking.
 
 **Recommendation.** Serve `/embeddings` from the scripted provider, and give tests
 a way to allow its loopback address.
@@ -3929,6 +3933,21 @@ that script, and its line in `docker-compose.demo.yml`, when an image has the pl
 
 **Recommendation.** Add `-p trovato_semantic` to the `Dockerfile`'s plugin build, and
 check in CI that every plugin UPGRADING.md tells a site to enable is in the image.
+
+### G-SEMANTIC-SCREEN-502: **[Medium, NEW]** the semantic search screen is a 502 whenever it has something to queue
+
+Found at `5e1efba1` (A44). With a provider on and an item not yet embedded, the plugin's
+status page adds its backfill form, whose id is `semantic_backfill`
+(`plugins/trovato_semantic/src/lib.rs:95`). The kernel requires a plugin's form id to start
+with the plugin's name (`crates/kernel/src/routes/plugin_api.rs:1777`) and answers 502,
+"Plugin returned an invalid form". Items swept while no provider was on stay `pending`,
+and this button is the only thing that queues them again.
+
+**Impact for Ritrovo.** The demo ships with its providers off, so its items are swept
+before anyone sets a key. `docs/AI.md` gives the one line of SQL that has them swept again.
+
+**Recommendation.** Name the form `trovato_semantic_backfill`, and render the page with a
+provider on in the plugin's own tests.
 
 ### G-TOOL-CALL-HIDES-ITS-CONVERSATION: **[Medium, NEW]** an assistant's tool is not told which conversation called it
 

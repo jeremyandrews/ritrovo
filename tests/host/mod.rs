@@ -793,6 +793,8 @@ async fn disable_ritrovo_plugins_except(pool: &PgPool, keep: &[&str]) {
         "ritrovo_forms",
         "ritrovo_notify",
         "ritrovo_translate",
+        // The kernel's own, which only the similar-conferences suite enables.
+        "trovato_semantic",
     ] {
         if !keep.contains(&name) {
             let _ = trovato_kernel::plugin::status::set_status(

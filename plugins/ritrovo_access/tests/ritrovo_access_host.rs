@@ -3660,9 +3660,7 @@ fn the_search_ai_stages_read_the_model_s_text_past_a_thinking_block() {
 /// its own so the kernel's relevance order stands, and the Postgres it runs on
 /// has pgvector, so the kernel made its embedding table. With no embedding it
 /// can reach, which is CI and every keyless install, the page answers 200 with
-/// no rows and no error. The ranking itself needs a live embedding provider:
-/// the kernel refuses a loopback one on this path and its scripted provider
-/// serves no embeddings (`FRICTION.md`, `G-EMBEDDINGS-HAVE-NO-TEST-PROVIDER`).
+/// no rows and no error. The ranking itself is `ritrovo_similar_host.rs`'s.
 #[test]
 fn similar_conferences_ranks_live_conferences_by_q_and_is_empty_without_embeddings() {
     serial(async {

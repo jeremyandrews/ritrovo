@@ -146,6 +146,7 @@ jobs:
         run: |
           cargo build --target wasm32-wasip1 --release
           scripts/assemble-overlay.sh
+          scripts/build-kernel-plugins.sh
 
       # As in ci.yml: pipefail, and a suite that did not run, or ignored a
       # test, is a failure rather than a quiet green.

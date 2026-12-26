@@ -138,6 +138,7 @@ repository: the SDK is a git dependency on the public Trovato repository (see
 cd ritrovo
 cargo build --target wasm32-wasip1 --release
 scripts/assemble-overlay.sh                    # -> overlay/plugins/<name>/
+scripts/build-kernel-plugins.sh                # trovato_semantic, for similar conferences
 
 # 2. Build the kernel from a Trovato checkout you never modify.
 cd ../trovato
