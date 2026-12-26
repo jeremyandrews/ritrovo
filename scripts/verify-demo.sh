@@ -1143,9 +1143,20 @@ topic_where="with recursive below(id) as (select '$topic_id'::uuid union select 
 topic_total="$(sql "select count(*) from ($topic_where) m")"
 topic_want="$(sql "select coalesce(string_agg(id::text, ',' order by id::text collate \"C\"), '') from (select id from ($topic_where) m order by start, title limit 25) p")"
 listing="$(curl -s "$BASE/conferences")"
-topic_got="$(curl -s "$BASE/conferences?fields.field_topics=$topic_id" | tr '\n' ' ' \
-    | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="&#x2F;item&#x2F;[0-9a-f-]*"' \
-    | sed 's/.*&#x2F;item&#x2F;//; s/"$//' | LC_ALL=C sort | paste -sd, -)"
+# A card links the conference's own address, /conferences/<name>, or /item/<id>
+# for one that has none, so each link is resolved back to the item it names.
+topic_links="$(curl -s "$BASE/conferences?fields.field_topics=$topic_id" | tr '\n' ' ' \
+    | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="[^"]*"' \
+    | sed 's/.*href="//; s/"$//; s/&#x2F;/\//g' || true)"
+topic_got="$(while IFS= read -r topic_link; do
+    [ -n "$topic_link" ] || continue
+    if [ "${topic_link#/item/}" != "$topic_link" ]; then
+        printf '%s\n' "${topic_link#/item/}"
+    else
+        topic_link_id="$(sql "select distinct replace(source, '/item/', '') from url_alias where alias = '${topic_link//\'/\'\'}' and source like '/item/%'" </dev/null)"
+        printf '%s\n' "${topic_link_id:-unresolved:$topic_link}"
+    fi
+done <<<"$topic_links" | LC_ALL=C sort | paste -sd, -)"
 if grep -q '<form id="gather_exposed_filters" action="/conferences" method="get"' <<<"$listing" \
     && grep -q 'name="fields.field_topics"' <<<"$listing" \
     && [ -n "$topic_want" ] && [ "$topic_got" = "$topic_want" ]; then
@@ -1828,7 +1839,7 @@ else
             && [[ "$text" == *"/item/$NOTIFY_CONF#comment-$notice_comment"* ]] && [ "$subject_ok" = "1" ]; then
             ok "editor_alice is mailed the comment at once: Mailpit shows 'New comment on $NOTIFY_TITLE' quoting it, with its link"
         else
-            bad "editor_alice's notice does not name the conference and the comment: $(printf '%s' "$text" | head -c 300)"
+            bad "editor_alice's notice does not name the conference and the comment, or is not one mail (subject matches: ${subject_ok:-none}; comment $notice_comment): $(printf '%s' "$text" | head -c 300)"
         fi
     else
         bad "no comment notice reached editor_alice in Mailpit within 180 s"
