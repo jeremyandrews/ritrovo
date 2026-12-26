@@ -66,8 +66,8 @@ in their cell. One thing is less than it was: 38.5's detail and topic reads need
 account or a token, because the kernel's tools refuse an anonymous caller.
 
 **Superseded again, 2026-12-26 (A42).** The kernel pin moved to Trovato `main`
-at `ee7e9d019ff58cba04236880e32767dc4cd118ff` (workspace 0.108.0), image
-`ghcr.io/jeremyandrews/trovato:nightly-ee7e9d0`. Where Ritrovo worked around the
+at `c7fff878af2378bb3c6f1c6782096e67a6d3b3b9` (workspace 0.108.0), image
+`ghcr.io/jeremyandrews/trovato:nightly-c7fff87`. Where Ritrovo worked around the
 kernel for something the kernel now does, the workaround is deleted: the editorial
 screen, the raw writes of the import and the demo seed, the stand-in for `edit
 conferences`, the copied titles and the clock read from the database. Rows the move

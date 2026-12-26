@@ -1,9 +1,9 @@
 # Ritrovo: Friction Log
 
 Produced by running Ritrovo's six plugins on the kernel they ship against. Since
-A42 that is Trovato `main` at `rev ee7e9d019ff58cba04236880e32767dc4cd118ff`
+A42 that is Trovato `main` at `rev c7fff878af2378bb3c6f1c6782096e67a6d3b3b9`
 (workspace version 0.108.0, `KERNEL_API_VERSION (0, 108)`, image
-`ghcr.io/jeremyandrews/trovato:nightly-ee7e9d0`), the same revision the workspace
+`ghcr.io/jeremyandrews/trovato:nightly-c7fff87`), the same revision the workspace
 pins for `trovato-sdk` and the test-only `trovato-kernel`. The A18
 paragraph below and the entries it adds cite
 `a611404df9dfeeafe7370baf21d2d0feef0d1c85`. Entries
@@ -233,8 +233,9 @@ the end of the findings: `G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN` (Medium),
 `G-NO-REDIRECT-FROM-A-RESERVED-PATH` (Low) and
 `G-KERNEL-PAGES-NEED-A-BLOCK-A-THEME-MAY-LACK` (Medium).
 
-**A42, 2026-12-26, Trovato `main` at `ee7e9d01`.** The pin moved from `5e1efba1`,
-and every open entry was read against the new source. 34 are **FIXED at main
+**A42, 2026-12-26, Trovato `main` at `c7fff878`.** The pin moved from `5e1efba1`,
+and every open entry was read against the source at `ee7e9d01`; the one commit
+after it changes deployment files only. 34 are **FIXED at main
 ee7e9d01**, each marked in place with the kernel file and line, and with whether a
 test here shows it or the source was read. The workarounds for
 `G-NO-ITEM-STAGE-TRANSITION`, `G-ITEM-API-BYPASSES-ITEM-SERVICE`,

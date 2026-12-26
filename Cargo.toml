@@ -44,13 +44,13 @@ license = "GPL-2.0-or-later"
 # revs and the recorded pin below included. Then review the diff.
 #
 # kernel-release:begin pin
-#   source              ee7e9d019ff58cba04236880e32767dc4cd118ff (kernel main, no release tag)
-#   rev                 ee7e9d019ff58cba04236880e32767dc4cd118ff
+#   source              c7fff878af2378bb3c6f1c6782096e67a6d3b3b9 (kernel main, no release tag)
+#   rev                 c7fff878af2378bb3c6f1c6782096e67a6d3b3b9
 #   Trovato version     0.108.0 (the workspace version at that commit)
 #   KERNEL_API_VERSION  (0, 108)
 #
 # A nightly pin: the rev is a commit on Trovato's main branch, and the
-# ghcr.io/jeremyandrews/trovato:nightly-ee7e9d0 image the demo runs is the multi-arch nightly
+# ghcr.io/jeremyandrews/trovato:nightly-c7fff87 image the demo runs is the multi-arch nightly
 # whose build provenance names that commit.
 # The plugin manifests declare `api_version = "0.108"` to match.
 # kernel-release:end pin
@@ -58,7 +58,7 @@ license = "GPL-2.0-or-later"
 # `trovato-sdk` pulls `trovato-sdk-macros` through a repo-relative path
 # dependency; cargo resolves that inside the git checkout, so only this one
 # entry is needed.
-trovato-sdk = { git = "https://github.com/jeremyandrews/trovato.git", rev = "ee7e9d019ff58cba04236880e32767dc4cd118ff" }
+trovato-sdk = { git = "https://github.com/jeremyandrews/trovato.git", rev = "c7fff878af2378bb3c6f1c6782096e67a6d3b3b9" }
 
 # trovato-kernel: TEST ONLY, and pinned to the same revision as the SDK above.
 #
@@ -77,7 +77,7 @@ trovato-sdk = { git = "https://github.com/jeremyandrews/trovato.git", rev = "ee7
 # against another kernel is a test that proves nothing about what ships;
 # demo/checks/src/lib.rs asserts the two pins are the same string, so moving one
 # without the other fails the build.
-trovato-kernel = { git = "https://github.com/jeremyandrews/trovato.git", rev = "ee7e9d019ff58cba04236880e32767dc4cd118ff" }
+trovato-kernel = { git = "https://github.com/jeremyandrews/trovato.git", rev = "c7fff878af2378bb3c6f1c6782096e67a6d3b3b9" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

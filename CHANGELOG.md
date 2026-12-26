@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Pin Trovato `main` `ee7e9d01` (image `nightly-ee7e9d0`) ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- Pin Trovato `main` `c7fff878` (image `nightly-c7fff87`) ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** The editorial screen is removed; "Editorial queue" opens the kernel's content list filtered to Incoming, whose "Move selected to stage" does its job; `/admin/content/ritrovo-access/editorial` is 404 ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - The demo seed moves conferences through the kernel's item service, each with a revision ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - `ritrovo_cfp` and `ritrovo_importer` read the kernel's clock instead of asking the database ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
