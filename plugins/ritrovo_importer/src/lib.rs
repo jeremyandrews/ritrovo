@@ -562,7 +562,7 @@ fn conference_list(request: &ApiRequest) -> ApiResponse {
         );
     } else {
         body.push_str(
-            "<table>\n<thead><tr><th>Title</th><th>Starts</th><th>City</th>\
+            "<table class=\"table\">\n<thead><tr><th>Title</th><th>Starts</th><th>City</th>\
              <th>Country</th><th>Source id</th></tr></thead>\n<tbody>\n",
         );
         for row in &rows {

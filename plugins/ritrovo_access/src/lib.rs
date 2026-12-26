@@ -617,7 +617,7 @@ fn editorial_queue(request: &ApiRequest, notice: Option<&str>) -> ApiResponse {
         "<form method=\"post\" action=\"/admin/content/ritrovo-access/editorial?stage={stage}\">\n\
          <input type=\"hidden\" name=\"_token\" value=\"{token}\">\n\
          <input type=\"hidden\" name=\"from\" value=\"{stage}\">\n\
-         <table>\n<tr><th></th><th>Conference</th><th>Starts</th><th>City</th></tr>\n",
+         <table class=\"table\">\n<tr><th></th><th>Conference</th><th>Starts</th><th>City</th></tr>\n",
         token = escape_html(&request.csrf_token),
     ));
 

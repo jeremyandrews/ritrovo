@@ -20,6 +20,7 @@
 - `page.html` offers the kernel's `page_body` block, which its search, account and item form pages fill ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - Host tests fail on any route, menu entry or tool of a Ritrovo plugin the kernel skips or drops; `verify-demo.sh` checks the same, both tools, and the old addresses' 404s ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - `/api/v1/conferences` keeps answering anyone: its alias points at the kernel's `/api/v1/query/...` address, since the unversioned `/api` paths are gone ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
+- Dark mode sets the kernel's new palette tokens too, and the kernel's colour scheme control, which cannot turn Ritrovo's own colours, is hidden; the editorial queue and the importer's list use the admin theme's table ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - FRICTION: eight entries fixed at `5e1efba1`, four new ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 
 - **behavior change** The demo no longer sets `CACHE_TTL_ITEMS: 10`; the item cache keeps the kernel's 300-second default, and a plugin's raw write shows on the page within the kernel's 250 ms poll ([#44](https://github.com/jeremyandrews/ritrovo/pull/44))
