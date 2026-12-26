@@ -577,6 +577,7 @@ fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
             ("Quollconf Second Incoming", Some(INCOMING_STAGE)),
             ("Quollconf Curated", Some(CURATED_STAGE)),
             ("Quollconf Live", None),
+            ("Quollconf Third Incoming", Some(INCOMING_STAGE)),
         ] {
             made.push(
                 host::create_conference(&pool, &items, title, stage, serde_json::json!({}))
@@ -629,9 +630,29 @@ fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
             "a move the workflow does not name was made"
         );
 
+        // The same for a publisher, who may publish: `publish content` takes a
+        // conference from Curated to Live, never straight from Incoming.
+        let (publisher, publisher_id) = app.login_as_new_member(&["publisher"]).await;
+        move_on_content_list(app, &publisher, &incoming_list, &live, second).await;
+        assert_eq!(
+            stage_of(&pool, second).await,
+            INCOMING_STAGE,
+            "a publisher skipped Curated"
+        );
+        move_on_content_list(app, &publisher, &incoming_list, CURATED_STAGE, second).await;
+        assert_eq!(stage_of(&pool, second).await, CURATED_STAGE);
+        let curated_list = stage_list(CURATED_STAGE);
+        move_on_content_list(app, &publisher, &curated_list, &live, second).await;
+        assert_eq!(
+            stage_of(&pool, second).await,
+            live,
+            "the publisher may not publish at all, so the refusal above proves nothing"
+        );
+
         // A member is refused the list. The action's form is only on that
         // list, so a post with a token that is good for the member's session
         // names no form the kernel built for them, and is refused as well.
+        let third = made[4];
         let (member, member_id) = app.login_as_new_member(&[]).await;
         let refused = app.get(&incoming_list, &member).await;
         assert_eq!(refused.status, 403, "{}", refused.body);
@@ -640,15 +661,45 @@ fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
             .post_form(
                 "/admin/content/bulk",
                 &format!(
-                    "_token={token}&action=move_to_stage&stage={CURATED_STAGE}&ids%5B%5D={second}"
+                    "_token={token}&action=move_to_stage&stage={CURATED_STAGE}&ids%5B%5D={third}"
                 ),
                 &member,
             )
             .await;
         assert_eq!(refused.status, 400, "{}", refused.body);
-        assert_eq!(stage_of(&pool, second).await, INCOMING_STAGE);
+        assert_eq!(stage_of(&pool, third).await, INCOMING_STAGE);
 
-        clean_up(&pool, &made, &[editor_id, member_id]).await;
+        // With a form the kernel did build for them it is the permission that
+        // refuses: someone who opened the list as an editor and is a plain
+        // member by the time they press Apply moves nothing. The post itself is
+        // taken, because every member holds `edit own content`; the batch it
+        // starts then refuses the conference, which is not theirs.
+        let list = app.get(&incoming_list, &editor).await;
+        let form = &list.body[list.body.find(r#"id="content_bulk_form""#).unwrap()..];
+        let body = format!(
+            "{}&action=move_to_stage&stage={CURATED_STAGE}&ids%5B%5D={third}",
+            form_tokens(form)
+        );
+        sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+            .bind(editor_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        app.state.permissions().invalidate_user(editor_id);
+        let refused = app.post_form("/admin/content/bulk", &body, &editor).await;
+        assert_eq!(refused.status, 303, "{}", refused.body);
+        assert!(
+            refused.location.contains("batch="),
+            "the post ran no batch, so this measures nothing: {}",
+            refused.location
+        );
+        assert_eq!(
+            stage_of(&pool, third).await,
+            INCOMING_STAGE,
+            "a member with a valid form moved a conference"
+        );
+
+        clean_up(&pool, &made, &[editor_id, publisher_id, member_id]).await;
     });
 }
 
@@ -1705,6 +1756,102 @@ fn form_tokens(html: &str) -> String {
     )
 }
 
+/// The plugin, the configuration and the importer's state table, which the seed
+/// reads (created by the importer's own migration rather than by hand), with no
+/// conference and no trace of an earlier import or seed.
+async fn prepare_seed(pool: &sqlx::PgPool) {
+    host::install_and_enable(pool, PLUGIN).await.unwrap();
+    host::import_demo_config(pool).await;
+    host::run_migrations(pool, "ritrovo_importer").await;
+    sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'")
+        .execute(pool)
+        .await
+        .unwrap();
+    clean_up_seed(pool).await;
+}
+
+/// Delete every conference, the importer's marker and the seed's variables, and
+/// prove nothing is left.
+async fn clean_up_seed(pool: &sqlx::PgPool) {
+    for sql in [
+        "DELETE FROM item WHERE type = 'conference'",
+        "DELETE FROM ritrovo_state WHERE name = 'historical_import_queued'",
+        "DELETE FROM site_config WHERE key LIKE 'plugin.ritrovo_access.%demo_seed%'",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    let leftover: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM item WHERE type = 'conference') \
+              + (SELECT count(*) FROM item_revision WHERE log LIKE 'Demo seed:%') \
+              + (SELECT count(*) FROM ritrovo_state WHERE name = 'historical_import_queued') \
+              + (SELECT count(*) FROM site_config WHERE key LIKE 'plugin.ritrovo_access.%demo_seed%')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(leftover, 0, "the test left rows behind");
+}
+
+/// `count` upcoming conferences on Incoming, a day apart.
+async fn create_upcoming(
+    pool: &sqlx::PgPool,
+    items: &trovato_kernel::content::ItemService,
+    count: u32,
+) {
+    for n in 0..count {
+        let day = format!("2099-01-{:02}", n + 1);
+        host::create_conference(
+            pool,
+            items,
+            &format!("Upcoming {n}"),
+            Some(INCOMING_STAGE),
+            serde_json::json!({"field_start_date": day, "field_end_date": day}),
+        )
+        .await;
+    }
+}
+
+/// Record that the importer has queued everything, as its `tap_install` does.
+async fn import_finished(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_queued', '1') \
+         ON CONFLICT (name) DO UPDATE SET value = '1'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// One cron call to the plugin, as the kernel's `system` account.
+async fn seed_cron(
+    pool: &sqlx::PgPool,
+    disp: &std::sync::Arc<trovato_kernel::tap::TapDispatcher>,
+) -> serde_json::Value {
+    host::json(
+        &host::dispatch(
+            pool,
+            disp,
+            PLUGIN,
+            "tap_cron",
+            &serde_json::json!({"timestamp": host::now()}).to_string(),
+            host::background(pool).await,
+            host::offline_client(),
+        )
+        .await,
+    )
+}
+
+/// How many conferences are on a stage.
+async fn on_stage(pool: &sqlx::PgPool, stage: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM item WHERE type = 'conference' AND stage_id = $1::uuid",
+    )
+    .bind(stage)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// The demo seed runs once the import has finished, however small the feed.
 ///
 /// It used to wait for 80 upcoming conferences, and the live feed fell to 54 in
@@ -1717,98 +1864,31 @@ fn form_tokens(html: &str) -> String {
 fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
     serial(async {
         let pool = host::fresh_pool().await;
-        host::install_and_enable(&pool, PLUGIN).await.unwrap();
-        host::import_demo_config(&pool).await;
-        // The importer's state table, which the seed reads; created by the
-        // importer's own migration rather than by hand.
-        host::run_migrations(&pool, "ritrovo_importer").await;
-        sqlx::query("DELETE FROM item WHERE type = 'conference'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM ritrovo_state WHERE name = 'historical_import_queued'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM site_config WHERE key = 'plugin.ritrovo_access.ritrovo_access.demo_seed_done'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        prepare_seed(&pool).await;
 
         let disp = host::dispatcher(PLUGIN);
         let items = host::items(&pool, &disp);
-        for n in 0..8 {
-            let dates = serde_json::json!({
-                "field_start_date": format!("2099-01-{:02}", n + 1),
-                "field_end_date": format!("2099-01-{:02}", n + 1),
-            });
-            host::create_conference(
-                &pool,
-                &items,
-                &format!("Upcoming {n}"),
-                Some(INCOMING_STAGE),
-                dates,
-            )
-            .await;
-        }
+        create_upcoming(&pool, &items, 8).await;
         let past = serde_json::json!({
             "field_start_date": "2001-01-01",
             "field_end_date": "2001-01-02",
         });
         host::create_conference(&pool, &items, "Long Gone", Some(INCOMING_STAGE), past).await;
 
-        let cron = |pool: sqlx::PgPool,
-                    disp: std::sync::Arc<trovato_kernel::tap::TapDispatcher>| async move {
-            host::json(
-                &host::dispatch(
-                    &pool,
-                    &disp,
-                    PLUGIN,
-                    "tap_cron",
-                    &serde_json::json!({"timestamp": host::now()}).to_string(),
-                    host::background(&pool).await,
-                    host::offline_client(),
-                )
-                .await,
-            )
-        };
-
-        let waiting = cron(pool.clone(), disp.clone()).await;
+        let waiting = seed_cron(&pool, &disp).await;
         assert_eq!(
             waiting["status"], "waiting",
             "seeded before the import finished: {waiting}"
         );
 
-        sqlx::query(
-            "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_queued', '1') \
-             ON CONFLICT (name) DO UPDATE SET value = '1'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        import_finished(&pool).await;
 
-        let seeded = cron(pool.clone(), disp.clone()).await;
+        let seeded = seed_cron(&pool, &disp).await;
         assert_eq!(seeded["status"], "seeded", "{seeded}");
         assert_eq!(seeded["published"], 6, "{seeded}");
         assert_eq!(seeded["curated"], 2, "{seeded}");
 
-        let on_stage = |stage: &'static str| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT count(*) FROM item WHERE type = 'conference' AND stage_id = $1::uuid",
-                )
-                .bind(stage)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-            }
-        };
-        assert_eq!(on_stage(CURATED_STAGE).await, 2);
+        assert_eq!(on_stage(&pool, CURATED_STAGE).await, 2);
         // Each move went through the item service: it wrote a revision.
         // Six were curated and then published, two curated.
         let moves: Vec<(String, i64)> = sqlx::query_as(
@@ -1827,13 +1907,96 @@ fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
             "the seed's moves wrote no revisions of their own"
         );
         assert_eq!(
-            on_stage(INCOMING_STAGE).await,
+            on_stage(&pool, INCOMING_STAGE).await,
             1,
             "the past conference stays on Incoming"
         );
 
-        let again = cron(pool.clone(), disp.clone()).await;
+        let again = seed_cron(&pool, &disp).await;
         assert_eq!(again["status"], "skipped", "the seed ran twice: {again}");
+
+        clean_up_seed(&pool).await;
+    });
+}
+
+/// A seed that cannot finish is finished by a later cron call, with the
+/// conferences it chose at the start and no others.
+///
+/// First the choice cannot be stored, so nothing moves. Then one conference's
+/// publish is refused by the database, after it reached Curated: the run must
+/// not count as done. By the next call a sooner conference has been imported,
+/// which a fresh choice would have published in its place.
+#[test]
+fn a_demo_seed_that_fails_part_way_is_finished_by_the_next_cron_call() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        prepare_seed(&pool).await;
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        create_upcoming(&pool, &items, 8).await;
+        import_finished(&pool).await;
+        let live = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
+
+        sqlx::raw_sql(
+            "CREATE FUNCTION ritrovo_test_refuse() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER ritrovo_test_refuse BEFORE INSERT OR UPDATE ON site_config \
+             FOR EACH ROW WHEN (NEW.key LIKE '%demo_seed_plan') \
+             EXECUTE FUNCTION ritrovo_test_refuse()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let unstored = seed_cron(&pool, &disp).await;
+        assert_eq!(unstored["status"], "retrying", "{unstored}");
+        assert_eq!(on_stage(&pool, INCOMING_STAGE).await, 8);
+
+        sqlx::raw_sql(
+            "DROP TRIGGER ritrovo_test_refuse ON site_config; \
+             CREATE TRIGGER ritrovo_test_refuse BEFORE UPDATE ON item \
+             FOR EACH ROW WHEN (NEW.title = 'Upcoming 2' \
+               AND OLD.stage_id = '0193a5a0-0000-7000-8000-000000000003') \
+             EXECUTE FUNCTION ritrovo_test_refuse()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let partial = seed_cron(&pool, &disp).await;
+        assert_eq!(partial["status"], "retrying", "{partial}");
+        assert_eq!(on_stage(&pool, &live).await, 5);
+        assert_eq!(on_stage(&pool, CURATED_STAGE).await, 3);
+
+        sqlx::raw_sql(
+            "DROP TRIGGER ritrovo_test_refuse ON item; DROP FUNCTION ritrovo_test_refuse()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sooner = host::create_conference(
+            &pool,
+            &items,
+            "Sooner",
+            Some(INCOMING_STAGE),
+            serde_json::json!({
+                "field_start_date": "2098-01-01",
+                "field_end_date": "2098-01-01",
+            }),
+        )
+        .await;
+        let finished = seed_cron(&pool, &disp).await;
+        assert_eq!(finished["status"], "seeded", "{finished}");
+        assert_eq!(finished["published"], 1, "{finished}");
+        assert_eq!(on_stage(&pool, &live).await, 6);
+        assert_eq!(on_stage(&pool, CURATED_STAGE).await, 2);
+        assert_eq!(
+            stage_of(&pool, sooner.id).await,
+            INCOMING_STAGE,
+            "the retry published a conference the seed had not chosen"
+        );
+        let again = seed_cron(&pool, &disp).await;
+        assert_eq!(again["status"], "skipped", "{again}");
+
+        clean_up_seed(&pool).await;
     });
 }
 

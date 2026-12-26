@@ -44,6 +44,9 @@ const INCOMING_STAGE: &str = "0193a5a0-0000-7000-8000-000000000002";
 const INCOMING: &str = "incoming";
 const CURATED: &str = "curated";
 
+/// The Curated stage's id.
+const CURATED_STAGE: &str = "0193a5a0-0000-7000-8000-000000000003";
+
 /// Machine name of the public stage.
 const LIVE: &str = "live";
 
@@ -289,6 +292,9 @@ pub fn tap_menu() -> Vec<MenuRoute> {
 /// Variable recording that the demo's opening editorial state has been set up.
 const SEED_FLAG: &str = "ritrovo_access.demo_seed_done";
 
+/// The variable holding the [`SeedPlan`] while the seed is being carried out.
+const SEED_PLAN: &str = "ritrovo_access.demo_seed_plan";
+
 /// How many conferences the seed publishes to Live, at most.
 const SEED_TO_LIVE: i64 = 60;
 
@@ -338,14 +344,109 @@ const IMPORTER_HISTORICAL_QUEUED: &str = "historical_import_queued";
 /// # Why it is safe to run repeatedly
 ///
 /// Guarded by a variable, and by its own precondition: it does nothing until
-/// something has been imported. An operator who wants the demo back in its
-/// opening state clears the variable.
+/// something has been imported. The variable is set only once every chosen
+/// conference is where it belongs; until then each cron call takes up the
+/// stored [`SeedPlan`] where the last one stopped. An operator who wants the
+/// demo back in its opening state clears both variables.
 #[plugin_tap]
 pub fn tap_cron(_input: CronInput) -> serde_json::Value {
-    if host::variables_get(SEED_FLAG, "0").unwrap_or_else(|_| "0".to_string()) == "1" {
-        return serde_json::json!({"status": "skipped", "reason": "already_seeded"});
+    match host::variables_get(SEED_FLAG, "0") {
+        Ok(done) if done == "1" => {
+            return serde_json::json!({"status": "skipped", "reason": "already_seeded"});
+        }
+        Ok(_) => {}
+        Err(code) => return seed_retry(&format!("could not read {SEED_FLAG}: host error {code}")),
     }
 
+    let plan = match host::variables_get(SEED_PLAN, "") {
+        Ok(stored) if stored.is_empty() => match new_seed_plan() {
+            Ok(plan) => plan,
+            Err(answer) => return answer,
+        },
+        Ok(stored) => match serde_json::from_str::<SeedPlan>(&stored) {
+            Ok(plan) => plan,
+            Err(e) => return seed_retry(&format!("{SEED_PLAN} does not parse: {e}")),
+        },
+        Err(code) => return seed_retry(&format!("could not read {SEED_PLAN}: host error {code}")),
+    };
+
+    let Some(stages) = stages_of(plan.live.iter().chain(&plan.curated)) else {
+        return seed_retry("could not read the chosen conferences' stages");
+    };
+    // A conference that is gone, or already past where the seed would put it,
+    // needs nothing more.
+    let on = |id: &String, stage: &str| stages.get(id).is_some_and(|on| on == stage);
+
+    let (mut published, mut curated, mut failed) = (0u64, 0u64, 0u64);
+    // The workflow has no move from Incoming straight to Live, for the seed as
+    // for anyone: a conference is curated, then published.
+    for id in &plan.live {
+        let moved = if on(id, INCOMING_STAGE) {
+            move_to(id, CURATED) && move_to(id, LIVE)
+        } else if on(id, CURATED_STAGE) {
+            move_to(id, LIVE)
+        } else {
+            continue;
+        };
+        if moved {
+            published += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    for id in plan.curated.iter().filter(|id| on(id, INCOMING_STAGE)) {
+        if move_to(id, CURATED) {
+            curated += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        return seed_retry(&format!("{failed} conference(s) could not be moved"));
+    }
+
+    if let Err(code) = host::variables_set(SEED_FLAG, "1") {
+        return seed_retry(&format!("could not set {SEED_FLAG}: host error {code}"));
+    }
+
+    host::log(
+        "info",
+        "ritrovo_access",
+        &format!("demo seed: published {published}, curated {curated}"),
+    );
+
+    serde_json::json!({
+        "status": "seeded",
+        "published": published,
+        "curated": curated,
+    })
+}
+
+/// The conferences the seed moves, chosen once and stored before the first
+/// move. A run that stops part way is finished by the next cron call from the
+/// same list, so it never publishes a second batch in place of what failed.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SeedPlan {
+    /// Item ids to publish.
+    live: Vec<String>,
+    /// Item ids to leave on Curated.
+    curated: Vec<String>,
+}
+
+/// Say why the seed is not finished. The flag stays unset, so the next cron
+/// call takes it up again.
+fn seed_retry(reason: &str) -> serde_json::Value {
+    host::log(
+        "error",
+        "ritrovo_access",
+        &format!("demo seed not finished, the next cron call retries it: {reason}"),
+    );
+    serde_json::json!({"status": "retrying", "reason": reason})
+}
+
+/// Choose the conferences and store the choice, or the answer `tap_cron` gives
+/// when it is too early or something failed.
+fn new_seed_plan() -> Result<SeedPlan, serde_json::Value> {
     // The importer works forward from 2015, so the early cron cycles see
     // thousands of conferences that finished years ago and almost no upcoming
     // ones. Seeding then would publish the handful that happened to exist and
@@ -354,45 +455,49 @@ pub fn tap_cron(_input: CronInput) -> serde_json::Value {
     let upcoming = count_upcoming_on_stage(INCOMING_STAGE);
     let full = upcoming >= SEED_TO_LIVE + SEED_TO_CURATED;
     if !full && (upcoming == 0 || !import_settled()) {
-        return serde_json::json!({
+        return Err(serde_json::json!({
             "status": "waiting",
             "reason": "import_not_finished",
             "upcoming": upcoming,
-        });
+        }));
     }
 
     let (to_live, to_curated) = seed_split(upcoming);
-    let soonest = soonest_on_incoming(to_live + to_curated);
-    let (live, queue) = soonest.split_at(soonest.len().min(to_live as usize));
-    // The workflow has no move from Incoming straight to Live, for the seed as
-    // for anyone: a conference is curated, then published.
-    let published = live
-        .iter()
-        .filter(|id| move_to(id, CURATED) && move_to(id, LIVE))
-        .count();
-    let curated = queue.iter().filter(|id| move_to(id, CURATED)).count();
+    let mut live = soonest_on_incoming(to_live + to_curated)
+        .filter(|soonest| !soonest.is_empty())
+        .ok_or_else(|| seed_retry("could not read the soonest conferences on Incoming"))?;
+    let curated = live.split_off(live.len().min(to_live as usize));
+    let plan = SeedPlan { live, curated };
+    serde_json::to_string(&plan)
+        .map_err(|e| e.to_string())
+        .and_then(|json| {
+            host::variables_set(SEED_PLAN, &json).map_err(|code| format!("host error {code}"))
+        })
+        .map_err(|e| seed_retry(&format!("could not store {SEED_PLAN}: {e}")))?;
+    Ok(plan)
+}
 
-    if let Err(code) = host::variables_set(SEED_FLAG, "1") {
-        // The seed has already run; failing to record that would run it again
-        // next cycle and publish another batch, so say so loudly.
-        host::log(
-            "error",
-            "ritrovo_access",
-            &format!("demo seed ran but could not set {SEED_FLAG}: host error {code}"),
-        );
-    }
-
-    host::log(
-        "info",
-        "ritrovo_access",
-        &format!("demo seed: published {published}, curated {curated}, of {upcoming} upcoming"),
-    );
-
-    serde_json::json!({
-        "status": "seeded",
-        "published": published,
-        "curated": curated,
-    })
+/// The stage each of these conferences is on now, by id. `None` when it cannot
+/// be read; an id with no entry is a conference that is gone.
+fn stages_of<'a>(
+    ids: impl Iterator<Item = &'a String>,
+) -> Option<std::collections::HashMap<String, String>> {
+    let ids: Vec<&str> = ids.map(String::as_str).collect();
+    let json = host::query_raw(
+        "SELECT id::text AS id, stage_id::text AS stage FROM item \
+         WHERE id::text = ANY(string_to_array($1, ','))",
+        &[serde_json::json!(ids.join(","))],
+    )
+    .ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    rows.iter()
+        .map(|row| {
+            Some((
+                row.get("id")?.as_str()?.to_string(),
+                row.get("stage")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// How many of `upcoming` conferences the seed publishes and how many it curates.
@@ -457,9 +562,10 @@ fn count_upcoming_on_stage(stage_uuid: &str) -> i64 {
 /// The soonest upcoming conferences on Incoming, at most `limit`.
 ///
 /// "Soonest upcoming" rather than "first N": a demo whose front page is full of
-/// conferences that finished two years ago is a worse demo.
-fn soonest_on_incoming(limit: i64) -> Vec<String> {
-    let rows = host::query_raw(
+/// conferences that finished two years ago is a worse demo. `None` when they
+/// cannot be read.
+fn soonest_on_incoming(limit: i64) -> Option<Vec<String>> {
+    let json = host::query_raw(
         "SELECT id::text AS id FROM item \
          WHERE type = 'conference' \
            AND stage_id = $1::uuid \
@@ -467,22 +573,12 @@ fn soonest_on_incoming(limit: i64) -> Vec<String> {
          ORDER BY fields->>'field_start_date', id \
          LIMIT $2",
         &[serde_json::json!(INCOMING_STAGE), serde_json::json!(limit)],
-    );
-    match rows {
-        Ok(json) => serde_json::from_str::<Vec<serde_json::Value>>(&json)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|row| Some(row.get("id")?.as_str()?.to_string()))
-            .collect(),
-        Err(code) => {
-            host::log(
-                "error",
-                "ritrovo_access",
-                &format!("demo seed could not read Incoming: host error {code}"),
-            );
-            Vec::new()
-        }
-    }
+    )
+    .ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    rows.iter()
+        .map(|row| Some(row.get("id")?.as_str()?.to_string()))
+        .collect()
 }
 
 /// Move one conference to a stage through the kernel's item service, as an
