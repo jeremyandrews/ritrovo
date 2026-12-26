@@ -226,16 +226,35 @@ mod tests {
         assert_eq!(alter(form.clone()), form);
     }
 
+    /// The declaration of the field called `name`, wherever the type nests it.
+    fn find_field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+        if value.get("field_name").and_then(Value::as_str) == Some(name) {
+            return Some(value);
+        }
+        match value {
+            Value::Object(map) => map.values().find_map(|v| find_field(v, name)),
+            Value::Array(list) => list.iter().find_map(|v| find_field(v, name)),
+            _ => None,
+        }
+    }
+
     /// The kernel refuses a save whose language the type does not name, so a
     /// language detection writes has to be one it does.
     #[test]
     fn the_type_names_every_language_detection_can_write() {
-        let conference = include_str!("../../../demo/config/item_type.conference.yml");
+        let conference: Value = serde_yml::from_str(include_str!(
+            "../../../demo/config/item_type.conference.yml"
+        ))
+        .unwrap();
+        let named = find_field(&conference, "field_language")
+            .and_then(|field| field.pointer("/settings/allowed_values"))
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("field_language names no allowed_values"));
         let mut languages = crate::detect::DETECTED.to_vec();
         languages.push(crate::DEFAULT_LANGUAGE);
         for code in languages {
-            let entry = format!("- key: {code}\n          label: {}\n", label(code));
-            assert!(conference.contains(&entry), "{entry} is not in the type");
+            let entry = json!({ "key": code, "label": label(code) });
+            assert!(named.contains(&entry), "{entry} is not in {named:?}");
         }
     }
 

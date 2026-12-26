@@ -3922,11 +3922,30 @@ trovato_semantic`. The image's build names each plugin it compiles, and that one
 named (`Dockerfile:112-126`), so `/app/plugins` in `nightly-5e1efba` has no such
 directory and the command has nothing to install.
 
-**Impact for Ritrovo.** `/conferences/similar` answers 200 and lists nothing, whatever
-keys are set. `scripts/demo-bootstrap.sh` enables the plugin when an image has it.
+**Impact for Ritrovo.** On the image alone `/conferences/similar` lists nothing, whatever
+keys are set. The demo compiles the plugin itself, unchanged, from the Trovato checkout
+cargo fetches for the SDK, into its overlay (`scripts/build-kernel-plugins.sh`). Delete
+that script, and its line in `docker-compose.demo.yml`, when an image has the plugin.
 
 **Recommendation.** Add `-p trovato_semantic` to the `Dockerfile`'s plugin build, and
 check in CI that every plugin UPGRADING.md tells a site to enable is in the image.
+
+### G-TOOL-CALL-HIDES-ITS-CONVERSATION: **[Medium, NEW]** an assistant's tool is not told which conversation called it
+
+Found at `5e1efba1` (A44). The assistant's old tool call carried `scope_id`, the item the
+conversation is about. `ToolRequest` (`crates/plugin-sdk/src/types.rs:3584`) carries the
+channel and a proposal id and no scope, so an item scope's write tool must take the item's
+id from the model, which may name any item its user can edit. The kernel does store the
+scope on the proposal (`crates/kernel/src/tools/invoke.rs:374`), but only after the
+describe call has returned.
+
+**Impact for Ritrovo.** `ritrovo_cfp_set_cfp_end_date` reads the kernel's own tables by raw
+SQL to keep a conversation to its conference: `ai_conversation` before a proposal and
+`tool_proposal` at Apply. With conversations open about two conferences, the wrong one can
+still file a proposal; Apply refuses it.
+
+**Recommendation.** Give `ToolRequest` the conversation's scope and scope id, on describe
+and on execute.
 
 ### G-TOOLS-REFUSE-ANONYMOUS-CALLERS: **[Medium, NEW]** a plugin has no way left to serve public JSON
 

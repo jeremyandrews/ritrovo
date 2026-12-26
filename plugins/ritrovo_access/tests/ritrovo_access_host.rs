@@ -3126,7 +3126,7 @@ fn with_the_providers_as_shipped_no_ai_request_leaves_the_site() {
 /// with text, whether or not a provider was usable, and this test pinned that
 /// (`FRICTION.md`, `G-EMBED-JOB-QUEUED-WITH-NO-PROVIDER`). The embedding code
 /// is now that optional plugin's, which these suites do not load, so nothing at
-/// all may queue here. With the plugin on, as the demo has it, a save queues one
+/// all may queue here. With the plugin on, as in the demo, a save queues one
 /// job, and the worker drops it when no provider is configured.
 #[test]
 fn a_save_queues_no_embed_job_without_the_semantic_plugin() {
@@ -3976,6 +3976,24 @@ async fn api_token(pool: &sqlx::PgPool, user: uuid::Uuid) -> String {
     raw
 }
 
+/// Remove members this test made. Their tokens go with them.
+async fn remove_members(pool: &sqlx::PgPool, members: &[uuid::Uuid]) {
+    sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+        .bind(members)
+        .execute(pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM users WHERE id = ANY($1)) \
+              + (SELECT COUNT(*) FROM api_tokens WHERE user_id = ANY($1))",
+    )
+    .bind(members)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0, "the test left members or tokens behind");
+}
+
 /// An editor's token lists conference content and reads a Curated conference;
 /// a member's token lists the Live conference and cannot read the Curated one;
 /// a token that is not one is refused before any session exists.
@@ -4099,6 +4117,8 @@ fn the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refus
                 "the token {bad:?} was not refused"
             );
         }
+
+        remove_members(&pool, &[editor, member]).await;
     });
 }
 
@@ -4128,6 +4148,8 @@ fn the_site_s_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_d
                 .is_some_and(|m| m.contains("invalid query_id")),
             "{ran}"
         );
+
+        remove_members(&pool, &[editor]).await;
     });
 }
 

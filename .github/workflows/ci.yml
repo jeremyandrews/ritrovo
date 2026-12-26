@@ -193,6 +193,8 @@ jobs:
             a_question_with_one_word_no_conference_contains_retrieves_no_context \
             an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied \
             a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at_apply \
+            a_conversation_cannot_change_another_conference_s_cfp_date \
+            an_impossible_cfp_date_gets_no_proposal \
             a_member_without_the_scope_s_permission_is_refused_and_no_model_is_asked \
             the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_a_bad_token \
             the_site_s_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot \

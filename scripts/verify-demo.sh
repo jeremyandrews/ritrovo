@@ -2291,7 +2291,7 @@ fi
 # 200 to the issued one (G-API-TOKENS-NEVER-AUTHENTICATE, fixed on the pinned
 # kernel). The kernel's CSRF token is single-use, so the revoke reads a fresh
 # one, and the token is revoked whatever the checks found.
-token_json="$(curl -s -b "$editor_jar" -X POST "$BASE/api/v1/tokens" -H 'Content-Type: application/json' -H "X-CSRF-Token: $(csrf_of "$editor_jar")" -d '{"name":"verify-demo","scopes":["full"],"expires_in_days":1}')"
+token_json="$(curl -s -w '\n%{http_code}' -b "$editor_jar" -X POST "$BASE/api/v1/tokens" -H 'Content-Type: application/json' -H "X-CSRF-Token: $(csrf_of "$editor_jar")" -d '{"name":"verify-demo","scopes":["full"],"expires_in_days":1}')"
 api_token="$(printf '%s' "$token_json" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
 token_id="$(printf '%s' "$token_json" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
 if [ -n "$api_token" ] && [ -n "$token_id" ]; then
@@ -2317,7 +2317,15 @@ if [ -n "$api_token" ] && [ -n "$token_id" ]; then
         bad "revoking the verify-demo token answered $revoke_code; it is left on editor_alice's account"
     fi
 else
-    bad "/api/v1/tokens issued no token to an editor: $(printf '%s' "$token_json" | head -c 120)"
+    # Never the answer itself: it may hold a working token.
+    bad "/api/v1/tokens issued no token to an editor, or one this script cannot read (HTTP ${token_json##*$'\n'})"
+fi
+# By the database, so a token whose answer could not be read goes too.
+sql "delete from api_tokens where name='verify-demo'" >/dev/null
+if [ "$(sql "select count(*) from api_tokens where name='verify-demo'")" = "0" ]; then
+    ok "no verify-demo token is left"
+else
+    bad "a verify-demo token is left on editor_alice's account"
 fi
 
 # The kernel's ad-hoc gather route used to hand an anonymous caller the fields
@@ -2451,8 +2459,8 @@ else
 fi
 
 # Similar conferences (STATUS 31.11): the kernel's semantic_similarity gather
-# over pgvector, which the kernel's trovato_semantic plugin answers when the image
-# carries it. The demo's Postgres has pgvector, so the embedding table is there; every conference page links to the page (the main menu's link
+# over pgvector, answered by the kernel's trovato_semantic plugin, which the demo
+# builds from source. The demo's Postgres has pgvector, so the embedding table is there; every conference page links to the page (the main menu's link
 # is checked with the others); and
 # with no OpenAI key the page answers with no rows and no error. With a key each
 # request is an embedding call, so the rows are not checked here.
@@ -2472,6 +2480,15 @@ case "$similar" in
     *" 200") ok "/conferences/similar?q=... answers 200" ;;
     *) bad "/conferences/similar?q=... answered ${similar##* }, expected 200" ;;
 esac
+# An administrator is told when nothing answers the ranking; a visitor only sees
+# an empty list, which is also what no key looks like.
+semantic_status="$(sql "select status from plugin_status where name='trovato_semantic'")"
+similar_admin="$(curl -s -b "$JAR" -w ' %{http_code}' "$BASE/conferences/similar?q=rust")"
+if [ "$semantic_status" = "1" ] && [ "${similar_admin##* }" = "200" ] && [[ "$similar_admin" != *trovato_semantic* ]]; then
+    ok "trovato_semantic is enabled and answers the similar-conferences ranking"
+else
+    bad "nothing answers the similar-conferences ranking: trovato_semantic's status is '${semantic_status:-absent}'"
+fi
 if [ "$openai_key_state" = "RITROVO_OPENAI_API_KEY (not set)" ]; then
     if [[ "$similar" == *"No similar conferences found."* ]] && [[ "$similar" != *card--conf* ]]; then
         ok "with no OpenAI key, similar conferences shows no rows and no error"

@@ -391,6 +391,11 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
     let Some(item) = item else {
         return ToolResponse::not_found("the conference could not be loaded");
     };
+    if !is_the_conversation_s(request, &item.id.to_string()) {
+        return ToolResponse::invalid(
+            "this conversation is about another conference; only that one's date can be changed here",
+        );
+    }
     let current = field_text(item.fields.get("field_cfp_end_date"));
     let end = field_text(item.fields.get("field_end_date"));
     // The date rule this plugin owns: refused here, before a proposal exists,
@@ -432,6 +437,60 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
                     format!("the conference could not be saved (host error {code})"),
                 ),
             }
+        }
+    }
+}
+
+/// The scope a stored proposal was made in; no scope for one made over MCP or
+/// the tools API.
+const PROPOSAL_SCOPE_SQL: &str = "\
+SELECT scope, scope_id FROM tool_proposal WHERE id = $1::uuid";
+
+/// Whether this person has an assistant conversation open about a conference.
+const OPEN_CONVERSATION_SQL: &str = "\
+SELECT 1 AS found FROM ai_conversation \
+WHERE user_id = $1::uuid AND scope = $2 AND scope_id = $3 AND status = 'open'";
+
+/// Whether an assistant call names the conference its conversation is about.
+///
+/// The model supplies the id, and the kernel does not tell a tool which
+/// conversation called it (FRICTION.md, G-TOOL-CALL-HIDES-ITS-CONVERSATION). So
+/// a proposal is refused unless this editor has a conversation open about the
+/// conference, and Apply, where the stored proposal does say which conversation
+/// made it, refuses any other conference. A failed read refuses too. A call over
+/// MCP or the tools API belongs to no conversation and may name any conference.
+fn is_the_conversation_s(request: &ToolRequest, conference: &str) -> bool {
+    let rows = |sql: &str, params: &[serde_json::Value]| {
+        host::query_raw(sql, params)
+            .ok()
+            .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok())
+    };
+    match (request.mode, request.proposal_id.as_deref()) {
+        (ToolMode::Describe, _) if request.channel == "assistant" => rows(
+            OPEN_CONVERSATION_SQL,
+            &[
+                serde_json::json!(request.user_id),
+                serde_json::json!(SCOPE),
+                serde_json::json!(conference),
+            ],
+        )
+        .is_some_and(|found| !found.is_empty()),
+        (ToolMode::Execute, Some(proposal)) => {
+            rows(PROPOSAL_SCOPE_SQL, &[serde_json::json!(proposal)])
+                .and_then(|found| found.into_iter().next())
+                .is_some_and(|row| in_scope(&row, conference))
+        }
+        _ => true,
+    }
+}
+
+/// Whether a proposal made in `row`'s scope may change `conference`.
+fn in_scope(row: &serde_json::Value, conference: &str) -> bool {
+    match row.get("scope").and_then(serde_json::Value::as_str) {
+        None => true,
+        Some(scope) => {
+            scope == SCOPE
+                && row.get("scope_id").and_then(serde_json::Value::as_str) == Some(conference)
         }
     }
 }
@@ -491,6 +550,18 @@ mod tests {
         ] {
             assert_eq!(days_to_date(date_to_days(date).unwrap()), date);
         }
+    }
+
+    #[test]
+    fn a_proposal_changes_only_the_conference_its_conversation_is_about() {
+        let row = |scope: Option<&str>, id: Option<&str>| {
+            in_scope(&serde_json::json!({"scope": scope, "scope_id": id}), "a")
+        };
+        assert!(row(Some(SCOPE), Some("a")));
+        assert!(row(None, None));
+        assert!(!row(Some(SCOPE), Some("b")));
+        assert!(!row(Some(SCOPE), None));
+        assert!(!row(Some("another_scope"), Some("a")));
     }
 
     #[test]

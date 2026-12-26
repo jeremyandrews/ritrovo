@@ -719,7 +719,8 @@ async fn call_tool(
 /// other stage, an id that does not exist and an id that is no id.
 /// `ritrovo_importer_topics_list` answers the topic tags as a tree.
 ///
-/// Both by a signed in member's session and by the member's API token. A caller
+/// Both by a signed in member's session and by the member's API token holding
+/// `content:read` alone. A caller
 /// with neither is refused, although the anonymous role holds the tools'
 /// permission: the kernel's tools endpoint asks for a login first
 /// (`crates/kernel/src/routes/api_tools.rs`, `principal`). The `/api/v1` routes
@@ -760,7 +761,10 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
             &pool,
             member,
             "importer host test",
-            &trovato_kernel::auth_scope::TokenGrant::full(),
+            // The least a token needs, as docs/API.md and docs/AI.md say.
+            &trovato_kernel::auth_scope::TokenGrant::new(&[
+                trovato_kernel::auth_scope::Scope::ContentRead,
+            ]),
         )
         .await
         .unwrap();

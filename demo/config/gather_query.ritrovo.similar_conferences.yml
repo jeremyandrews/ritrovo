@@ -5,8 +5,8 @@
 # OpenAI text-embedding-3-small) on every request, searches the pgvector store
 # for the nearest conference embeddings, and orders the rows by that distance,
 # because the gather declares no sort of its own. The embeddings and the ranking are
-# the kernel's optional trovato_semantic plugin's, whose cron embeds the items; an
-# image without it (FRICTION.md, G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN) lists nothing.
+# the kernel's optional trovato_semantic plugin's, whose cron embeds the items. The
+# kernel image lacks it, so the demo builds it (scripts/build-kernel-plugins.sh).
 #
 # With no plugin, no `q`, no key, no provider or no pgvector a visitor gets no rows
 # and no error, and the page says so. Each query is one embedding call, held to the

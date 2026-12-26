@@ -836,6 +836,131 @@ fn a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at
     });
 }
 
+/// Post one message to a conversation with the model scripted to call the write
+/// tool, and return the answer's events.
+async fn ask_for_date(
+    f: &AssistantFixture,
+    editor: &str,
+    conversation: uuid::Uuid,
+    conference: uuid::Uuid,
+    date: &str,
+) -> Vec<serde_json::Value> {
+    f.recorder.push(calls(
+        "t1",
+        "ritrovo_cfp_set_cfp_end_date",
+        serde_json::json!({"conference": conference.to_string(), "date": date}),
+    ));
+    f.recorder
+        .push(Scripted::ok(ai::anthropic_reply("Done.", 30, 10)));
+    let answer = post_json(
+        f.app,
+        &format!("/api/v1/assistant/{conversation}/message"),
+        serde_json::json!({"message": "Change the date"}),
+        editor,
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    sse_events(&answer.body)
+}
+
+/// The refusal of the one tool call in `events`, which offered no proposal.
+fn refusal(events: &[serde_json::Value]) -> String {
+    assert!(
+        !events.iter().any(|e| e["type"] == "proposal"),
+        "a refused change was offered to the editor: {events:?}"
+    );
+    let result = events
+        .iter()
+        .find(|e| e["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("no tool result in {events:?}"));
+    assert_eq!(result["ok"], false, "{result}");
+    result["summary"].as_str().unwrap().to_string()
+}
+
+/// A conversation about one conference cannot change another, although the model
+/// supplies the id: no proposal is made for a conference this editor has no
+/// conversation about, and where they have one about each, Apply refuses the
+/// proposal the wrong conversation made.
+#[test]
+fn a_conversation_cannot_change_another_conference_s_cfp_date() {
+    serial(async {
+        let f = assistant_fixture().await;
+        let app = f.app;
+        let (editor, editor_id) = app.login_as_new_member(&["editor"]).await;
+        let other: uuid::Uuid = sqlx::query_scalar(
+            "UPDATE item SET stage_id = (SELECT stage_id FROM item WHERE id = $1) \
+             WHERE type = 'conference' AND title = 'Wombat Rust Curated' RETURNING id",
+        )
+        .bind(f.live.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        app.state.items().invalidate(other);
+        let conversation = open_conversation(app, &editor, f.live.id).await;
+
+        let events = ask_for_date(&f, &editor, conversation, other, &f.corrected).await;
+        let why = refusal(&events);
+        assert!(why.contains("about another conference"), "{why}");
+
+        open_conversation(app, &editor, other).await;
+        let events = ask_for_date(&f, &editor, conversation, other, &f.corrected).await;
+        let proposal = events
+            .iter()
+            .find(|e| e["type"] == "proposal")
+            .unwrap_or_else(|| panic!("{events:?}"));
+        let applied = post_json(
+            app,
+            &format!(
+                "/api/v1/assistant/{conversation}/proposals/{}/apply",
+                proposal["proposal_id"].as_str().unwrap()
+            ),
+            serde_json::json!({}),
+            &editor,
+        )
+        .await;
+        assert!(
+            applied.body.contains("about another conference"),
+            "{}",
+            applied.body
+        );
+        assert_eq!(stored_cfp_end(&f.pool, other).await, f.cfp_end);
+        assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.cfp_end);
+
+        remove_editor(&f.pool, editor_id).await;
+    });
+}
+
+/// A day its month does not have is no date: no proposal is made for it, long
+/// before the conference ends as it may be.
+#[test]
+fn an_impossible_cfp_date_gets_no_proposal() {
+    serial(async {
+        let f = assistant_fixture().await;
+        let (editor, editor_id) = f.app.login_as_new_member(&["editor"]).await;
+        let conversation = open_conversation(f.app, &editor, f.live.id).await;
+        let events = ask_for_date(&f, &editor, conversation, f.live.id, "2026-02-31").await;
+        let why = refusal(&events);
+        assert!(why.contains("2026-02-31 is not a date"), "{why}");
+        assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.cfp_end);
+        remove_editor(&f.pool, editor_id).await;
+    });
+}
+
+/// Remove an editor a test made, with their conversations and proposals, and the
+/// fixture's conferences.
+async fn remove_editor(pool: &sqlx::PgPool, editor: uuid::Uuid) {
+    for sql in [
+        "DELETE FROM tool_proposal WHERE user_id = $1",
+        "DELETE FROM users WHERE id = $1",
+    ] {
+        sqlx::query(sql).bind(editor).execute(pool).await.unwrap();
+    }
+    sqlx::query("DELETE FROM item WHERE type = 'conference' AND title LIKE 'Wombat Rust%'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// A member holds `use ai` but neither `use ai assistant` nor `edit any
 /// content`: no launcher on the conference page, the conversation page is
 /// refused, an editor's conversation is not theirs to post to, and no provider

@@ -97,8 +97,8 @@ output), a call of 1,000 tokens in and 300 out costs about 0.00025 USD.
 | The MCP server (`/mcp`) | none: it reads and writes content and calls no model | nothing | yes, for whoever holds an API token |
 | AI Assist on the edit form | one per button press, at most 10 a minute | the editor's daily budget; logged as `trovato_ai` | yes, for whoever can open an item form: editors and publishers |
 | Search expansion and summary | one each per search | the member's daily budget, or the kernel's site-level cap for anonymous visitors | **no**, see below |
-| Similar conferences (`/conferences/similar?q=`) | one embedding call per page view with a `q`, once `trovato_semantic` is on | the member's daily budget, or the site's cap for anonymous visitors | not at the pinned image, see below |
-| Embedding the items (`trovato_semantic`) | one embedding call per item, and one per later save | the plugin's background budget | by itself, from cron, once `trovato_semantic` is on and `RITROVO_OPENAI_API_KEY` is set |
+| Similar conferences (`/conferences/similar?q=`) | one embedding call per page view with a `q` | the member's daily budget, or the site's cap for anonymous visitors | yes, for anyone, once the provider is on |
+| Embedding the items (`trovato_semantic`) | one embedding call per item, and one per later save | the plugin's background budget | by itself, from cron, once the provider is on and `RITROVO_OPENAI_API_KEY` is set |
 | Conference summaries (`trovato_ai` field rule) | one per save through the edit form, by a member holding `use ai` | the member's daily budget | configured, but never runs at the pinned kernel |
 
 ### Why the search AI stages are off
@@ -177,19 +177,24 @@ The model can call three tools:
 
 | Tool | Kind | What it does |
 | :- | :- | :- |
-| `find_conferences` | read | upcoming Live conferences by topic, city or both, soonest first, up to ten, each with its address |
-| `cfps_closing_soon` | read | open calls for papers closing within some days (default 14, at most 90), soonest first |
-| `propose_cfp_end_date` | write | proposes a corrected CFP end date for this conference |
+| `ritrovo_cfp_find_conferences` | read | upcoming Live conferences by topic, city or both, soonest first, up to ten, each with its address |
+| `ritrovo_cfp_cfps_closing_soon` | read | open calls for papers closing within some days (default 14, at most 90), soonest first |
+| `ritrovo_cfp_set_cfp_end_date` | write | proposes a corrected CFP end date for this conference, and for no other |
 
 A read runs as soon as the model calls it, through the kernel's gather pipeline,
 as the editor and on the Live stage. A write never runs on the model's say-so.
 The kernel asks the plugin to describe the change and shows it as a proposal
 card ("Change the CFP end date of ... from ... to ..."). Only the editor's Apply
 saves it, through the kernel's item service, as a revision with the editor's
-reason in its log. A date after the conference ends is refused when applied;
-the proposal stays open with the refusal as its outcome, which is what a
-refused apply does since Trovato `b3b2c0c2`
-(`G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL`).
+reason in its log. A date after the conference ends, or one no calendar has, is
+refused before there is a proposal, and the model is told why. If the conference
+changes afterwards so that the date no longer fits, Apply refuses it and the
+proposal stays open with the refusal as its outcome.
+
+The model names the conference by its id, so the plugin checks it: a proposal is
+refused unless the editor has a conversation open about that conference, and Apply
+refuses one made in a conversation about another
+(`G-TOOL-CALL-HIDES-ITS-CONVERSATION`).
 
 `ritrovo_cfp`'s suite drives all of this through the kernel's own routes with
 the kernel's scripted provider playing the model: the read runs and returns only
@@ -304,11 +309,11 @@ ranked by how close their text is to the query. Every conference page links to
 it with its own title as the query, and so does the main menu ("Similar"). It is
 the `semantic_similarity` gather operator over pgvector, configured in
 `gather_query.ritrovo.similar_conferences.yml` and answered by the kernel's
-optional `trovato_semantic` plugin. **The pinned kernel image does not carry that
-plugin** (`G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN`), so for now the demo's page answers 200
-and lists nothing, with a key or without. `scripts/demo-bootstrap.sh` enables the plugin
-as soon as an image has it. On a Trovato you build yourself, build and enable it, and
-then:
+optional `trovato_semantic` plugin. The pinned kernel image does not carry that
+plugin (`G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN`), so the demo builds it from the pinned
+kernel's source into its overlay (`scripts/build-kernel-plugins.sh`) and enables it.
+By hand, run that script after `scripts/assemble-overlay.sh` and enable the plugin.
+Then:
 
 1. The demo's Postgres is `pgvector/pgvector:pg16`, and CI's is
    `pgvector/pgvector:pg17`. On a Postgres without the extension the site

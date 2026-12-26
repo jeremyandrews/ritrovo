@@ -100,7 +100,8 @@ services:
       timeout: 3s
       retries: 20
 
-  # Compile the six plugins to WebAssembly and stage them where PLUGINS_DIR can
+  # Compile the six plugins, and the kernel's trovato_semantic, which its image
+  # leaves out, to WebAssembly and stage them where PLUGINS_DIR can
   # reach them. Runs to completion, then exits; the kernel waits for it.
   #
   # The repository is mounted READ-ONLY and the sources are copied into a volume
@@ -132,6 +133,8 @@ services:
         cd /build/src && cargo build --target wasm32-wasip1 --release
         echo "==> assembling the overlay"
         scripts/assemble-overlay.sh /overlay/plugins
+        echo "==> adding the kernel plugins the image does not carry"
+        scripts/build-kernel-plugins.sh /overlay/plugins
         ls -la /overlay/plugins
 
   # The demo's mail catcher. An SMTP server that keeps every message and

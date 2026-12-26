@@ -87,14 +87,14 @@ RITROVO_PLUGINS="ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritro
 #                   forms and its presave field rules (docs/AI.md). The AI
 #                   permissions the role files grant are the kernel's own, so
 #                   the import does not need it enabled first.
-KERNEL_PLUGINS="trovato_search trovato_ai"
-
-# trovato_semantic  embeddings and the gather filter that ranks by meaning, which
-#                   left the kernel for this plugin. /conferences/similar lists
-#                   nothing without it. The pinned image does not carry it
-#                   (FRICTION.md, G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN), so it is
-#                   enabled when an image does and reported when one does not.
-OPTIONAL_KERNEL_PLUGINS="trovato_semantic"
+#
+#   trovato_semantic  embeddings and the gather filter that ranks by meaning:
+#                   /conferences/similar lists nothing without it. The pinned
+#                   image does not carry it (FRICTION.md,
+#                   G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN), so the demo's
+#                   plugin-builder builds it into the overlay from the pinned
+#                   kernel's source (scripts/build-kernel-plugins.sh).
+KERNEL_PLUGINS="trovato_search trovato_ai trovato_semantic"
 
 say() { printf '\n==> %s\n' "$*"; }
 
@@ -308,13 +308,6 @@ done
 say "enabling the kernel plugins the demo uses"
 for plugin in $KERNEL_PLUGINS; do
     ./trovato plugin enable "$plugin"
-done
-for plugin in $OPTIONAL_KERNEL_PLUGINS; do
-    if ./trovato plugin list 2>/dev/null | grep -q "^$plugin "; then
-        ./trovato plugin enable "$plugin"
-    else
-        echo "note: this kernel image has no $plugin; similar conferences will list nothing"
-    fi
 done
 
 # ── 5. The seeded content ────────────────────────────────────────────────────
