@@ -161,16 +161,24 @@ for path in /admin/config/search /admin/reports/search; do
 done
 
 head_ "search"
-results="$(curl -s "$BASE/search?q=rust" | grep -o '[0-9]\+ results\? for' | head -n 1)"
+# Since Trovato 5a2bcd0f (B284b) /search runs one engine per request: an
+# anonymous visitor gets the Pagefind page and the server runs no query, and
+# engine=server, where the page's noscript refresh sends a browser without
+# JavaScript, is the server's results. The server check asks for those.
+results="$(curl -s "$BASE/search?q=rust&engine=server" | grep -o '[0-9]\+ results\? for' | head -n 1)"
 if [ -n "$results" ]; then
-    ok "/search?q=rust returns $results \"rust\" in the server-rendered HTML"
+    ok "/search?q=rust&engine=server returns $results \"rust\" in the server-rendered HTML"
 else
-    bad "/search?q=rust returned no result count"
+    bad "/search?q=rust&engine=server returned no result count"
 fi
-# That count is not what a visitor sees. templates/search.html always loads
-# scolta.js, which imports the Pagefind index and CLEARS the server's results when
-# the import 404s (G-SEARCH-PAGE-BLANK-WITHOUT-INDEX). The check that matches the
-# browser is therefore whether the script the page asks for is actually there.
+anon_search="$(curl -s "$BASE/search?q=rust")"
+if [[ "$anon_search" == *'id="scolta-search"'* ]] && [[ "$anon_search" != *'id="search-fallback"'* ]]; then
+    ok "/search?q=rust is the Pagefind page for a visitor"
+else
+    bad "/search?q=rust is not the Pagefind page for a visitor"
+fi
+# What a visitor sees is the Pagefind index, so the check that matches the
+# browser is whether the script the page asks for is actually there.
 pagefind_js="$(code /static/pagefind/pagefind.js)"
 if [ "$pagefind_js" = "200" ]; then
     ok "/static/pagefind/pagefind.js answers 200 — the search page has an index to load"
@@ -265,7 +273,7 @@ else
 fi
 # The server's own search, the no-JavaScript half, finds the speaker too: the
 # brief's search is across conferences and speakers.
-server_speaker="$(curl -s -G "$BASE/search" --data-urlencode "q=$SPEAKER_MARKER")"
+server_speaker="$(curl -s -G "$BASE/search" --data-urlencode "q=$SPEAKER_MARKER" --data-urlencode "engine=server")"
 if [[ "$server_speaker" == *">$SPEAKER_MARKER</a>"* ]]; then
     ok "/search?q=$SPEAKER_MARKER finds the speaker in the server-rendered results"
 else

@@ -2386,12 +2386,23 @@ const SEARCH_AI: [&str; 3] = [
     "/api/v1/search/followup",
 ];
 
-fn search_ai_body() -> serde_json::Value {
-    serde_json::json!({
-        "query": "rust conferences in europe",
-        "context": "RustConf Europe, Berlin",
-        "messages": [{"role": "user", "content": "rust conferences in europe"}],
-    })
+/// The body each AI search endpoint takes. Since Trovato `797ae210` the
+/// summary and the follow-up name the search results by URL and the kernel
+/// reads them itself, with the caller's access; free text such as the old
+/// `context` is refused with a 400 (`crates/kernel/src/routes/api_search.rs`,
+/// `SummarizeRequest` and `FollowupRequest`). `result` is one result's URL.
+fn search_ai_body(path: &str, result: &str) -> serde_json::Value {
+    let query = "rust conferences in europe";
+    let results = serde_json::json!([{ "url": result }]);
+    match path {
+        "/api/v1/search/expand" => serde_json::json!({ "query": query }),
+        "/api/v1/search/summarize" => serde_json::json!({ "query": query, "results": results }),
+        "/api/v1/search/followup" => serde_json::json!({
+            "messages": [{"role": "user", "content": query}],
+            "results": results,
+        }),
+        other => panic!("no AI search endpoint {other}"),
+    }
 }
 
 /// Who holds which AI permission, as `demo/config` grants them: every signed-in
@@ -2436,7 +2447,9 @@ fn the_roles_grant_ai_to_members_usage_to_editors_and_nothing_to_visitors() {
 #[test]
 fn chat_and_search_ai_refuse_a_visitor_without_use_ai_and_ask_no_provider() {
     serial(async {
-        let (app, _pool, recorder) = ai_app().await;
+        let (app, pool, recorder) = ai_app().await;
+        let [live, _, _] = wombat_conferences(&pool).await;
+        let result = format!("/item/{}", live.id);
         recorder.push(Scripted::ok(ai::anthropic_reply("never", 1, 1)));
 
         let (anon, anon_token) = anonymous_session(app).await;
@@ -2454,7 +2467,8 @@ fn chat_and_search_ai_refuse_a_visitor_without_use_ai_and_ask_no_provider() {
         let (member, member_token) = member_session(app).await;
         for (cookies, token) in [(&anon, &anon_token), (&member, &member_token)] {
             for path in SEARCH_AI {
-                let refused = post_json(app, path, search_ai_body(), cookies, token).await;
+                let refused =
+                    post_json(app, path, search_ai_body(path, &result), cookies, token).await;
                 assert_eq!(refused.status, 404, "{path}: {}", refused.body);
                 assert!(
                     refused.body.contains("switched off"),
@@ -2474,7 +2488,9 @@ fn chat_and_search_ai_refuse_a_visitor_without_use_ai_and_ask_no_provider() {
 fn with_no_key_every_ai_surface_answers_without_a_500_or_provider_text() {
     serial(async {
         ai::unset_keys();
-        let (app, _pool, recorder) = ai_app().await;
+        let (app, pool, recorder) = ai_app().await;
+        let [live, _, _] = wombat_conferences(&pool).await;
+        let result = format!("/item/{}", live.id);
         for _ in 0..4 {
             recorder.push(Scripted {
                 status: 401,
@@ -2500,7 +2516,7 @@ fn with_no_key_every_ai_surface_answers_without_a_500_or_provider_text() {
             chat.body
         );
         for path in SEARCH_AI {
-            let answer = post_json(app, path, search_ai_body(), &member, &token).await;
+            let answer = post_json(app, path, search_ai_body(path, &result), &member, &token).await;
             assert_ne!(answer.status, 500, "{path}: {}", answer.body);
             for text in provider_text {
                 assert!(!answer.body.contains(text), "{path}: {}", answer.body);
@@ -2512,7 +2528,15 @@ fn with_no_key_every_ai_surface_answers_without_a_500_or_provider_text() {
 
         let search = app.get("/search?q=rust", &member).await;
         assert_eq!(search.status, 200, "{}", search.body);
-        assert!(search.body.contains("scolta-search"), "{}", search.body);
+        // One engine per viewer since Trovato `5a2bcd0f` (B284b): a member
+        // holds grants the anonymous role lacks (`use ai`), so the page is the
+        // server's results and loads no Pagefind.
+        assert!(
+            search.body.contains("id=\"search-fallback\""),
+            "{}",
+            search.body
+        );
+        assert!(!search.body.contains("scolta-search"), "{}", search.body);
 
         let admin = app.login_as_new_admin().await;
         let providers = app.get("/admin/system/ai-providers", &admin).await;
@@ -3169,28 +3193,73 @@ fn a_provider_error_that_echoes_the_key_is_logged_with_the_key_redacted() {
 }
 
 /// Ritrovo's field rule (STATUS 31.5) is imported where the kernel's
-/// `trovato_ai` plugin looks for it, and the conference type declares its
-/// target field. The plugin never applies it: it reads the rule with
-/// `WHERE name = $1`, and `site_config`'s column is `key`, so the query fails
-/// and every save goes through with no rule. Pins `FRICTION.md`,
-/// `G-AI-FIELD-RULES-NEVER-LOAD`: the query is read out of the kernel's own
-/// `trovato_ai` source at the pinned rev, so when the kernel fixes it this test
-/// fails, and 31.5 needs its live check and its row changed.
+/// `trovato_ai` plugin reads it, and the conference type declares its target
+/// field. Since Trovato `6e0d11ee` (B374) the plugin reads its rules as its
+/// plugin variable `field_rules`, which the kernel stores under
+/// `plugin.trovato_ai.field_rules`; before it, the plugin queried `site_config`
+/// by a column that does not exist and no rule ever loaded (`FRICTION.md`,
+/// `G-AI-FIELD-RULES-NEVER-LOAD`). Both halves of the read are taken from the
+/// kernel's own source at the pinned rev, so a kernel that moves the key again
+/// fails this test. No file in the set imports the old key any more.
 #[test]
-fn trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have() {
+fn trovato_ai_reads_ritrovo_s_field_rule_through_its_plugin_variable() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::import_demo_config(&pool).await;
 
-        let stored = trovato_kernel::models::SiteConfig::get(&pool, "trovato_ai.field_rules")
-            .await
-            .unwrap()
-            .expect("demo/config imported no trovato_ai.field_rules");
-        let rule = &stored["rules"][0];
+        let plugin_source = std::fs::read_to_string(
+            host::kernel_source_dir().join("plugins/trovato_ai/src/lib.rs"),
+        )
+        .unwrap();
+        let at = plugin_source
+            .find("fn load_field_rules")
+            .expect("trovato_ai has no load_field_rules");
+        let body = &plugin_source[at..at + plugin_source[at..].find("\n}").unwrap()];
+        assert!(
+            body.contains("host::variables_get(\"field_rules\""),
+            "trovato_ai no longer reads its rules as the variable field_rules: {body}"
+        );
+        let host_source = std::fs::read_to_string(
+            host::kernel_source_dir().join("crates/kernel/src/host/variables.rs"),
+        )
+        .unwrap();
+        assert!(
+            host_source.contains(r#"format!("plugin.{plugin_name}.{name}")"#),
+            "the kernel no longer stores a plugin variable as plugin.<plugin>.<name>"
+        );
+
+        let stored =
+            trovato_kernel::models::SiteConfig::get(&pool, "plugin.trovato_ai.field_rules")
+                .await
+                .unwrap()
+                .expect("demo/config imported no plugin.trovato_ai.field_rules");
+        let rules = stored["rules"].as_array().expect("no rules list");
+        assert_eq!(rules.len(), 1, "{stored}");
+        let rule = &rules[0];
         assert_eq!(rule["item_type"], "conference", "{stored}");
         assert_eq!(rule["source_field"], "field_description", "{stored}");
         assert_eq!(rule["target_field"], "field_summary", "{stored}");
         assert_eq!(rule["behavior"], "fill_if_empty", "{stored}");
+        assert!(
+            rule["prompt"]
+                .as_str()
+                .is_some_and(|p| p.contains("{field_description}")),
+            "{stored}"
+        );
+        // What the set imports, read from its files: a database an earlier
+        // import wrote may still hold a row under the old key.
+        for entry in std::fs::read_dir(host::repo_root().join("demo/config")).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                !text
+                    .lines()
+                    .any(|l| l.trim() == "key: trovato_ai.field_rules"),
+                "{} still imports the key trovato_ai read before B374",
+                path.display()
+            );
+        }
+
         let fields: serde_json::Value = sqlx::query_scalar(
             "SELECT settings->'fields' FROM item_type WHERE type = 'conference'",
         )
@@ -3202,41 +3271,6 @@ fn trovato_ai_reads_its_field_rules_from_a_column_site_config_does_not_have() {
                 .as_array()
                 .is_some_and(|f| f.iter().any(|f| f["field_name"] == "field_summary")),
             "the conference type has no field_summary: {fields}"
-        );
-
-        let source = std::fs::read_to_string(
-            host::kernel_source_dir().join("plugins/trovato_ai/src/lib.rs"),
-        )
-        .unwrap();
-        let at = source
-            .find("fn load_field_rules")
-            .expect("trovato_ai has no load_field_rules");
-        let call = &source[at..];
-        let start = call
-            .find("query_raw(")
-            .expect("load_field_rules runs no query")
-            + 10;
-        let literal = &call[start..];
-        let open = literal.find('"').unwrap() + 1;
-        let sql = &literal[open..open + literal[open..].find('"').unwrap()];
-        assert!(sql.contains("site_config"), "unexpected query: {sql}");
-
-        let result = sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
-            .bind("trovato_ai.field_rules")
-            .fetch_all(&pool)
-            .await;
-        let error = match result {
-            Ok(rows) => panic!(
-                "trovato_ai's field-rule query now runs ({} row(s)): \
-                 G-AI-FIELD-RULES-NEVER-LOAD is fixed in the kernel. Run 31.5's live \
-                 check, update its row and FRICTION.md, and turn this test around: {sql}",
-                rows.len()
-            ),
-            Err(e) => e.to_string(),
-        };
-        assert!(
-            error.contains("column \"name\" does not exist"),
-            "the query fails for another reason: {error}"
         );
     });
 }
@@ -3495,6 +3529,8 @@ fn a_member_s_follow_up_is_classified_off_the_request_path_and_counted() {
 fn the_search_ai_stages_read_the_model_s_text_past_a_thinking_block() {
     serial(async {
         let (app, pool, recorder) = ai_app().await;
+        let [live, _, _] = wombat_conferences(&pool).await;
+        let result = format!("/item/{}", live.id);
         let cache = app.state.cache();
         // The kernel caches a real expansion in Redis, keyed by the query and
         // the site's name and slogan (crates/kernel/src/routes/api_search.rs:
@@ -3525,7 +3561,7 @@ fn the_search_ai_stages_read_the_model_s_text_past_a_thinking_block() {
         let expand = post_json(
             app,
             "/api/v1/search/expand",
-            search_ai_body(),
+            search_ai_body("/api/v1/search/expand", &result),
             &member,
             &token,
         )
@@ -3533,7 +3569,7 @@ fn the_search_ai_stages_read_the_model_s_text_past_a_thinking_block() {
         let summary = post_json(
             app,
             "/api/v1/search/summarize",
-            search_ai_body(),
+            search_ai_body("/api/v1/search/summarize", &result),
             &member,
             &token,
         )
@@ -3895,25 +3931,31 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
         names.sort();
+        // The tools are the kernel's tool registry since Trovato `d22d9158`
+        // (B419ab), named noun first; `b3b2c0c2` (B419b) added `proposal_get`,
+        // and the registry carries the stage tools of `2a2a32f6` (B429), of
+        // which an editor's token lists `stage_list`.
         assert_eq!(
             names,
             [
-                "create_item",
-                "delete_item",
-                "get_item",
-                "list_categories",
-                "list_content_types",
-                "list_items",
-                "list_tags",
-                "run_gather",
-                "search",
-                "update_item",
+                "category_list",
+                "category_list_tags",
+                "content_type_list",
+                "gather_run",
+                "item_create",
+                "item_delete",
+                "item_get",
+                "item_list",
+                "item_update",
+                "proposal_get",
+                "search_query",
+                "stage_list",
             ]
         );
 
         let listed = as_editor
             .call(
-                "list_items",
+                "item_list",
                 serde_json::json!({"content_type": "conference", "per_page": 100}),
             )
             .await;
@@ -3922,7 +3964,7 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
         assert!(text.contains("Wombat Rust Days"), "{text}");
 
         let types = as_editor
-            .call("list_content_types", serde_json::json!({}))
+            .call("content_type_list", serde_json::json!({}))
             .await;
         assert!(
             types["result"]["content"]
@@ -3933,7 +3975,7 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
 
         let editor_reads = as_editor
             .call(
-                "get_item",
+                "item_get",
                 serde_json::json!({"id": curated.id.to_string()}),
             )
             .await;
@@ -3948,7 +3990,7 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
             .await
             .unwrap();
         let member_reads_live = as_member
-            .call("get_item", serde_json::json!({"id": live.id.to_string()}))
+            .call("item_get", serde_json::json!({"id": live.id.to_string()}))
             .await;
         assert!(
             member_reads_live["result"]["content"]
@@ -3958,7 +4000,7 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
         );
         let member_reads_curated = as_member
             .call(
-                "get_item",
+                "item_get",
                 serde_json::json!({"id": curated.id.to_string()}),
             )
             .await;
@@ -3983,8 +4025,9 @@ fn trovato_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refuses_
     });
 }
 
-/// `run_gather` refuses every one of Ritrovo's gathers, because their ids
-/// carry a dot and the tool takes a bare machine name
+/// `gather_run` (`run_gather` until Trovato `d22d9158`, B419ab) refuses every
+/// one of Ritrovo's gathers, because their ids carry a dot and the tool takes
+/// a bare machine name
 /// (FRICTION.md, G-MCP-RUN-GATHER-REFUSES-DOTTED-QUERY-IDS). When this fails,
 /// the kernel has fixed it: run `ritrovo.upcoming_conferences` here instead.
 #[test]
@@ -3997,7 +4040,7 @@ fn trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot(
             .unwrap();
         let ran = session
             .call(
-                "run_gather",
+                "gather_run",
                 serde_json::json!({"query_id": "ritrovo.upcoming_conferences"}),
             )
             .await;

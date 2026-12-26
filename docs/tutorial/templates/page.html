@@ -185,8 +185,9 @@
    the only template on an item page that has one, `csrf_token`, added for a
    signed-in viewer (crates/kernel/src/routes/helpers.rs:429-431), the same one
    the Log out form above posts. So the token and the conference travel in this
-   hidden form, and the toggle's button joins it through its `form` attribute
-   and names subscribe or unsubscribe in `formaction`. No JavaScript. Rendered
+   hidden form, and the toggle's button, which elements/item--conference.html
+   draws, joins it through its `form` attribute and names subscribe or
+   unsubscribe in `formaction`. No JavaScript. Rendered
    only for a signed-in viewer on a conference page; the plugin route checks the
    rest (the member's own uid, the conference on Live). #}
 {% if viewer is defined and viewer.authenticated and csrf_token is defined and item is defined and item.type is defined and item.type == "conference" %}

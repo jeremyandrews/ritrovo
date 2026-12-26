@@ -657,8 +657,11 @@ pub async fn app() -> &'static App {
         // through them, as an editor's browser does.
         .merge(trovato_kernel::routes::assistant::router())
         .merge(trovato_kernel::routes::admin::router())
+        // With the server's upload size limit, as `routes::live` builds it
+        // (Trovato `463105e7`, B381ab).
         .merge(trovato_kernel::routes::plugin_api::build_plugin_api_router(
             &state.menu_registry().all().cloned().collect::<Vec<_>>(),
+            state.files().upload_body_limit(),
         ));
     // A request no route matches goes to the kernel's own fallback, as the
     // server's does (crates/kernel/src/main.rs, `path_alias_fallback`): it

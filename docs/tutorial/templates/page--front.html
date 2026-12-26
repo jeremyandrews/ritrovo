@@ -28,8 +28,9 @@
      no viewer, crates/kernel/src/services/tile.rs:316-319), so it is
      ritrovo_notify's tap_item_view output for this page's item, which runs as
      the viewer, taken out of `plugin_output` between its
-     `<!--ritrovo-my-subscriptions-->` markers and shown only when `viewer`
-     says the reader is signed in.
+     `<span data-ritrovo-mark="my-subscriptions"></span>` markers (an element,
+     since the kernel's cleaning of plugin output drops comments, Trovato
+     2f92cf48) and shown only when `viewer` says the reader is signed in.
 
    The section headings are the only interface text this file carries, in both
    of the site's languages, because a UI string in a language other than the
@@ -61,12 +62,12 @@
 
     {% set my_subscriptions = "" %}
     {% if viewer is defined and viewer.authenticated %}
-    {% set subscription_parts = plugin_output | default(value="") | split(pat="<!--ritrovo-my-subscriptions-->") %}
+    {% set subscription_parts = plugin_output | default(value="") | split(pat='<span data-ritrovo-mark="my-subscriptions"></span>') %}
     {% if subscription_parts | length == 3 %}{% set my_subscriptions = subscription_parts[1] %}{% endif %}
     {% endif %}
     {% if my_subscriptions or (sidebar_tiles is defined and sidebar_tiles) %}
     <section class="front__tiles" aria-label="{% if italian %}In evidenza{% else %}At a glance{% endif %}">
-        {{ my_subscriptions | safe }} {# SAFE: ritrovo_notify's own markup, every value escaped by the plugin #}
+        {{ my_subscriptions | safe }} {# SAFE: ritrovo_notify's markup, every value escaped by the plugin and cleaned by the kernel (Policy::Display) #}
         {% if sidebar_tiles is defined %}{{ sidebar_tiles | safe }}{% endif %} {# SAFE: kernel tile render pipeline output #}
     </section>
     {% endif %}

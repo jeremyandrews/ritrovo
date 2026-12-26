@@ -208,7 +208,9 @@ works for a holder of `use stages`). Three new entries, found doing the work,
 at the end of the findings: `G-SEARCH-DROPS-INTERNAL-STAGES-FOR-A-STAGE-USER`
 (Medium, fixed since at Trovato `268e5d9f`, B401, the pin D14 is done at),
 `G-ITEM-LANGUAGE-HAS-NO-UPDATE-PATH` (Low) and
-`G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE` (Low).
+`G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE` (Low, fixed since at Trovato
+`d8061711`, B394, Ritrovo's pin). At that pin `G-AI-FIELD-RULES-NEVER-LOAD` is
+fixed as well (`6e0d11ee`, B374).
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -893,6 +895,12 @@ anything is known about the index (`static/js/search-init.js:20-25`), and
 `templates/search.html:125-126` always loads both scripts. The demo now builds the
 index before `scripts/serve-demo.sh` reports ready and verifies it holds every
 Live item, so the demo is not exposed; the kernel still is.
+
+**At Trovato `d8061711` (A12c).** `/search` now runs one engine per request
+(`5a2bcd0f`, B284b, `choose_engine` in `crates/kernel/src/routes/search.rs:262`):
+the Pagefind page only when the index is published (`pagefind-entry.json`
+exists), the server's results otherwise. That should end the blank page for a
+site with no index; not rechecked here with the index moved aside.
 
 **Blocks.** Nothing in the demo now. Every site without a built index.
 
@@ -2955,7 +2963,19 @@ five minutes, or saves the search settings form once.
 `search`, or have the `SiteConfig` generation clear the Redis entries derived
 from `site_config` as well as the front page.
 
-### G-AI-FIELD-RULES-NEVER-LOAD: **[High, NEW]** `trovato_ai` reads its field rules from a column `site_config` does not have, so no field rule ever runs
+### G-AI-FIELD-RULES-NEVER-LOAD: **[FIXED at main 6e0d11ee]** **[High, NEW]** `trovato_ai` reads its field rules from a column `site_config` does not have, so no field rule ever runs
+
+**Fixed, A12c (2026-12-26).** Trovato `6e0d11ee` (B374, "trovato_ai field rules
+load through plugin variables") has the plugin read its rules as its plugin
+variable `field_rules`, which the kernel stores under the key
+`plugin.trovato_ai.field_rules` (`plugins/trovato_ai/src/lib.rs:114-127` at
+`d8061711`). A kernel migration copies a row under the old key, but `demo/config`
+is imported after migrations, so Ritrovo's rule moved to
+`variable.plugin.trovato_ai.field_rules.yml`, the key the plugin now reads.
+`trovato_ai_reads_ritrovo_s_field_rule_through_its_plugin_variable` replaces the
+test that pinned the broken query. The shortfalls listed below past the query
+still stand at `d8061711`: `trigger` is still never read, and `suggest` still
+skips the rule.
 
 Found at `81290cc` (A9b). `load_field_rules` sends
 `SELECT value FROM site_config WHERE name = $1` (`plugins/trovato_ai/src/lib.rs:121-124`);
@@ -3149,6 +3169,12 @@ Ritrovo's. So `run_gather {"query_id": "ritrovo.upcoming_conferences"}` answers
 JSON-RPC `-32602`, "invalid query_id", before the gather is looked up. No kernel
 test calls `run_gather`.
 
+Still so at Trovato `d8061711`: the MCP tools moved into the kernel's tool
+registry and were renamed noun first (`d22d9158`, B419ab), and `gather_run`
+checks its `query_id` with the same rule (`crates/kernel/src/tools/builtin.rs:781`,
+`is_valid_machine_name` at `crates/kernel/src/routes/helpers.rs:922`), so
+`gather_run {"query_id": "ritrovo.upcoming_conferences"}` gets the same answer.
+
 **What Ritrovo does.** Nothing to work around it: renaming every gather to suit
 one tool would break their URLs and the tutorial they come from.
 `trovato_mcp_cannot_run_ritrovo_upcoming_conferences_because_its_id_has_a_dot`
@@ -3168,7 +3194,9 @@ kernel still records a proposal, described from the raw call
 (`crates/kernel/src/services/ai_assistant.rs:930-940`). The model is then told
 the call's status is `proposed` (`:584-593`), so it tells the person the change
 is waiting for them. The plugin's refusal reaches nobody until Apply, when the
-Execute call refuses again and the proposal is marked failed. The comment gives
+Execute call refuses again and the proposal is marked failed (since Trovato
+`b3b2c0c2`, B419b, a refused apply leaves the proposal open with the refusal as
+its outcome instead, so the card can be applied again and refused again). The comment gives
 the reason: a person must see what was asked for even when the plugin was
 unhelpful. That holds for a plugin that said nothing, not for one that said no.
 
@@ -3500,13 +3528,27 @@ needs a `_token` the plugin can never see.
 **What Ritrovo does (STATUS P8).** The page template, which has the token, renders
 one hidden `<form id="ritrovo-subscription-form">` carrying `_token` and the
 item's id on a conference page for a signed-in viewer
-(`docs/tutorial/templates/page.html`), and the view tap renders only the button,
-which joins that form through the HTML `form` attribute and names subscribe or
-unsubscribe in `formaction` (`plugins/ritrovo_notify/src/view.rs`). No
+(`docs/tutorial/templates/page.html`), and a button joins that form through the
+HTML `form` attribute and names subscribe or unsubscribe in `formaction`. No
 JavaScript, and a test drives it as a browser would. The cost: the control is
 split between a plugin and a theme, and the theme has to know which content type
 and which plugin route the hidden form is for. The token is the page's
 `csrf-token` meta token, which the page's scripts may also spend.
+
+Until Trovato `2f92cf48` (B478c) the view tap rendered the button. Since then
+the kernel cleans a plugin's view output with `Policy::Display`, which keeps
+only `type` on a `button` (`crates/kernel/src/content/filter.rs:996`) and
+drops `form`, `input` and comments (`crates/kernel/src/display/plugin_output.rs`),
+and a render tree has no form control at all (`SAFE_TAGS`,
+`crates/kernel/src/theme/render.rs:229-300`). That is deliberate: the display
+design says "a plugin that needs a form uses the Form API"
+(`docs/design/display.md:537`). But the Form API is not reachable from a view
+tap, so the second half moved into the theme too: the view tap now says only
+which action applies (`data-ritrovo-subscribe="subscribe"` or `"unsubscribe"`)
+with the sentence stating the member's state, and
+`docs/tutorial/templates/elements/item--conference.html` draws the button that
+matches it. A theme now holds the whole control, and reads the plugin's state
+out of `plugin_output`.
 
 **Blocks.** Nothing now; it is why P8 is two halves.
 
@@ -3514,7 +3556,9 @@ and which plugin route the hidden form is for. The token is the page's
 `tap_item_view` and hand it over, as `tap_api` gets one: a `csrf_token` beside
 the item in the tap's input, or a `request-csrf-token` host call valid during a
 view tap. Or render a plugin's render-tree `form` element through the forms
-pipeline, which already issues tokens.
+pipeline, which already issues tokens. Since B478c that second way is the only
+one left for a view tap to offer a control at all, and it is the one the display
+design names.
 
 ### G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN: **[Low, NEW]** `plugin_output` concatenates every plugin's view tap output, so a template cannot place one plugin's and not another's
 
@@ -3698,7 +3742,16 @@ believe the conference is in its old language.
 language element and settable by presave, as `status` is.
 
 
-### G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE: **[Low, NEW]** the kernel's scheduled publishing plugin puts "Scheduled" under `/admin/content`, and nothing serves that address
+### G-KERNEL-SCHEDULED-MENU-ENTRY-HAS-NO-PAGE: **[FIXED at main d8061711]** **[Low, NEW]** the kernel's scheduled publishing plugin puts "Scheduled" under `/admin/content`, and nothing serves that address
+
+**Fixed, A12c (2026-12-26).** Trovato `d8061711` (B394, "The admin Scheduled link
+opens a page") rewrites the plugin's `scheduled_items` gather in the form the
+gather service reads, requires `schedule publishing` on it, and gives it its own
+page at `/admin/content/scheduled`
+(`plugins/trovato_scheduled_publishing/migrations/002_scheduled_items_listing.sql`).
+Ritrovo's pin is `d8061711`; the plugin stays enabled in the demo, and
+`scripts/verify-demo.sh`'s `signed-in menu link /admin/content/scheduled is 200`
+passes. Nothing in Ritrovo changed for it.
 
 Found in A12c at `a611404`. `trovato_scheduled_publishing`, enabled by default,
 declares a menu entry `/admin/content/scheduled` titled "Scheduled", parent

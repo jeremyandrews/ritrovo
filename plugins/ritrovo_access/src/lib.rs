@@ -1066,6 +1066,10 @@ mod tests {
             user_permissions: permissions.iter().map(|s| s.to_string()).collect(),
             stage_id: None,
             stage_machine_name: stage.map(|s| s.to_string()),
+            // Added by Trovato `2dbac18e` (B411). `None` and no fields are what
+            // a kernel before it sent, and what these rules never read.
+            status: None,
+            fields: Default::default(),
         }
     }
 
@@ -1540,6 +1544,9 @@ mod tests {
             item_type: item_type.to_string(),
             operation: "view".to_string(),
             fields: fields.iter().map(|s| s.to_string()).collect(),
+            // Added by Trovato `51629ba3` (B485b): the item's group context.
+            // These decisions are by role and field, about no particular item.
+            item: None,
         }
     }
 

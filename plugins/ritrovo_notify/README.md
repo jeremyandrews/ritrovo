@@ -33,15 +33,21 @@ plugin uses that, both in `FRICTION.md`:
   (`G-PLUGIN-OUTPUT-IS-ONE-STRING-FOR-EVERY-PLUGIN`). On a conference page it is
   `ritrovo_cfp`'s badge, `ritrovo_translate`'s switcher and this plugin's
   toggle, and the conference template draws its own badge and switcher. So the
-  toggle is wrapped in `<!--ritrovo-subscribe-->` markers and the template
-  prints what is between them. Every value a Ritrovo plugin prints is escaped,
-  so no output but this plugin's can contain the marker.
+  toggle is wrapped in `<span data-ritrovo-mark="subscribe"></span>` markers
+  and the template prints what is between them. The kernel cleans each
+  plugin's string with `Policy::Display` before it reaches `plugin_output`
+  (Trovato `2f92cf48`), which keeps that element, drops comments and writes a
+  `<` in text as `&lt;`, so no output but this plugin's can contain the marker.
 - **A view tap is given no CSRF token** (`G-VIEW-TAP-HAS-NO-CSRF-TOKEN`). The
   page template has the page's `csrf_token`, which its Log out form already
   posts. So `page.html` renders one hidden `<form id="ritrovo-subscription-form">`
   with the token and the conference's id on a conference page for a signed-in
-  viewer, and the toggle's button submits it through the HTML `form` attribute,
-  with `formaction` naming subscribe or unsubscribe. No JavaScript.
+  viewer, and a button submits it through the HTML `form` attribute, with
+  `formaction` naming subscribe or unsubscribe. No JavaScript. The conference
+  template draws that button: the kernel's cleaning takes `form` and
+  `formaction` off a plugin's button. The plugin says which action applies,
+  `data-ritrovo-subscribe="subscribe"` or `"unsubscribe"` on its block, beside
+  the sentence that states whether the member follows the conference.
 
 A visitor is shown "Sign in to subscribe", a link that comes back to the page,
 and never a control that would refuse them. A conference off Live shows nothing,
@@ -56,7 +62,7 @@ plugin cannot read the site's own setting). A kernel tile cannot hold
 one member's list: a `custom_html` body is one string for everybody and a tile
 template is given no viewer. So the front page item's view tap, which runs as
 the viewer, renders the member's own Live subscriptions in the kernel's tile
-markup between `<!--ritrovo-my-subscriptions-->` markers, and `page--front.html`
+markup between `<span data-ritrovo-mark="my-subscriptions"></span>` markers, and `page--front.html`
 shows it at the head of the tile grid when `viewer.authenticated`.
 
 ## Mail

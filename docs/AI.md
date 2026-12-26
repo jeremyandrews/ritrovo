@@ -62,7 +62,7 @@ All of it is in `demo/config/`, imported by the kernel's own `config import`:
 | `variable.ai_token_budgets.yml` | Daily budgets in deny mode: 20,000 tokens a member, 100,000 an editor or publisher, per provider; 20,000 a day for `ritrovo_translate`'s background drafts |
 | `variable.ai_pricing.yml` | Prices per 1,000 tokens, so the usage log carries a cost estimate |
 | `variable.search.yml` | The search page's AI stages, all **off** (see below) |
-| `variable.trovato_ai.field_rules.yml` | A summary of each conference's description, written into `field_summary` on a save; inert at the pinned kernel (see below) |
+| `variable.plugin.trovato_ai.field_rules.yml` | A summary of each conference's description, written into `field_summary` on a save (see below) |
 | `gather_query.ritrovo.similar_conferences.yml` | Similar conferences, at `/conferences/similar` (see below) |
 | `tile.0193a5a0-0003-7000-8000-000000000009.yml` | The Ask Ritrovo chat tile, in the sidebar for signed-in members (see below) |
 | `variable.ai_chat_config.yml` | The chat's system prompt and retrieval settings, Live content only (see below) |
@@ -186,8 +186,9 @@ as the editor and on the Live stage. A write never runs on the model's say-so.
 The kernel asks the plugin to describe the change and shows it as a proposal
 card ("Change the CFP end date of ... from ... to ..."). Only the editor's Apply
 saves it, through the kernel's item service, as a revision with the editor's
-reason in its log. A date after the conference ends is refused, and the
-proposal is then marked failed when applied
+reason in its log. A date after the conference ends is refused when applied;
+the proposal stays open with the refusal as its outcome, which is what a
+refused apply does since Trovato `b3b2c0c2`
 (`G-ASSISTANT-WRITE-CANNOT-REFUSE-A-PROPOSAL`).
 
 `ritrovo_cfp`'s suite drives all of this through the kernel's own routes with
@@ -287,19 +288,22 @@ from the repository root.
    }
    ```
 
-The server offers ten tools: `list_items`, `get_item`, `create_item`,
-`update_item`, `delete_item`, `search`, `list_content_types`,
-`list_categories`, `list_tags` and `run_gather`. What each one may do is the
-token's user's permissions, checked as the web checks them: an editor's token
-reads Incoming and Curated conferences, a member's reads Live ones only.
-`run_gather` cannot run any of Ritrovo's gathers: their ids carry a dot, and the
-tool accepts letters, digits and underscores only
+The tools are the kernel's tool registry (Trovato `d22d9158`). An editor's token
+lists twelve: `item_list`, `item_get`, `item_create`, `item_update`,
+`item_delete`, `search_query`, `content_type_list`, `category_list`,
+`category_list_tags`, `gather_run`, `stage_list` and `proposal_get`. What each
+one may do is the token's user's permissions, checked as the web checks them: an
+editor's token reads Incoming and Curated conferences, a member's reads Live
+ones only. A write over MCP runs nothing: it files a proposal that a person
+applies or rejects at `/admin/proposals` (Trovato `b3b2c0c2`), and `proposal_get`
+reads its state. `gather_run` cannot run any of Ritrovo's gathers: their ids
+carry a dot, and the tool accepts letters, digits and underscores only
 (`G-MCP-RUN-GATHER-REFUSES-DOTTED-QUERY-IDS`).
 
 `ritrovo_access`'s suite serves the same server in process over a pipe, with
-real tokens: an editor's token lists conference content, a member's cannot read
-a Curated conference, a bad token opens no session, and `run_gather` refuses
-`ritrovo.upcoming_conferences`.
+real tokens: an editor's token lists the twelve tools and conference content, a
+member's cannot read a Curated conference, a bad token opens no session, and
+`gather_run` refuses `ritrovo.upcoming_conferences`.
 
 ## AI Assist on the edit form
 
@@ -385,13 +389,17 @@ With no key, the page answers 200 and says no similar conferences were found.
 
 ## Conference summaries
 
-`variable.trovato_ai.field_rules.yml` gives the kernel's `trovato_ai` plugin one
-rule: on a save through the edit form, by a member holding `use ai`, write a
-two-sentence summary of the description into an empty `field_summary`, which the
-conference page shows when present. At the pinned kernel the rule never runs.
-`trovato_ai` reads its rules from a column `site_config` does not have, so it
-finds none (`G-AI-FIELD-RULES-NEVER-LOAD`). A save as `editor_alice` with both
-keys set left the summary empty and made no provider call.
+`variable.plugin.trovato_ai.field_rules.yml` gives the kernel's `trovato_ai`
+plugin one rule: on a save through the item service, by a member holding
+`use ai`, write a two-sentence summary of the description into an empty
+`field_summary`, which the conference page shows when present. The plugin reads
+it as its plugin variable `field_rules`, stored under
+`plugin.trovato_ai.field_rules`, since Trovato `6e0d11ee`; before that it queried
+a column `site_config` does not have and no rule ran
+(`G-AI-FIELD-RULES-NEVER-LOAD`, now fixed). With no key the provider call fails,
+the plugin logs `ai_request failed for conference.field_summary` and the save goes
+through with the summary empty. A summary written by a model has not been checked
+from here, because this demo has no key.
 
 Conferences the importer writes would get no summary anyway: they never pass
 through a save (`G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE`).

@@ -573,9 +573,14 @@ because that string also carries the other plugins' output
 CSRF token (`G-VIEW-TAP-HAS-NO-CSRF-TOKEN`), and the only template on the page
 that has one is `page.html`. So `page.html` renders a hidden
 `<form id="ritrovo-subscription-form">` with `_token` and `item_id` for a
-signed-in viewer on a conference page, and the toggle's button joins it with
-the HTML `form` attribute, naming subscribe or unsubscribe in `formaction`. A
-visitor is shown a sign in link instead, never a control that would refuse them.
+signed-in viewer on a conference page, and a button joins it with the HTML
+`form` attribute, naming subscribe or unsubscribe in `formaction`. The
+conference template draws that button, because the kernel cleans a plugin's
+view output and takes `form` and `formaction` off any button in it (Trovato
+`2f92cf48`); the view tap says which action applies with
+`data-ritrovo-subscribe`, beside the sentence stating whether the member
+follows. A visitor is shown a sign in link instead, never a control that would
+refuse them.
 
 **Every response states the resulting state** in words ("You are now subscribed
 to X") with a link back to the conference, because a form post is all there is:

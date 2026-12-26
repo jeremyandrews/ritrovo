@@ -18,6 +18,6 @@
 # for all six plugins before committing.
 
 [toolchain]
-channel = "1.96.0"
+channel = "1.97.0"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-wasip1"]

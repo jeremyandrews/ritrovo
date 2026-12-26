@@ -44,21 +44,21 @@ license = "GPL-2.0-or-later"
 # revs and the recorded pin below included. Then review the diff.
 #
 # kernel-release:begin pin
-#   source              268e5d9fb76cf5b05f843655b86a8b7201581538 (kernel main, no release tag)
-#   rev                 268e5d9fb76cf5b05f843655b86a8b7201581538
-#   Trovato version     0.106.0 (the workspace version at that commit)
-#   KERNEL_API_VERSION  (0, 106)
+#   source              d80617119dcba404de2ef6acd20aaee185f9deb6 (kernel main, no release tag)
+#   rev                 d80617119dcba404de2ef6acd20aaee185f9deb6
+#   Trovato version     0.107.0 (the workspace version at that commit)
+#   KERNEL_API_VERSION  (0, 107)
 #
 # A nightly pin: the rev is a commit on Trovato's main branch, and the
-# ghcr.io/jeremyandrews/trovato:nightly-268e5d9 image the demo runs is the multi-arch nightly
+# ghcr.io/jeremyandrews/trovato:nightly-d806171 image the demo runs is the multi-arch nightly
 # whose build provenance names that commit.
-# The plugin manifests declare `api_version = "0.106"` to match.
+# The plugin manifests declare `api_version = "0.107"` to match.
 # kernel-release:end pin
 #
 # `trovato-sdk` pulls `trovato-sdk-macros` through a repo-relative path
 # dependency; cargo resolves that inside the git checkout, so only this one
 # entry is needed.
-trovato-sdk = { git = "https://github.com/jeremyandrews/trovato.git", rev = "268e5d9fb76cf5b05f843655b86a8b7201581538" }
+trovato-sdk = { git = "https://github.com/jeremyandrews/trovato.git", rev = "d80617119dcba404de2ef6acd20aaee185f9deb6" }
 
 # trovato-kernel: TEST ONLY, and pinned to the same revision as the SDK above.
 #
@@ -77,7 +77,7 @@ trovato-sdk = { git = "https://github.com/jeremyandrews/trovato.git", rev = "268
 # against another kernel is a test that proves nothing about what ships;
 # demo/checks/src/lib.rs asserts the two pins are the same string, so moving one
 # without the other fails the build.
-trovato-kernel = { git = "https://github.com/jeremyandrews/trovato.git", rev = "268e5d9fb76cf5b05f843655b86a8b7201581538" }
+trovato-kernel = { git = "https://github.com/jeremyandrews/trovato.git", rev = "d80617119dcba404de2ef6acd20aaee185f9deb6" }
 
 # trovato-mcp: TEST ONLY, the kernel's MCP server as a library, and pinned to the
 # same revision as the two above for the same reason. `ritrovo_access`'s suite
@@ -87,7 +87,7 @@ trovato-kernel = { git = "https://github.com/jeremyandrews/trovato.git", rev = "
 # checkout, so cargo resolves one kernel for both. scripts/sync-kernel-release.sh
 # writes this rev with the other two and demo/checks/tests/demo_wiring.rs holds it
 # to kernel-release.toml.
-trovato-mcp = { git = "https://github.com/jeremyandrews/trovato.git", rev = "268e5d9fb76cf5b05f843655b86a8b7201581538" }
+trovato-mcp = { git = "https://github.com/jeremyandrews/trovato.git", rev = "d80617119dcba404de2ef6acd20aaee185f9deb6" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
