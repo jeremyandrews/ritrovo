@@ -4,24 +4,17 @@
 //! - Stage-based visibility (Incoming, Curated, Live)
 //! - Editor-only fields (editor_notes)
 //! - Role-based permissions for conference management
-//! - The editorial screen that moves conferences between stages
+//! - The "Editorial queue" menu entry, a link to the kernel's content list
 //!
-//! # Why this plugin owns stage transitions
+//! # Who moves a conference between stages
 //!
-//! The brief's pipeline is Incoming, then Curated, then Live, and the kernel at
-//! the pinned release has no way to move one item between stages: not a route,
-//! not a form field, not a bulk action, not a host call. `StageService::publish`
-//! moves an entire stage at once and no route reaches it, and the workflow file
-//! that describes the transitions is read by nothing (`G-NO-ITEM-STAGE-TRANSITION`).
-//! The kernel's own bulk operations on `/admin/content` are a hardcoded
-//! `publish | unpublish | delete`, with no tap, registry or any other seam a
-//! plugin could add a fourth action to.
-//!
-//! So Ritrovo serves its own screen. That is not a workaround bolted onto a
-//! kernel feature; it is the only path, and it is a supported one: a plugin
-//! registers a route through `tap_menu`, serves it through `tap_page`, receives a
-//! kernel-minted CSRF token to put in its form, and writes through the `db` host
-//! interface. Everything here is the published plugin contract.
+//! The kernel does. Its content list (`/admin/content`) has a "Move selected to
+//! stage" bulk action, its item forms have a stage selector, and both ask one
+//! rule (`ItemService::may_move`, `crates/kernel/src/content/item_service.rs`)
+//! against the workflow in `demo/config/variable.workflow.editorial.yml`, which
+//! names the permission each transition needs. This plugin used to serve a
+//! screen of its own that moved conferences with a raw `UPDATE`, because the
+//! kernel had no such move; it is gone.
 //!
 //! # What is real access control here and what is not
 //!
@@ -30,73 +23,37 @@
 //! for the same reason: the kernel drops a denied field before it renders
 //! anything. Both are enforced by the kernel, not by a template.
 //!
-//! The permission names are the compromise. Every permission this plugin
-//! declares through `tap_perm` is invisible to the kernel, which never
-//! dispatches that tap, so no role can hold one (`G-PERM-TAP-NOT-DISPATCHED`).
-//! The editorial roles therefore carry kernel permissions instead, and this
-//! plugin reads those as its editorial signal. See [`EDITOR_PERMISSIONS`] and
-//! [`PUBLISHER_PERMISSIONS`], and `demo/config/role.*.yml`, which say the same
-//! thing from the configuration side.
+//! # Who is an editor
+//!
+//! Whoever holds `edit conferences`, which this plugin declares through
+//! `tap_perm` and `demo/config` grants to the editor and publisher roles. The
+//! kernel's site-wide `edit any content` says nothing here: it stood in for
+//! `edit conferences` while the kernel could not grant a plugin's permission.
 
 use trovato_sdk::host;
 use trovato_sdk::prelude::*;
-use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute};
+use trovato_sdk::types::MenuRoute;
 
 // ─── Stages ──────────────────────────────────────────────────────────
 
 /// The Incoming stage: imported, unreviewed. `demo/config/stage.*.yml`.
 const INCOMING_STAGE: &str = "0193a5a0-0000-7000-8000-000000000002";
 
-/// The Curated stage: reviewed, awaiting publication.
-const CURATED_STAGE: &str = "0193a5a0-0000-7000-8000-000000000003";
-
-/// The Live stage: public. The one stage the kernel knows by name, so the SDK
-/// exports it and this plugin does not redeclare it.
-const LIVE_STAGE: &str = LIVE_STAGE_UUID;
-
-/// Machine name of each stage, for display and for the access tap.
+/// Machine name of each internal stage, as the access tap is told it and as
+/// `host::save_item` takes it.
 const INCOMING: &str = "incoming";
 const CURATED: &str = "curated";
 
-// ─── The permission substitution ─────────────────────────────────────
+/// The Curated stage's id.
+const CURATED_STAGE: &str = "0193a5a0-0000-7000-8000-000000000003";
 
-/// What this plugin accepts as "this viewer is an editor".
-///
-/// `edit conferences` is what the brief asks for and what `tap_perm` declares.
-/// It is listed first because it is the right answer and the one this plugin
-/// will use alone once the kernel dispatches `tap_perm`. Until then no role can
-/// hold it, so `edit any content` — a kernel permission, granted to the editor
-/// and publisher roles in `demo/config` — stands in for it.
-///
-/// The substitution is coarser than the brief: `edit any content` is site-wide,
-/// so it makes a Ritrovo editor an editor of every item type rather than of
-/// conferences only. That is a real widening of access and it is recorded in
-/// `FRICTION.md` under `G-PERM-TAP-NOT-DISPATCHED`, not hidden here.
-const EDITOR_PERMISSIONS: &[&str] = &["edit conferences", "edit any content"];
+/// Machine name of the public stage.
+const LIVE: &str = "live";
 
-/// What this plugin accepts as "this viewer may publish".
-///
-/// The kernel's own `publish content`, and nothing else. Moving a conference
-/// on to or off Live changes what is published, and since its 0.107 line the
-/// kernel requires `publish content` for exactly that, on every path it owns
-/// and in the editorial workflow's curated <-> live transitions
-/// (`demo/config/variable.workflow.editorial.yml`). This screen moves stages
-/// with a raw `UPDATE`, which the kernel's check never sees, so this list is
-/// the only thing holding the screen to the same rule and must not be wider.
-///
-/// Before the kernel had a publish permission, `delete any content` stood in
-/// for one, and `publish conferences` (this plugin's own, declared in
-/// `tap_perm`) was accepted beside it. Both are gone from this list: either
-/// would let a role publish here that the kernel refuses everywhere else.
-const PUBLISHER_PERMISSIONS: &[&str] = &["publish content"];
+// ─── Permissions ─────────────────────────────────────────────────────
 
-/// The administrator's permission.
-///
-/// Needed explicitly because `current-user-has-permission` is a literal
-/// membership test with no administrator short circuit, unlike every kernel
-/// route (`G-USER-API-NO-ADMIN-BYPASS`). Without this an administrator would be
-/// refused by this plugin's own screen.
-const ADMIN_PERMISSION: &str = "administer site";
+/// What makes a viewer an editor of conferences.
+const EDIT_CONFERENCES: &str = "edit conferences";
 
 /// Register conference-specific permissions.
 #[plugin_tap]
@@ -110,7 +67,7 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
             "view curated conferences",
             "View curated (reviewed) conferences",
         ),
-        PermissionDefinition::new("edit conferences", "Edit conference content"),
+        PermissionDefinition::new(EDIT_CONFERENCES, "Edit conference content"),
         PermissionDefinition::new("publish conferences", "Publish conferences to live"),
         PermissionDefinition::new("post comments", "Post comments on conferences"),
         PermissionDefinition::new("edit own comments", "Edit own comments"),
@@ -121,21 +78,16 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 /// Control access to conference items based on editorial stage and operation.
 ///
 /// **View operations** on internal stages:
-/// - **Incoming:** `view incoming conferences`, or an editor's permission
-/// - **Curated:** `view curated conferences`, or an editor's permission
+/// - **Incoming:** `view incoming conferences`, or `edit conferences`
+/// - **Curated:** `view curated conferences`, or `edit conferences`
 /// - **Live (or no stage info):** Neutral, so the kernel decides public access
 ///
 /// **Non-view operations** (`edit`, `delete`):
-/// - Require an editor's permission on any stage
+/// - Require `edit conferences` on any stage
 /// - A viewer who may see an internal stage still may not change what is on it
 ///
 /// Non-conference items always return Neutral, so this plugin never speaks about
 /// content it does not own.
-///
-/// "An editor's permission" is [`EDITOR_PERMISSIONS`], which is the brief's
-/// `edit conferences` plus the kernel permission standing in for it until
-/// `tap_perm` is dispatched. Reading both means the plugin needs no change on
-/// the day the kernel starts dispatching it.
 ///
 /// # What this tap is never asked
 ///
@@ -157,8 +109,8 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
 /// A `Deny` from any plugin wins outright and returns immediately; a grant
 /// wins over `Neutral`; all-`Neutral` falls through to the kernel's role
 /// fallback (`:1109-1126`). `publish conferences` is deliberately not checked
-/// here: publishing is a stage transition, enforced by [`TRANSITIONS`] on the
-/// editorial screen, not an item-access operation. The kernel passes only
+/// here: publishing is a stage transition, which the kernel decides from the
+/// editorial workflow, not an item-access operation. The kernel passes only
 /// `view`, `edit` and `delete`.
 #[plugin_tap]
 pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
@@ -172,11 +124,11 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
         return AccessResult::Neutral;
     };
 
-    // Non-view operations (edit, delete) require an editor's permission
+    // Non-view operations (edit, delete) require `edit conferences`
     // regardless of stage. This prevents viewers from mutating content
     // on internal stages even though they can see it.
     if input.operation != "view" {
-        return if has_any_permission(&input, EDITOR_PERMISSIONS) {
+        return if has_permission(&input, EDIT_CONFERENCES) {
             AccessResult::GrantUnpublished
         } else {
             AccessResult::Deny
@@ -186,8 +138,8 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
     // View operations: check stage-specific permissions
     match stage {
         INCOMING => {
-            if has_any_permission(&input, &["view incoming conferences"])
-                || has_any_permission(&input, EDITOR_PERMISSIONS)
+            if has_permission(&input, "view incoming conferences")
+                || has_permission(&input, EDIT_CONFERENCES)
             {
                 AccessResult::GrantUnpublished
             } else {
@@ -195,8 +147,8 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
             }
         }
         CURATED => {
-            if has_any_permission(&input, &["view curated conferences"])
-                || has_any_permission(&input, EDITOR_PERMISSIONS)
+            if has_permission(&input, "view curated conferences")
+                || has_permission(&input, EDIT_CONFERENCES)
             {
                 AccessResult::GrantUnpublished
             } else {
@@ -208,11 +160,9 @@ pub fn tap_item_access(input: ItemAccessInput) -> AccessResult {
     }
 }
 
-/// Check if the user has any of the given permissions.
-fn has_any_permission(input: &ItemAccessInput, perms: &[&str]) -> bool {
-    perms
-        .iter()
-        .any(|p| input.user_permissions.iter().any(|up| up == p))
+/// Whether the viewer holds a permission.
+fn has_permission(input: &ItemAccessInput, permission: &str) -> bool {
+    input.user_permissions.iter().any(|held| held == permission)
 }
 
 /// The field only an editor may read.
@@ -262,14 +212,14 @@ const EDITOR_ONLY_FIELD: &str = "field_editor_notes";
 /// here needs per-item granularity; a rule that did could not be written.
 ///
 /// An administrator never reaches this tap: the kernel returns before dispatch
-/// for `is_admin` (`item_service.rs:1194-1200`). So, unlike the editorial screen,
-/// this needs no administrator special case.
+/// for `is_admin` (`item_service.rs:1194-1200`), so this needs no administrator
+/// special case.
 ///
 /// # Known hole, and it is the kernel's
 ///
 /// The kernel evaluates field access for `view` only (`routes/item.rs:369`,
 /// `:1382`), so a field hidden on the page is still rendered on the **edit
-/// form** for anyone who can open it. Nobody who lacks an editor's permission
+/// form** for anyone who can open it. Nobody who lacks `edit conferences`
 /// can open a conference's edit form — `tap_item_access` denies the `edit`
 /// operation to them — so the hole is closed by the item-access tap rather than
 /// by this one, and it would open the moment that stopped being true.
@@ -286,7 +236,7 @@ pub fn tap_field_access(input: FieldAccessBatchInput) -> FieldAccessBatchResult 
         .user
         .permissions
         .iter()
-        .any(|held| EDITOR_PERMISSIONS.iter().any(|p| held == p));
+        .any(|held| held == EDIT_CONFERENCES);
 
     // Answer only about the fields the kernel actually asked about, and only
     // about the one field this plugin has a rule for. Every other field is left
@@ -307,509 +257,27 @@ pub fn tap_field_access(input: FieldAccessBatchInput) -> FieldAccessBatchResult 
     FieldAccessBatchResult { decisions }
 }
 
-// ═══ The editorial screen ════════════════════════════════════════════
+// ═══ The editorial queue ═════════════════════════════════════════════
 
-/// How many conferences one page of the editorial queue shows.
-const QUEUE_PAGE_SIZE: i64 = 50;
-
-/// One editorial transition: which stage, to which stage, and who may.
-struct Transition {
-    /// Machine name of the stage being left.
-    from: &'static str,
-    /// Machine name of the stage being entered.
-    to: &'static str,
-    /// Stage uuid being entered.
-    to_uuid: &'static str,
-    /// The label on the button.
-    label: &'static str,
-    /// Permissions that allow it, any one of which is enough.
-    allowed_by: &'static [&'static str],
-    /// Whether `allowed_by` is a stand-in rather than the brief's permission.
-    substituted: bool,
-}
-
-/// The whole workflow, as the brief defines it.
+/// Put "Editorial queue" in the admin bar of whoever may open it.
 ///
-/// This table is the workflow. The kernel ships a
-/// `variable.workflow.editorial.yml` describing the same transitions and reads
-/// it from nowhere (`G-NO-ITEM-STAGE-TRANSITION`), so putting the rules in a
-/// configuration file would be writing them down twice and enforcing them
-/// never. They live here, where they are enforced.
-const TRANSITIONS: &[Transition] = &[
-    Transition {
-        from: INCOMING,
-        to: CURATED,
-        to_uuid: CURATED_STAGE,
-        label: "Promote to Curated",
-        allowed_by: EDITOR_PERMISSIONS,
-        substituted: true,
-    },
-    Transition {
-        from: CURATED,
-        to: INCOMING,
-        to_uuid: INCOMING_STAGE,
-        label: "Send back to Incoming",
-        allowed_by: EDITOR_PERMISSIONS,
-        substituted: true,
-    },
-    Transition {
-        from: CURATED,
-        to: "live",
-        to_uuid: LIVE_STAGE,
-        label: "Publish to Live",
-        allowed_by: PUBLISHER_PERMISSIONS,
-        substituted: false,
-    },
-    Transition {
-        from: "live",
-        to: CURATED,
-        to_uuid: CURATED_STAGE,
-        label: "Unpublish to Curated",
-        allowed_by: PUBLISHER_PERMISSIONS,
-        substituted: false,
-    },
-];
-
-/// Does the viewer hold any of these permissions?
-///
-/// Administrators are admitted explicitly. Every kernel route treats an
-/// administrator as holding every permission, and this host call does not
-/// (`G-USER-API-NO-ADMIN-BYPASS`), so without the second line the site
-/// administrator would be refused by Ritrovo's own editorial screen.
-fn viewer_may(permissions: &[&str]) -> bool {
-    permissions
-        .iter()
-        .any(|p| host::current_user_has_permission(p))
-        || host::current_user_has_permission(ADMIN_PERMISSION)
-}
-
-/// The transitions available from a stage to this viewer.
-fn available_transitions(from: &str) -> Vec<&'static Transition> {
-    TRANSITIONS
-        .iter()
-        .filter(|t| t.from == from && viewer_may(t.allowed_by))
-        .collect()
-}
-
-/// Escape text for an HTML text node or a double-quoted attribute.
-///
-/// The kernel serves a plugin's response body as-is and does not sanitize it,
-/// so escaping is this plugin's job. Conference titles come from a third-party
-/// dataset and from editors, so every one of them is untrusted input.
-fn escape_html(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for c in raw.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// Decode one `application/x-www-form-urlencoded` body into its pairs.
-///
-/// Hand-rolled because the plugin compiles to `wasm32-wasip1` and this is the
-/// only place in Ritrovo that needs it; a dependency for twenty lines would
-/// travel into every shipped module. A malformed escape is left as written
-/// rather than dropped, so a value can never be silently truncated into a
-/// different uuid.
-fn parse_form(body: &str) -> Vec<(String, String)> {
-    body.split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (raw_key, raw_value) = match pair.split_once('=') {
-                Some((k, v)) => (k, v),
-                None => (pair, ""),
-            };
-            (percent_decode(raw_key), percent_decode(raw_value))
-        })
-        .collect()
-}
-
-/// Percent-decode one form field, turning `+` into a space.
-fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = &raw[i + 1..i + 3];
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        i += 3;
-                    }
-                    Err(_) => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
-            }
-            byte => {
-                out.push(byte);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
-
-/// Is this string a uuid, in the shape the item table stores?
-///
-/// Every id this screen acts on arrives from a form, so it is attacker
-/// controlled. It is bound as a parameter rather than interpolated, so this is
-/// belt and braces, but it also keeps a malformed id out of the database
-/// round trip entirely.
-fn is_uuid(candidate: &str) -> bool {
-    let bytes = candidate.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => *b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
-}
-
-/// Register the editorial screen.
-///
-/// Two entries for one path: the kernel registers one route per method, so the
-/// GET that renders the queue and the POST that acts on it are separate menu
-/// entries. Only the GET is `.visible()`; a POST entry in the navigation would
-/// be a link nobody can follow.
-///
-/// Both are gated on the editor permission rather than on the administrator
-/// flag, which is the whole point of the screen: the kernel's own
-/// `/admin/content` requires `is_admin` whatever a role grants
-/// (`G-ADMIN-SCREENS-ARE-ADMIN-ONLY`), so an editor cannot use it. This one an
-/// editor can use. The publisher-only controls are gated inside the handler.
+/// A link and not a route: the page is the kernel's own content list, showing
+/// the conferences on Incoming, whose bulk action moves what is selected to
+/// another stage. `changed_in` is the list's "Changed in stage" filter, which
+/// takes a stage's id and is read for a holder of `use stages`, as the editor
+/// and publisher roles are. The entry asks for the permission the list and the
+/// move ask for, the kernel's own.
 #[plugin_tap]
 pub fn tap_menu() -> Vec<MenuRoute> {
     vec![
-        MenuRoute::route(
-            "GET",
-            "/admin/content/ritrovo-access/editorial",
-            "editorial_queue",
+        MenuRoute::page(
+            format!("/admin/content?type=conference&changed_in={INCOMING_STAGE}"),
+            "Editorial queue",
         )
-        .title("Editorial queue")
         .permission("edit any content")
-        .parent("/admin/content")
-        .visible(),
-        MenuRoute::route(
-            "POST",
-            "/admin/content/ritrovo-access/editorial",
-            "editorial_move",
-        )
-        .title("Editorial queue")
-        .permission("edit any content"),
+        .parent("/admin/content"),
     ]
 }
-
-/// Serve one request for a menu entry this plugin registered.
-///
-/// The kernel has already checked the entry's permission and, for the POST, the
-/// CSRF token, so a request that reaches here holds both.
-#[plugin_tap]
-pub fn tap_page(request: ApiRequest) -> ApiResponse {
-    match request.callback.as_str() {
-        "editorial_queue" => editorial_queue(&request, None),
-        "editorial_move" => editorial_move(&request),
-        other => ApiResponse::error(404, &format!("no such callback: {other}")),
-    }
-}
-
-/// The editorial queue: what is waiting on each stage, and what may be done.
-///
-/// `notice` carries the outcome of a POST. It is rendered into this same page
-/// rather than flashed through a redirect, because the kernel's flash message
-/// lives in a session no host call can write (`G-PLUGIN-ROUTE-NO-HEADERS`): an
-/// `ApiResponse::redirect` would arrive at a page that says nothing. The cost is a page that re-submits its POST on
-/// reload, which is why the form carries the stage it acted on.
-fn editorial_queue(request: &ApiRequest, notice: Option<&str>) -> ApiResponse {
-    let stage = request
-        .query
-        .get("stage")
-        .map(String::as_str)
-        .filter(|s| *s == INCOMING || *s == CURATED || *s == "live")
-        .unwrap_or(INCOMING);
-
-    let stage_uuid = match stage {
-        INCOMING => INCOMING_STAGE,
-        CURATED => CURATED_STAGE,
-        _ => LIVE_STAGE,
-    };
-
-    let rows = match host::query_raw(
-        "SELECT id::text AS id, title, \
-                COALESCE(fields->>'field_start_date', '') AS start_date, \
-                COALESCE(fields->>'field_city', '') AS city \
-         FROM item \
-         WHERE type = 'conference' AND stage_id = $1::uuid \
-         ORDER BY fields->>'field_start_date' NULLS LAST, title \
-         LIMIT $2",
-        &[
-            serde_json::json!(stage_uuid),
-            serde_json::json!(QUEUE_PAGE_SIZE),
-        ],
-    ) {
-        Ok(json) => json,
-        Err(code) => {
-            host::log(
-                "error",
-                "ritrovo_access",
-                &format!("editorial queue query failed: host error {code}"),
-            );
-            return ApiResponse::error(500, "failed to read the editorial queue");
-        }
-    };
-
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&rows).unwrap_or_default();
-    let counts = stage_counts();
-    let transitions = available_transitions(stage);
-
-    let mut body = String::new();
-
-    if let Some(message) = notice {
-        body.push_str(&format!(
-            "<p><strong>{}</strong></p>\n",
-            escape_html(message)
-        ));
-    }
-
-    body.push_str("<p>");
-    for (name, label) in [
-        (INCOMING, "Incoming"),
-        (CURATED, "Curated"),
-        ("live", "Live"),
-    ] {
-        let count = counts.get(name).copied().unwrap_or(0);
-        if name == stage {
-            body.push_str(&format!("<strong>{label} ({count})</strong> "));
-        } else {
-            body.push_str(&format!(
-                "<a href=\"/admin/content/ritrovo-access/editorial?stage={name}\">{label} ({count})</a> "
-            ));
-        }
-    }
-    body.push_str("</p>\n");
-
-    if transitions.is_empty() {
-        body.push_str(
-            "<p>You hold no permission that moves a conference off this stage. \
-             An editor promotes Incoming to Curated; a publisher publishes Curated to Live.</p>\n",
-        );
-    }
-
-    if rows.is_empty() {
-        body.push_str("<p>Nothing on this stage.</p>\n");
-        return ApiResponse::themed("Editorial queue", body);
-    }
-
-    body.push_str(&format!(
-        "<form method=\"post\" action=\"/admin/content/ritrovo-access/editorial?stage={stage}\">\n\
-         <input type=\"hidden\" name=\"_token\" value=\"{token}\">\n\
-         <input type=\"hidden\" name=\"from\" value=\"{stage}\">\n\
-         <table class=\"table\">\n<tr><th></th><th>Conference</th><th>Starts</th><th>City</th></tr>\n",
-        token = escape_html(&request.csrf_token),
-    ));
-
-    for row in &rows {
-        let id = row
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if !is_uuid(id) {
-            continue;
-        }
-        body.push_str(&format!(
-            "<tr><td><input type=\"checkbox\" name=\"id\" value=\"{id}\"></td>\
-             <td><a href=\"/item/{id}\">{title}</a></td><td>{start}</td><td>{city}</td></tr>\n",
-            title = cell(row, "title"),
-            start = cell(row, "start_date"),
-            city = cell(row, "city"),
-        ));
-    }
-    body.push_str("</table>\n");
-
-    for transition in &transitions {
-        body.push_str(&format!(
-            "<button type=\"submit\" name=\"to\" value=\"{to}\">{label}</button>\n",
-            to = transition.to,
-            label = escape_html(transition.label),
-        ));
-    }
-    body.push_str("</form>\n");
-
-    if transitions.iter().any(|t| t.substituted) {
-        body.push_str(
-            "<p><small>Which of these controls you see is decided by a kernel permission \
-             standing in for the one the brief names, because the kernel does not dispatch \
-             <code>tap_perm</code> and so cannot be told about a plugin's permissions. \
-             See FRICTION.md, G-PERM-TAP-NOT-DISPATCHED.</small></p>\n",
-        );
-    }
-
-    ApiResponse::themed("Editorial queue", body)
-}
-
-/// How many conferences sit on each stage.
-fn stage_counts() -> std::collections::HashMap<String, i64> {
-    let mut counts = std::collections::HashMap::new();
-    let Ok(json) = host::query_raw(
-        "SELECT sc.machine_name AS machine_name, count(i.id) AS total \
-         FROM stage_config sc \
-         LEFT JOIN item i ON i.stage_id = sc.tag_id AND i.type = 'conference' \
-         GROUP BY sc.machine_name",
-        &[],
-    ) else {
-        return counts;
-    };
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap_or_default();
-    for row in rows {
-        let name = row
-            .get("machine_name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let total = row
-            .get("total")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
-        counts.insert(name, total);
-    }
-    counts
-}
-
-/// Read one string field out of a row, escaped, or a placeholder.
-fn cell(row: &serde_json::Value, key: &str) -> String {
-    row.get(key)
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| "&mdash;".to_string(), escape_html)
-}
-
-/// Move the selected conferences from one stage to another.
-///
-/// The transition is validated against [`TRANSITIONS`] before anything is
-/// written: an arbitrary `from`/`to` pair in the form body is refused even if
-/// both name real stages, so the workflow is enforced rather than suggested.
-fn editorial_move(request: &ApiRequest) -> ApiResponse {
-    let form = parse_form(&request.body);
-
-    let field = |name: &str| {
-        form.iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or_default()
-    };
-    let from = field("from").to_string();
-    let to = field("to").to_string();
-
-    let ids: Vec<String> = form
-        .iter()
-        .filter(|(k, _)| k == "id")
-        .map(|(_, v)| v.clone())
-        .filter(|id| is_uuid(id))
-        .collect();
-
-    let Some(transition) = TRANSITIONS.iter().find(|t| t.from == from && t.to == to) else {
-        return editorial_queue(
-            request,
-            Some(&format!(
-                "No editorial transition goes from '{from}' to '{to}'."
-            )),
-        );
-    };
-
-    // Re-check the permission here rather than trusting the rendered form. The
-    // buttons a viewer cannot use are not drawn, and a form body can say
-    // anything, so the gate that matters is this one.
-    if !viewer_may(transition.allowed_by) {
-        return ApiResponse::error(403, "You may not make that editorial transition.");
-    }
-
-    if ids.is_empty() {
-        return editorial_queue(request, Some("Nothing was selected."));
-    }
-
-    let mut moved = 0u64;
-    let mut failed = 0usize;
-    for id in &ids {
-        // Bound parameters, and `WHERE stage_id` as well as `WHERE id`, so a
-        // stale form cannot move an item that has since left the stage the
-        // editor was looking at.
-        match host::execute_raw(
-            &format!(
-                "UPDATE item SET stage_id = $1::uuid, changed = {CHANGED_NOW} \
-                 WHERE id = $2::uuid AND type = 'conference' AND stage_id = $3::uuid"
-            ),
-            &[
-                serde_json::json!(transition.to_uuid),
-                serde_json::json!(id),
-                serde_json::json!(stage_uuid_of(transition.from)),
-            ],
-        ) {
-            Ok(count) => moved += count,
-            Err(code) => {
-                failed += 1;
-                host::log(
-                    "error",
-                    "ritrovo_access",
-                    &format!("stage move failed for {id}: host error {code}"),
-                );
-            }
-        }
-    }
-
-    let skipped = ids.len() as u64 - moved - failed as u64;
-    let mut notice = format!(
-        "Moved {moved} conference(s) from {} to {}.",
-        transition.from, transition.to
-    );
-    if skipped > 0 {
-        notice.push_str(&format!(
-            " {skipped} had already left {} and were left alone.",
-            transition.from
-        ));
-    }
-    if failed > 0 {
-        notice.push_str(&format!(" {failed} failed; see the log."));
-    }
-    // No note about the item cache: `host::execute_raw` bumps the item
-    // cache's generation (Trovato `1dc0467`, `crates/kernel/src/host/db.rs:306`),
-    // so the move is on the conference's own page within the kernel's 250 ms
-    // poll. `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`.
-
-    editorial_queue(request, Some(&notice))
-}
-
-/// The uuid of a stage, by machine name.
-fn stage_uuid_of(machine_name: &str) -> &'static str {
-    match machine_name {
-        INCOMING => INCOMING_STAGE,
-        CURATED => CURATED_STAGE,
-        _ => LIVE_STAGE,
-    }
-}
-
-/// The `changed` timestamp, written by the database rather than by this plugin.
-///
-/// Not a parameter, and deliberately not `SystemTime::now()`. A plugin compiled
-/// for `wasm32-wasip1` that reads the clock imports `clock_time_get`, which the
-/// kernel's linker does not provide: the module then fails to instantiate, and
-/// every tap on it fails with "failed to instantiate plugin", naming neither the
-/// import nor the reason (`G-NO-CLOCK-AND-NO-DIAGNOSIS`). Taking the time from
-/// Postgres avoids the import altogether, and is the better answer anyway: the
-/// row's other timestamps come from the same clock.
-const CHANGED_NOW: &str = "extract(epoch from now())::bigint";
 
 // ═══ The demo's editorial users ══════════════════════════════════════
 
@@ -823,6 +291,9 @@ const CHANGED_NOW: &str = "extract(epoch from now())::bigint";
 
 /// Variable recording that the demo's opening editorial state has been set up.
 const SEED_FLAG: &str = "ritrovo_access.demo_seed_done";
+
+/// The variable holding the [`SeedPlan`] while the seed is being carried out.
+const SEED_PLAN: &str = "ritrovo_access.demo_seed_plan";
 
 /// How many conferences the seed publishes to Live, at most.
 const SEED_TO_LIVE: i64 = 60;
@@ -849,9 +320,7 @@ const IMPORTER_HISTORICAL_QUEUED: &str = "historical_import_queued";
 /// publishing the soonest upcoming conferences and leaving a smaller set on
 /// Curated so the editorial queue has something in it at every stage.
 ///
-/// It is a seed, not a feature, and it is deliberately the same UPDATE the
-/// editorial screen runs: if this works and the screen does not, the difference
-/// is the screen, not the stage machinery.
+/// It is a seed, not a feature.
 ///
 /// # Why cron and not `tap_install`
 ///
@@ -875,14 +344,109 @@ const IMPORTER_HISTORICAL_QUEUED: &str = "historical_import_queued";
 /// # Why it is safe to run repeatedly
 ///
 /// Guarded by a variable, and by its own precondition: it does nothing until
-/// something has been imported. An operator who wants the demo back in its
-/// opening state clears the variable.
+/// something has been imported. The variable is set only once every chosen
+/// conference is where it belongs; until then each cron call takes up the
+/// stored [`SeedPlan`] where the last one stopped. An operator who wants the
+/// demo back in its opening state clears both variables.
 #[plugin_tap]
 pub fn tap_cron(_input: CronInput) -> serde_json::Value {
-    if host::variables_get(SEED_FLAG, "0").unwrap_or_else(|_| "0".to_string()) == "1" {
-        return serde_json::json!({"status": "skipped", "reason": "already_seeded"});
+    match host::variables_get(SEED_FLAG, "0") {
+        Ok(done) if done == "1" => {
+            return serde_json::json!({"status": "skipped", "reason": "already_seeded"});
+        }
+        Ok(_) => {}
+        Err(code) => return seed_retry(&format!("could not read {SEED_FLAG}: host error {code}")),
     }
 
+    let plan = match host::variables_get(SEED_PLAN, "") {
+        Ok(stored) if stored.is_empty() => match new_seed_plan() {
+            Ok(plan) => plan,
+            Err(answer) => return answer,
+        },
+        Ok(stored) => match serde_json::from_str::<SeedPlan>(&stored) {
+            Ok(plan) => plan,
+            Err(e) => return seed_retry(&format!("{SEED_PLAN} does not parse: {e}")),
+        },
+        Err(code) => return seed_retry(&format!("could not read {SEED_PLAN}: host error {code}")),
+    };
+
+    let Some(stages) = stages_of(plan.live.iter().chain(&plan.curated)) else {
+        return seed_retry("could not read the chosen conferences' stages");
+    };
+    // A conference that is gone, or already past where the seed would put it,
+    // needs nothing more.
+    let on = |id: &String, stage: &str| stages.get(id).is_some_and(|on| on == stage);
+
+    let (mut published, mut curated, mut failed) = (0u64, 0u64, 0u64);
+    // The workflow has no move from Incoming straight to Live, for the seed as
+    // for anyone: a conference is curated, then published.
+    for id in &plan.live {
+        let moved = if on(id, INCOMING_STAGE) {
+            move_to(id, CURATED) && move_to(id, LIVE)
+        } else if on(id, CURATED_STAGE) {
+            move_to(id, LIVE)
+        } else {
+            continue;
+        };
+        if moved {
+            published += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    for id in plan.curated.iter().filter(|id| on(id, INCOMING_STAGE)) {
+        if move_to(id, CURATED) {
+            curated += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        return seed_retry(&format!("{failed} conference(s) could not be moved"));
+    }
+
+    if let Err(code) = host::variables_set(SEED_FLAG, "1") {
+        return seed_retry(&format!("could not set {SEED_FLAG}: host error {code}"));
+    }
+
+    host::log(
+        "info",
+        "ritrovo_access",
+        &format!("demo seed: published {published}, curated {curated}"),
+    );
+
+    serde_json::json!({
+        "status": "seeded",
+        "published": published,
+        "curated": curated,
+    })
+}
+
+/// The conferences the seed moves, chosen once and stored before the first
+/// move. A run that stops part way is finished by the next cron call from the
+/// same list, so it never publishes a second batch in place of what failed.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SeedPlan {
+    /// Item ids to publish.
+    live: Vec<String>,
+    /// Item ids to leave on Curated.
+    curated: Vec<String>,
+}
+
+/// Say why the seed is not finished. The flag stays unset, so the next cron
+/// call takes it up again.
+fn seed_retry(reason: &str) -> serde_json::Value {
+    host::log(
+        "error",
+        "ritrovo_access",
+        &format!("demo seed not finished, the next cron call retries it: {reason}"),
+    );
+    serde_json::json!({"status": "retrying", "reason": reason})
+}
+
+/// Choose the conferences and store the choice, or the answer `tap_cron` gives
+/// when it is too early or something failed.
+fn new_seed_plan() -> Result<SeedPlan, serde_json::Value> {
     // The importer works forward from 2015, so the early cron cycles see
     // thousands of conferences that finished years ago and almost no upcoming
     // ones. Seeding then would publish the handful that happened to exist and
@@ -891,38 +455,49 @@ pub fn tap_cron(_input: CronInput) -> serde_json::Value {
     let upcoming = count_upcoming_on_stage(INCOMING_STAGE);
     let full = upcoming >= SEED_TO_LIVE + SEED_TO_CURATED;
     if !full && (upcoming == 0 || !import_settled()) {
-        return serde_json::json!({
+        return Err(serde_json::json!({
             "status": "waiting",
             "reason": "import_not_finished",
             "upcoming": upcoming,
-        });
+        }));
     }
 
     let (to_live, to_curated) = seed_split(upcoming);
-    let published = promote_soonest(INCOMING_STAGE, LIVE_STAGE, to_live);
-    let curated = promote_soonest(INCOMING_STAGE, CURATED_STAGE, to_curated);
+    let mut live = soonest_on_incoming(to_live + to_curated)
+        .filter(|soonest| !soonest.is_empty())
+        .ok_or_else(|| seed_retry("could not read the soonest conferences on Incoming"))?;
+    let curated = live.split_off(live.len().min(to_live as usize));
+    let plan = SeedPlan { live, curated };
+    serde_json::to_string(&plan)
+        .map_err(|e| e.to_string())
+        .and_then(|json| {
+            host::variables_set(SEED_PLAN, &json).map_err(|code| format!("host error {code}"))
+        })
+        .map_err(|e| seed_retry(&format!("could not store {SEED_PLAN}: {e}")))?;
+    Ok(plan)
+}
 
-    if let Err(code) = host::variables_set(SEED_FLAG, "1") {
-        // The seed has already run; failing to record that would run it again
-        // next cycle and publish another batch, so say so loudly.
-        host::log(
-            "error",
-            "ritrovo_access",
-            &format!("demo seed ran but could not set {SEED_FLAG}: host error {code}"),
-        );
-    }
-
-    host::log(
-        "info",
-        "ritrovo_access",
-        &format!("demo seed: published {published}, curated {curated}, of {upcoming} upcoming"),
-    );
-
-    serde_json::json!({
-        "status": "seeded",
-        "published": published,
-        "curated": curated,
-    })
+/// The stage each of these conferences is on now, by id. `None` when it cannot
+/// be read; an id with no entry is a conference that is gone.
+fn stages_of<'a>(
+    ids: impl Iterator<Item = &'a String>,
+) -> Option<std::collections::HashMap<String, String>> {
+    let ids: Vec<&str> = ids.map(String::as_str).collect();
+    let json = host::query_raw(
+        "SELECT id::text AS id, stage_id::text AS stage FROM item \
+         WHERE id::text = ANY(string_to_array($1, ','))",
+        &[serde_json::json!(ids.join(","))],
+    )
+    .ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    rows.iter()
+        .map(|row| {
+            Some((
+                row.get("id")?.as_str()?.to_string(),
+                row.get("stage")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// How many of `upcoming` conferences the seed publishes and how many it curates.
@@ -984,38 +559,50 @@ fn count_upcoming_on_stage(stage_uuid: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// Move the soonest upcoming conferences from one stage to another.
+/// The soonest upcoming conferences on Incoming, at most `limit`.
 ///
 /// "Soonest upcoming" rather than "first N": a demo whose front page is full of
-/// conferences that finished two years ago is a worse demo. Conferences with no
-/// start date sort last and are not picked while dated ones remain.
-fn promote_soonest(from_uuid: &str, to_uuid: &str, limit: i64) -> u64 {
-    host::execute_raw(
-        &format!(
-            "UPDATE item SET stage_id = $1::uuid, changed = {CHANGED_NOW} \
-             WHERE id IN ( \
-               SELECT id FROM item \
-               WHERE type = 'conference' \
-                 AND stage_id = $2::uuid \
-                 AND fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') \
-               ORDER BY fields->>'field_start_date' \
-               LIMIT $3 \
-             )"
-        ),
-        &[
-            serde_json::json!(to_uuid),
-            serde_json::json!(from_uuid),
-            serde_json::json!(limit),
-        ],
+/// conferences that finished two years ago is a worse demo. `None` when they
+/// cannot be read.
+fn soonest_on_incoming(limit: i64) -> Option<Vec<String>> {
+    let json = host::query_raw(
+        "SELECT id::text AS id FROM item \
+         WHERE type = 'conference' \
+           AND stage_id = $1::uuid \
+           AND fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') \
+         ORDER BY fields->>'field_start_date', id \
+         LIMIT $2",
+        &[serde_json::json!(INCOMING_STAGE), serde_json::json!(limit)],
     )
-    .unwrap_or_else(|code| {
-        host::log(
-            "error",
-            "ritrovo_access",
-            &format!("demo seed promote failed: host error {code}"),
-        );
-        0
-    })
+    .ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    rows.iter()
+        .map(|row| Some(row.get("id")?.as_str()?.to_string()))
+        .collect()
+}
+
+/// Move one conference to a stage through the kernel's item service, as an
+/// editor's move goes: the workflow decides it, it writes a revision, and the
+/// other plugins' item taps fire. In cron the writer is the kernel's `system`
+/// account, whose role holds the permissions the workflow names.
+fn move_to(id: &str, stage: &str) -> bool {
+    let saved = host::save_item(&serde_json::json!({
+        "id": id,
+        "stage": stage,
+        "log": format!("Demo seed: moved to {stage}"),
+    }));
+    match saved {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(code) => {
+            host::log(
+                "error",
+                "ritrovo_access",
+                &format!("demo seed could not move {id} to {stage}: host error {code}"),
+            );
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1265,10 +852,7 @@ mod tests {
     //
     // Columns: who, which stage, which operation, what this tap must answer.
     // "who" is the permission set, named for the role in demo/config that holds
-    // it. The kernel permissions are the ones those roles really carry; the
-    // `conference` permissions are the ones the brief asks for and no role can
-    // hold until `tap_perm` is dispatched. Both are here because the tap accepts
-    // either, and must keep accepting either.
+    // it.
 
     /// The permission sets the five roles really resolve to.
     fn anonymous_perms() -> Vec<&'static str> {
@@ -1278,7 +862,13 @@ mod tests {
         vec!["access content"]
     }
     fn editor_perms() -> Vec<&'static str> {
-        vec!["access content", "edit any content"]
+        vec![
+            "access content",
+            "edit any content",
+            "view incoming conferences",
+            "view curated conferences",
+            "edit conferences",
+        ]
     }
     fn publisher_perms() -> Vec<&'static str> {
         vec![
@@ -1286,11 +876,18 @@ mod tests {
             "edit any content",
             "delete any content",
             "publish content",
+            "view incoming conferences",
+            "view curated conferences",
+            "edit conferences",
         ]
     }
-    /// What an editor would hold if `tap_perm` were dispatched.
-    fn brief_editor_perms() -> Vec<&'static str> {
+    /// An editor of conferences and of nothing else on the site.
+    fn conference_editor_perms() -> Vec<&'static str> {
         vec!["access content", "edit conferences"]
+    }
+    /// An editor of the site's other content, whom conferences are not for.
+    fn site_editor_perms() -> Vec<&'static str> {
+        vec!["access content", "edit any content"]
     }
     /// A reader granted one internal stage and nothing else.
     fn incoming_reader_perms() -> Vec<&'static str> {
@@ -1421,20 +1018,44 @@ mod tests {
                 GrantUnpublished,
             ),
             (
-                "brief editor",
-                brief_editor_perms(),
+                "conference editor",
+                conference_editor_perms(),
                 "conference",
                 Some("incoming"),
                 "view",
                 GrantUnpublished,
             ),
             (
-                "brief editor",
-                brief_editor_perms(),
+                "conference editor",
+                conference_editor_perms(),
                 "conference",
                 Some("curated"),
                 "view",
                 GrantUnpublished,
+            ),
+            (
+                "site editor",
+                site_editor_perms(),
+                "conference",
+                Some("incoming"),
+                "view",
+                Deny,
+            ),
+            (
+                "site editor",
+                site_editor_perms(),
+                "conference",
+                Some("curated"),
+                "view",
+                Deny,
+            ),
+            (
+                "site editor",
+                site_editor_perms(),
+                "conference",
+                Some("live"),
+                "edit",
+                Deny,
             ),
             (
                 "incoming reader",
@@ -1512,8 +1133,8 @@ mod tests {
                 GrantUnpublished,
             ),
             (
-                "brief editor",
-                brief_editor_perms(),
+                "conference editor",
+                conference_editor_perms(),
                 "conference",
                 Some("curated"),
                 "edit",
@@ -1583,7 +1204,7 @@ mod tests {
             Some(&FieldAccessResult::Deny)
         );
 
-        for who in [editor_perms(), publisher_perms(), brief_editor_perms()] {
+        for who in [editor_perms(), publisher_perms(), conference_editor_perms()] {
             let allowed =
                 __inner_tap_field_access(field_input("conference", &who, &[EDITOR_ONLY_FIELD]));
             assert_eq!(

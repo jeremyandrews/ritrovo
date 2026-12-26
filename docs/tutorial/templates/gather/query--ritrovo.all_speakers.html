@@ -4,11 +4,9 @@
 <div class="speaker-list">
     {% for row in rows %}
     <article class="card card--speaker">
-        {# Always the initial. A gather row has no url for a File field (the
-           headshot is a bare file id, only an item page gets the kernel's
-           `referenced_files`, and no route serves a file by id), so the card
-           links no picture rather than a dead one
-           (G-GATHER-ROWS-HAVE-NO-FILE-URLS). The speaker's page shows it. #}
+        {# Always the initial, for now. A gather row carries `files` since
+           Trovato 6cc15cb5 (G-GATHER-ROWS-HAVE-NO-FILE-URLS, fixed); the card
+           does not draw the headshot. The speaker's page shows it. #}
         <div class="speaker-card__photo speaker-card__photo--placeholder">
             <span>{{ row.title | truncate(length=1, end="") }}</span>
         </div>

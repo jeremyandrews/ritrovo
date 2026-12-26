@@ -8,9 +8,8 @@
    - It links /static/css/ritrovo.css after the kernel's theme.css: Ritrovo's
      tokens, dark mode, the responsive layout, and the badge, pill and tile styles.
    - Four menus instead of one. MAIN is the `main` config menu. ACCOUNT is the
-     user menu: the kernel renders only `main` and `footer` from config
-     (crates/kernel/src/routes/helpers.rs:249-262), so a config menu named `user`
-     would never reach a template, and the links are written here instead, with
+     user menu: a config menu link cannot say it is for visitors only, or for
+     members only, so Login, Register and Logout are written here, with
      the plugin entries that belong to a member. ADMIN is the kernel's Admin link
      plus every plugin entry under /admin this viewer may open. FOOTER is the
      `footer` config menu.

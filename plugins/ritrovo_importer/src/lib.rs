@@ -16,10 +16,10 @@
 use std::collections::HashMap;
 
 /// The language detector `ritrovo_translate` uses in `tap_item_presave`, the
-/// same file compiled into this crate too. Imported conferences never reach a
-/// presave tap, because this plugin writes `item` by raw SQL
-/// (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the importer runs the detector
-/// itself. Included by path rather than shared as a crate: the plugins share no
+/// same file compiled into this crate too. A presave tap can fill in a field but
+/// not choose the item's own `language`, which a create states and which comes
+/// from the detected one, and an update is one raw statement that fires no tap,
+/// so the importer runs the detector itself. Included by path rather than shared as a crate: the plugins share no
 /// library, and the plugin builder stages `plugins/` whole, so the path holds
 /// in the demo build as it does here.
 #[path = "../../ritrovo_translate/src/detect.rs"]
@@ -115,20 +115,17 @@ const TOPICS_CATEGORY_ID: &str = "topics";
 /// editor promotes them. `save-item` takes a stage since the kernel's 0.107
 /// line, but cannot be called from the queue worker (see [`insert_conference`]),
 /// so the importer writes the column in its own INSERT.
-const INCOMING_STAGE_UUID: &str = "0193a5a0-0000-7000-8000-000000000002";
+const INCOMING_STAGE: &str = "incoming";
 
 /// State key prefix for topic term UUIDs: `"topic_term.{term_slug}"`.
 const STATE_TOPIC_TERM_PREFIX: &str = "topic_term";
 
 /// Prefix for recorded batch failures: `"failed.{topic}.{year}"`.
 ///
-/// The kernel's dead-letter row keeps `last_error = "tap_queue_worker failed
-/// (trap or error result)"` and nothing else: a tap's Err value never crosses
-/// the ABI, only its negative length does, so the reason a batch failed is not
-/// recoverable from the queue (G-QUEUE-DEAD-LETTER-DISCARDS-THE-PLUGINS-ERROR).
-/// The importer therefore writes the reason down on its own side before it
-/// returns Err, which is what makes "logged and skipped, not silently dropped"
-/// true rather than aspirational. The importer's admin screen reads these back.
+/// The kernel's dead-letter row keeps the worker's reason too, since Trovato
+/// `2f9b5d8e`. The importer's own record is per topic and year and is what its
+/// admin screen reads back, so it stays: written before returning Err, which is
+/// what makes "logged and skipped, not silently dropped" true.
 const STATE_FAILED_PREFIX: &str = "failed";
 
 /// Maximum number of conferences per queue payload.
@@ -927,6 +924,11 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
     // Returns None for unmapped slugs such as `sre` and `scala`.
     let topic_uuid = topic_term_uuid(&topic);
     let existing = load_existing_conferences();
+    // Without the site's languages an Italian conference would be stored as the
+    // site's default, for good, so the batch fails and the queue retries it.
+    let Some(languages) = site_languages() else {
+        return Err(record_batch_failure(&topic, year, "languages_unreadable"));
+    };
 
     let mut imported = 0u64;
     let mut updated = 0u64;
@@ -964,7 +966,7 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
                 skipped += 1;
             }
         } else {
-            match insert_conference(conf, &source_id, topic_uuid.as_deref(), now) {
+            match insert_conference(conf, &source_id, topic_uuid.as_deref(), now, &languages) {
                 Inserted::New => imported += 1,
                 Inserted::AlreadyThere => updated += 1,
                 Inserted::Failed => invalid += 1,
@@ -1183,17 +1185,11 @@ fn timestamp_to_year(ts: i64) -> u16 {
     year
 }
 
-/// Return the current Unix timestamp via the DB clock.
-///
-/// Used in `tap_queue_worker` where no `CronInput` is available.
+/// The current Unix timestamp, where no `CronInput` carries one.
 fn current_timestamp() -> i64 {
-    let result = host::query_raw("SELECT EXTRACT(EPOCH FROM NOW())::bigint AS ts", &[]);
-    result
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-        .and_then(|rows| rows.into_iter().next())
-        .and_then(|row| row.get("ts").and_then(|v| v.as_i64()))
-        .unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() as i64)
 }
 
 // ─── Database helpers ─────────────────────────────────────────────────
@@ -1290,6 +1286,15 @@ fn build_source_fields(
     fields
 }
 
+/// The language of a conference nothing says otherwise about.
+const DEFAULT_LANGUAGE: &str = "en";
+
+/// The languages `field_language` may hold, which the kernel checks on every
+/// save: the list in `demo/config/item_type.conference.yml`.
+const FIELD_LANGUAGES: &[&str] = &[
+    "en", "it", "de", "fr", "es", "pt", "pl", "cs", "sk", "sv", "tr", "el", "uk", "ru", "hy", "ja",
+];
+
 /// The language a conference is held in: the feed's word first, then the
 /// detector on the conference's name, then English.
 ///
@@ -1299,11 +1304,25 @@ fn build_source_fields(
 /// the name is plainly German, French, Spanish, Portuguese or Italian, and on
 /// the 5,681 conferences the demo imported on 2026-11-14 it named 27, with no
 /// false positive among them (`detect.rs` keeps the cases as tests).
+///
+/// A code the type's list does not have cannot be stored, so it is logged and
+/// passed over like a feed that says nothing.
 fn conference_language(conf: &ConfsTechEntry) -> String {
     let (from_feed, said) = detect_language(conf.locales.as_deref());
-    if said {
+    if said && FIELD_LANGUAGES.contains(&from_feed.as_str()) {
         return from_feed;
     }
+    if said {
+        host::log(
+            "warn",
+            PLUGIN_NAME,
+            &format!(
+                "'{}' is held in '{from_feed}', which field_language does not list",
+                conf.name
+            ),
+        );
+    }
+    let from_feed = DEFAULT_LANGUAGE.to_string();
     detect::detect(&conf.name).map_or(from_feed, str::to_string)
 }
 
@@ -1322,8 +1341,6 @@ fn conference_language(conf: &ConfsTechEntry) -> String {
 /// Returns the code and `true` when it was detected from the feed, `false` when
 /// it is the default.
 fn detect_language(locales: Option<&str>) -> (String, bool) {
-    const DEFAULT_LANGUAGE: &str = "en";
-
     let Some(raw) = locales else {
         return (DEFAULT_LANGUAGE.to_string(), false);
     };
@@ -1344,23 +1361,18 @@ fn detect_language(locales: Option<&str>) -> (String, bool) {
 /// editor has looked at it yet. An anonymous visitor sees neither, because the
 /// kernel denies an unauthenticated viewer any item on a stage whose visibility
 /// is `internal`, whatever its status. Promotion to Live is what makes it
-/// public, and that is an editor's act, on the editorial screen.
+/// public, and that is an editor's act, on the kernel's content list.
 ///
-/// A raw INSERT, and the only item write in this plugin that is. It would be
-/// `host::save_item`, which since the kernel's 0.107 line takes a stage and
-/// goes through the item service (taps, revision, pathauto, cache), but the
-/// kernel's queue worker dispatches with services that carry no item service,
-/// so every `item-api` call from `tap_queue_worker` fails with
-/// `ERR_NO_SERVICES` whatever the manifest declares (FRICTION.md,
-/// G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE). It was an `INSERT ... ON
-/// CONFLICT ((fields->>'field_source_id'))` upsert; the kernel's raw-SQL guard
-/// cannot parse an index-expression conflict target and refuses it
-/// (G-SQL-GUARD-REFUSES-INDEX-EXPRESSION-CONFLICT-TARGET), so the conflict is
-/// handled here instead.
+/// Through the kernel's item service (`host::save_item`), as anybody's new item
+/// is: the workflow decides the stage, the fields are checked against the type,
+/// the other plugins' item taps fire, the item gets its first revision and its
+/// address. Nobody is signed in in the queue worker, so the author is the
+/// kernel's `system` account; `variable.workflow.editorial.yml` gives it the
+/// transition a create on Incoming is (from the default stage, Live).
 ///
 /// The unique index on `field_source_id` still refuses a second copy of a
-/// conference two workers insert at once. This recovers the way the upsert
-/// did: it finds the row that won and merges into it through
+/// conference two workers insert at once. This recovers from that: it finds
+/// the row that won and merges into it through
 /// [`update_conference`], which deliberately does NOT touch the stage, so a
 /// re-import never drags an item an editor has promoted back to Incoming.
 ///
@@ -1385,10 +1397,8 @@ fn detect_language(locales: Option<&str>) -> (String, bool) {
 /// say, while `field_language` keeps `de`, the language it is held in.
 ///
 /// `field_topics` is written as the kernel's `CategoryReference` stores it, a
-/// JSON array of `topics` tag uuid strings (STATUS 29.1). The type declares it
-/// so since A12a; the shape is the one this importer always wrote, so declaring
-/// it migrated nothing. This raw insert bypasses the kernel's value check, so
-/// the uuids are only ever the ones `data/confs-tech-topics.json` maps to.
+/// JSON array of `topics` tag uuid strings (STATUS 29.1), the ones
+/// `data/confs-tech-topics.json` maps to.
 ///
 /// The result says which happened, so the batch's counts do: a conference that
 /// another worker inserted first, and that this call therefore updated, is
@@ -1398,38 +1408,28 @@ fn insert_conference(
     source_id: &str,
     topic_uuid: Option<&str>,
     now: i64,
+    languages: &[String],
 ) -> Inserted {
     let topics: Vec<String> = topic_uuid.map(|u| vec![u.to_string()]).unwrap_or_default();
     let fields = build_source_fields(conf, source_id, &topics);
 
-    let result = host::execute_raw(
-        "INSERT INTO item (id, type, title, status, author_id, stage_id, created, changed, fields, language) \
-         VALUES (\
-           gen_random_uuid(), \
-           'conference', \
-           $1, \
-           1, \
-           '00000000-0000-0000-0000-000000000000'::uuid, \
-           $2::uuid, \
-           $3, \
-           $3, \
-           $4::jsonb, \
-           COALESCE(\
-             (SELECT id FROM language WHERE id = $4::jsonb->>'field_language'), \
-             (SELECT id FROM language WHERE is_default ORDER BY weight LIMIT 1), \
-             'en')\
-         )",
-        &[
-            serde_json::json!(conf.name),
-            serde_json::json!(INCOMING_STAGE_UUID),
-            serde_json::json!(now),
-            serde_json::json!(fields.to_string()),
-        ],
-    );
+    let mut item = serde_json::json!({
+        "type": "conference",
+        "title": conf.name,
+        "status": 1,
+        "stage": INCOMING_STAGE,
+        "log": "Imported from confs.tech",
+    });
+    if let Some(language) = fields["field_language"]
+        .as_str()
+        .filter(|code| languages.iter().any(|known| known == code))
+    {
+        item["language"] = serde_json::json!(language);
+    }
+    item["fields"] = fields;
 
-    match result {
-        Ok(1) => Inserted::New,
-        Ok(_) => Inserted::Failed,
+    match host::save_item(&item) {
+        Ok(_) => Inserted::New,
         Err(code) => {
             // Another worker may have landed the same conference since this
             // batch read the existing ones; the unique index refused this copy.
@@ -1466,6 +1466,16 @@ enum Inserted {
 /// The statement [`update_conference`] runs. The host-in-the-loop suite runs
 /// the same file against Postgres and through the kernel's raw-SQL guard.
 const UPDATE_CONFERENCE_SQL: &str = include_str!("update_conference.sql");
+
+/// The site's languages, which an item's own `language` must be one of.
+/// `None` when they cannot be read.
+fn site_languages() -> Option<Vec<String>> {
+    let json = host::query_raw("SELECT id FROM language", &[]).ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    rows.iter()
+        .map(|row| Some(row.get("id")?.as_str()?.to_string()))
+        .collect()
+}
 
 /// One conference by its dedup key, as [`load_existing_conferences`] reads them.
 fn find_conference(source_id: &str) -> Option<ExistingConference> {
@@ -1808,6 +1818,38 @@ mod tests {
         };
         let fields = build_source_fields(&conf, "nolocaleconf-2026-01-01-online", &[]);
         assert_eq!(fields["field_language"], "en");
+    }
+
+    #[test]
+    fn the_language_list_is_the_one_the_conference_type_declares() {
+        let config = include_str!("../../../demo/config/item_type.conference.yml");
+        let field = config.split("field_name: field_language").nth(1).unwrap();
+        let field = field.split("field_name:").next().unwrap();
+        // Sets: the importer asks whether a code is listed, never in what order.
+        let declared: std::collections::BTreeSet<&str> = field
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- key: "))
+            .map(|key| key.trim_matches(['"', '\'']))
+            .collect();
+        assert_eq!(declared, FIELD_LANGUAGES.iter().copied().collect());
+    }
+
+    #[test]
+    fn a_language_the_type_does_not_list_is_passed_over() {
+        let conf = |name: &str, locales: &str| ConfsTechEntry {
+            name: name.to_string(),
+            url: String::new(),
+            start_date: "2026-01-01".to_string(),
+            end_date: "2026-01-02".to_string(),
+            city: None,
+            country: None,
+            online: Some(true),
+            cfp_url: None,
+            cfp_end_date: None,
+            locales: Some(locales.to_string()),
+        };
+        assert_eq!(conference_language(&conf("SomeConf", "PL")), "pl");
+        assert_eq!(conference_language(&conf("SomeConf", "XX")), "en");
     }
 
     // ── the confs.tech topic mapping (data/confs-tech-topics.json) ────

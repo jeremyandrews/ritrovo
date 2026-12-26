@@ -40,10 +40,12 @@ fn the_kernel_installs_enables_and_loads_the_module() {
             host::plugin_status(&pool, PLUGIN).await,
             Some(trovato_kernel::plugin::status::STATUS_ENABLED)
         );
-        assert!(
-            host::applied_migrations(&pool, PLUGIN).await.is_empty(),
-            "{PLUGIN} declares no migrations"
+        assert_eq!(
+            host::applied_migrations(&pool, PLUGIN).await,
+            ["migrations/001_grant_system_edit_conferences.sql"]
         );
+        // The account cron and the queue worker act as may edit a conference.
+        assert!(host::background(&pool).await.can("edit conferences"));
 
         let disp = host::dispatcher(PLUGIN);
         let compiled = disp.runtime().get_plugin(PLUGIN).unwrap();
@@ -303,15 +305,13 @@ fn demo_role_ids_granting(permission: &str) -> Vec<String> {
 /// the real roles rather than through a permission set the test made up.
 ///
 /// The suite above proves the tap decides correctly when the kernel hands it a
-/// permission set. It cannot prove that anybody can hold that set, because it
-/// builds the set itself — and on this kernel that is precisely the thing most
-/// likely to be false, since none of the permissions the brief names can be
-/// granted to any role at all (`G-PERM-TAP-NOT-DISPATCHED`).
+/// permission set. It cannot prove that anybody holds that set, because it
+/// builds the set itself.
 ///
 /// So this one imports `demo/config`, creates the three editorial users with
 /// their real roles as the demo bootstrap does, and resolves each viewer's permissions
 /// the way a request does. If a role file stops granting what the plugin reads,
-/// or the substitution drifts, this fails and the other suite still passes.
+/// this fails and the other suite still passes.
 #[test]
 fn the_real_roles_grant_what_the_editorial_workflow_needs() {
     serial(async {
@@ -366,9 +366,9 @@ fn the_real_roles_grant_what_the_editorial_workflow_needs() {
 
         // The roles have to be real before anything below means anything.
         assert!(
-            editor.permissions.iter().any(|p| p == "edit any content"),
+            editor.permissions.iter().any(|p| p == "edit conferences"),
             "editor_alice does not hold the permission the plugin reads as \
-             editorial standing; demo/config/role.*.yml and EDITOR_PERMISSIONS \
+             editorial standing; demo/config/role.*.yml and the plugin \
              have drifted apart. She holds: {:?}",
             editor.permissions
         );
@@ -382,7 +382,7 @@ fn the_real_roles_grant_what_the_editorial_workflow_needs() {
             publisher.permissions
         );
         assert!(
-            !reader.permissions.iter().any(|p| p == "edit any content"),
+            !reader.permissions.iter().any(|p| p == "edit conferences"),
             "viewer_carol holds an editor's permission, so the roles no longer \
              differ. She holds: {:?}",
             reader.permissions
@@ -482,16 +482,236 @@ fn the_real_roles_grant_what_the_editorial_workflow_needs() {
     });
 }
 
-/// Publishing on the editorial screen needs the kernel's `publish content`, the
-/// permission the kernel itself requires to change what is published.
+/// The kernel's content list, filtered to conferences changed in one stage:
+/// what the "Editorial queue" menu entry opens on Incoming.
+fn stage_list(stage: &str) -> String {
+    format!("/admin/content?type=conference&changed_in={stage}")
+}
+
+/// "Move selected to stage" on the kernel's content list, as a browser posts
+/// it: the bulk form's own token and build id, read off the list filtered to
+/// the stage the conference is on.
 ///
-/// The screen moves stages with a raw `UPDATE`, so the kernel's own check never
-/// runs on it and the plugin's gate is the only one. A role with every editor's
-/// permission and `delete any content`, the old stand-in for a publisher, but
-/// without `publish content`, is refused and the conference stays on Curated.
-/// The real publisher role, which holds `publish content`, moves it to Live.
+/// Returns the page the move lands on, whose flash message says how it went.
+async fn move_on_content_list(
+    app: &host::App,
+    cookies: &str,
+    list: &str,
+    to: &str,
+    id: uuid::Uuid,
+) -> String {
+    let page = app.get(list, cookies).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let form = &page.body[page
+        .body
+        .find(r#"id="content_bulk_form""#)
+        .unwrap_or_else(|| panic!("no bulk form on {list}: {}", page.body))..];
+    let body = format!(
+        "{}&action=move_to_stage&stage={to}&ids%5B%5D={id}",
+        form_tokens(form)
+    );
+    let moved = app.post_form("/admin/content/bulk", &body, cookies).await;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    let landed = app.get(&moved.location, cookies).await;
+    assert_eq!(landed.status, 200, "{}", landed.body);
+    landed.body
+}
+
+/// The stage a conference is on, as stored.
+async fn stage_of(pool: &sqlx::PgPool, id: uuid::Uuid) -> String {
+    sqlx::query_scalar::<_, uuid::Uuid>("SELECT stage_id FROM item WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .to_string()
+}
+
+/// Delete conferences and accounts a test made, and prove nothing is left.
+async fn clean_up(pool: &sqlx::PgPool, items: &[uuid::Uuid], users: &[uuid::Uuid]) {
+    for (sql, ids) in [
+        ("DELETE FROM item WHERE id = ANY($1)", items),
+        ("DELETE FROM user_roles WHERE user_id = ANY($1)", users),
+        ("DELETE FROM users WHERE id = ANY($1)", users),
+    ] {
+        sqlx::query(sql).bind(ids).execute(pool).await.unwrap();
+    }
+    let leftover: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM item WHERE id = ANY($1)) \
+              + (SELECT count(*) FROM item_revision WHERE item_id = ANY($1)) \
+              + (SELECT count(*) FROM users WHERE id = ANY($2)) \
+              + (SELECT count(*) FROM user_roles WHERE user_id = ANY($2))",
+    )
+    .bind(items)
+    .bind(users)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(leftover, 0, "the test left rows behind");
+}
+
+/// The editorial pipeline on the kernel's own content list.
+///
+/// An editor, who is no administrator, opens `/admin/content`, sees the
+/// Incoming conferences and only those when it is filtered to that stage, and
+/// moves one to Curated with the bulk action. The move writes a revision. The
+/// workflow decides each move: Incoming to Live is no transition, so it is
+/// refused and the conference stays. A member gets 403 for the list and moves
+/// nothing.
 #[test]
-fn publishing_on_the_editorial_screen_needs_publish_content() {
+fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        host::clear_rate_limits().await;
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let mut made = Vec::new();
+        for (title, stage) in [
+            ("Quollconf Incoming", Some(INCOMING_STAGE)),
+            ("Quollconf Second Incoming", Some(INCOMING_STAGE)),
+            ("Quollconf Curated", Some(CURATED_STAGE)),
+            ("Quollconf Live", None),
+            ("Quollconf Third Incoming", Some(INCOMING_STAGE)),
+        ] {
+            made.push(
+                host::create_conference(&pool, &items, title, stage, serde_json::json!({}))
+                    .await
+                    .id,
+            );
+        }
+        let (first, second) = (made[0], made[1]);
+        let live = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
+        let incoming_list = stage_list(INCOMING_STAGE);
+
+        let (editor, editor_id) = app.login_as_new_member(&["editor"]).await;
+        let list = app.get(&incoming_list, &editor).await;
+        assert_eq!(list.status, 200, "{}", list.body);
+        assert!(
+            list.body.contains("Quollconf Incoming")
+                && list.body.contains("Quollconf Second Incoming"),
+            "the list filtered to Incoming lacks what is on it"
+        );
+        assert!(
+            !list.body.contains("Quollconf Curated") && !list.body.contains("Quollconf Live"),
+            "the list filtered to Incoming shows another stage's conference"
+        );
+        assert!(
+            list.body.contains(r#"value="move_to_stage""#),
+            "an editor is not offered the stage move"
+        );
+
+        let revisions = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM item_revision WHERE item_id = $1")
+                .bind(first)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let before = revisions().await;
+        let done = move_on_content_list(app, &editor, &incoming_list, CURATED_STAGE, first).await;
+        assert_eq!(
+            stage_of(&pool, first).await,
+            CURATED_STAGE,
+            "the editor's move did not land on Curated: {done}"
+        );
+        assert_eq!(revisions().await, before + 1, "the move wrote no revision");
+
+        // No transition goes from Incoming to Live.
+        move_on_content_list(app, &editor, &incoming_list, &live, second).await;
+        assert_eq!(
+            stage_of(&pool, second).await,
+            INCOMING_STAGE,
+            "a move the workflow does not name was made"
+        );
+
+        // The same for a publisher, who may publish: `publish content` takes a
+        // conference from Curated to Live, never straight from Incoming.
+        let (publisher, publisher_id) = app.login_as_new_member(&["publisher"]).await;
+        move_on_content_list(app, &publisher, &incoming_list, &live, second).await;
+        assert_eq!(
+            stage_of(&pool, second).await,
+            INCOMING_STAGE,
+            "a publisher skipped Curated"
+        );
+        move_on_content_list(app, &publisher, &incoming_list, CURATED_STAGE, second).await;
+        assert_eq!(stage_of(&pool, second).await, CURATED_STAGE);
+        let curated_list = stage_list(CURATED_STAGE);
+        move_on_content_list(app, &publisher, &curated_list, &live, second).await;
+        assert_eq!(
+            stage_of(&pool, second).await,
+            live,
+            "the publisher may not publish at all, so the refusal above proves nothing"
+        );
+
+        // A member is refused the list. The action's form is only on that
+        // list, so a post with a token that is good for the member's session
+        // names no form the kernel built for them, and is refused as well.
+        let third = made[4];
+        let (member, member_id) = app.login_as_new_member(&[]).await;
+        let refused = app.get(&incoming_list, &member).await;
+        assert_eq!(refused.status, 403, "{}", refused.body);
+        let token = csrf(&app.get("/search?q=quoll", &member).await.body);
+        let refused = app
+            .post_form(
+                "/admin/content/bulk",
+                &format!(
+                    "_token={token}&action=move_to_stage&stage={CURATED_STAGE}&ids%5B%5D={third}"
+                ),
+                &member,
+            )
+            .await;
+        assert_eq!(refused.status, 400, "{}", refused.body);
+        assert_eq!(stage_of(&pool, third).await, INCOMING_STAGE);
+
+        // With a form the kernel did build for them it is the permission that
+        // refuses: someone who opened the list as an editor and is a plain
+        // member by the time they press Apply moves nothing. The post itself is
+        // taken, because every member holds `edit own content`; the batch it
+        // starts then refuses the conference, which is not theirs.
+        let list = app.get(&incoming_list, &editor).await;
+        let form = &list.body[list.body.find(r#"id="content_bulk_form""#).unwrap()..];
+        let body = format!(
+            "{}&action=move_to_stage&stage={CURATED_STAGE}&ids%5B%5D={third}",
+            form_tokens(form)
+        );
+        sqlx::query("DELETE FROM user_roles WHERE user_id = $1")
+            .bind(editor_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        app.state.permissions().invalidate_user(editor_id);
+        let refused = app.post_form("/admin/content/bulk", &body, &editor).await;
+        assert_eq!(refused.status, 303, "{}", refused.body);
+        assert!(
+            refused.location.contains("batch="),
+            "the post ran no batch, so this measures nothing: {}",
+            refused.location
+        );
+        assert_eq!(
+            stage_of(&pool, third).await,
+            INCOMING_STAGE,
+            "a member with a valid form moved a conference"
+        );
+
+        clean_up(&pool, &made, &[editor_id, publisher_id, member_id]).await;
+    });
+}
+
+/// Publishing from the content list needs the kernel's `publish content`, the
+/// permission the workflow names on Curated to Live.
+///
+/// A role with every editor's permission and `delete any content`, the old
+/// stand-in for a publisher, but without `publish content`, is refused and the
+/// conference stays on Curated. The real publisher role, which holds
+/// `publish content`, moves it to Live.
+#[test]
+fn publishing_from_the_content_list_needs_publish_content() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -516,8 +736,8 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
         )
         .await;
 
-        // A role that is everything a publisher used to be on this screen
-        // except the kernel's publish permission.
+        // A role that is everything a publisher used to be except the kernel's
+        // publish permission.
         let role = "ritrovo_test_deleter";
         sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
@@ -534,7 +754,9 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
         for permission in [
             "access content",
             "access administration pages",
+            "use stages",
             "edit any content",
+            "edit conferences",
             "delete any content",
         ] {
             sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
@@ -545,64 +767,26 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
                 .unwrap();
         }
 
-        let stage_of = |id: uuid::Uuid| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_scalar::<_, uuid::Uuid>("SELECT stage_id FROM item WHERE id = $1")
-                    .bind(id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-                    .to_string()
-            }
-        };
-        let publish = |cookies: String| {
-            let app = &app;
-            async move {
-                let queue = app
-                    .get(
-                        "/admin/content/ritrovo-access/editorial?stage=curated",
-                        &cookies,
-                    )
-                    .await;
-                assert_eq!(queue.status, 200, "{}", queue.body);
-                let body = format!(
-                    "_token={}&from=curated&to=live&id={}",
-                    csrf(&queue.body),
-                    curated.id
-                );
-                app.post_form(
-                    "/admin/content/ritrovo-access/editorial?stage=curated",
-                    &body,
-                    &cookies,
-                )
-                .await
-            }
-        };
+        let list = stage_list(CURATED_STAGE);
+        let live = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
 
-        let (deleter, _) = app.login_as_new_member(&[role]).await;
-        let refused = publish(deleter).await;
+        let (deleter, deleter_id) = app.login_as_new_member(&[role]).await;
+        let refused = move_on_content_list(app, &deleter, &list, &live, curated.id).await;
         assert_eq!(
-            refused.status, 403,
-            "a role without `publish content` was allowed to publish: {}",
-            refused.body
-        );
-        assert_eq!(
-            stage_of(curated.id).await,
+            stage_of(&pool, curated.id).await,
             CURATED_STAGE,
-            "the refused publish moved the conference anyway"
+            "a role without `publish content` published the conference: {refused}"
         );
 
-        let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
-        let published = publish(publisher).await;
-        assert_eq!(published.status, 200, "{}", published.body);
+        let (publisher, publisher_id) = app.login_as_new_member(&["publisher"]).await;
+        let published = move_on_content_list(app, &publisher, &list, &live, curated.id).await;
         assert_eq!(
-            stage_of(curated.id).await,
-            trovato_kernel::models::stage::LIVE_STAGE_ID.to_string(),
-            "the publisher's publish did not move the conference: {}",
-            published.body
+            stage_of(&pool, curated.id).await,
+            live,
+            "the publisher's publish did not move the conference: {published}"
         );
 
+        clean_up(&pool, &[curated.id], &[deleter_id, publisher_id]).await;
         sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
             .execute(&pool)
@@ -699,7 +883,7 @@ fn editor_notes_is_stripped_from_the_item_a_reader_is_given() {
 // editor `ritrovo_access` decides may reach it, and record what comes back.
 //
 // They live in this suite because reaching that form at all is this plugin's
-// decision: `tap_item_access` is what turns "holds `edit any content`" into a
+// decision: `tap_item_access` is what turns "holds `edit conferences`" into a
 // 200 on an internal stage, and a test of the form that ran as an administrator
 // would prove nothing about whether an editor can use it.
 
@@ -1572,6 +1756,102 @@ fn form_tokens(html: &str) -> String {
     )
 }
 
+/// The plugin, the configuration and the importer's state table, which the seed
+/// reads (created by the importer's own migration rather than by hand), with no
+/// conference and no trace of an earlier import or seed.
+async fn prepare_seed(pool: &sqlx::PgPool) {
+    host::install_and_enable(pool, PLUGIN).await.unwrap();
+    host::import_demo_config(pool).await;
+    host::run_migrations(pool, "ritrovo_importer").await;
+    sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'")
+        .execute(pool)
+        .await
+        .unwrap();
+    clean_up_seed(pool).await;
+}
+
+/// Delete every conference, the importer's marker and the seed's variables, and
+/// prove nothing is left.
+async fn clean_up_seed(pool: &sqlx::PgPool) {
+    for sql in [
+        "DELETE FROM item WHERE type = 'conference'",
+        "DELETE FROM ritrovo_state WHERE name = 'historical_import_queued'",
+        "DELETE FROM site_config WHERE key LIKE 'plugin.ritrovo_access.%demo_seed%'",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    let leftover: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM item WHERE type = 'conference') \
+              + (SELECT count(*) FROM item_revision WHERE log LIKE 'Demo seed:%') \
+              + (SELECT count(*) FROM ritrovo_state WHERE name = 'historical_import_queued') \
+              + (SELECT count(*) FROM site_config WHERE key LIKE 'plugin.ritrovo_access.%demo_seed%')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(leftover, 0, "the test left rows behind");
+}
+
+/// `count` upcoming conferences on Incoming, a day apart.
+async fn create_upcoming(
+    pool: &sqlx::PgPool,
+    items: &trovato_kernel::content::ItemService,
+    count: u32,
+) {
+    for n in 0..count {
+        let day = format!("2099-01-{:02}", n + 1);
+        host::create_conference(
+            pool,
+            items,
+            &format!("Upcoming {n}"),
+            Some(INCOMING_STAGE),
+            serde_json::json!({"field_start_date": day, "field_end_date": day}),
+        )
+        .await;
+    }
+}
+
+/// Record that the importer has queued everything, as its `tap_install` does.
+async fn import_finished(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_queued', '1') \
+         ON CONFLICT (name) DO UPDATE SET value = '1'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// One cron call to the plugin, as the kernel's `system` account.
+async fn seed_cron(
+    pool: &sqlx::PgPool,
+    disp: &std::sync::Arc<trovato_kernel::tap::TapDispatcher>,
+) -> serde_json::Value {
+    host::json(
+        &host::dispatch(
+            pool,
+            disp,
+            PLUGIN,
+            "tap_cron",
+            &serde_json::json!({"timestamp": host::now()}).to_string(),
+            host::background(pool).await,
+            host::offline_client(),
+        )
+        .await,
+    )
+}
+
+/// How many conferences are on a stage.
+async fn on_stage(pool: &sqlx::PgPool, stage: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM item WHERE type = 'conference' AND stage_id = $1::uuid",
+    )
+    .bind(stage)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// The demo seed runs once the import has finished, however small the feed.
 ///
 /// It used to wait for 80 upcoming conferences, and the live feed fell to 54 in
@@ -1584,106 +1864,139 @@ fn form_tokens(html: &str) -> String {
 fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
     serial(async {
         let pool = host::fresh_pool().await;
-        host::install_and_enable(&pool, PLUGIN).await.unwrap();
-        host::import_demo_config(&pool).await;
-        // The importer's state table, which the seed reads; created by the
-        // importer's own migration rather than by hand.
-        host::run_migrations(&pool, "ritrovo_importer").await;
-        sqlx::query("DELETE FROM item WHERE type = 'conference'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM ritrovo_state WHERE name = 'historical_import_queued'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM site_config WHERE key = 'plugin.ritrovo_access.ritrovo_access.demo_seed_done'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        prepare_seed(&pool).await;
 
         let disp = host::dispatcher(PLUGIN);
         let items = host::items(&pool, &disp);
-        for n in 0..8 {
-            let dates = serde_json::json!({
-                "field_start_date": format!("2099-01-{:02}", n + 1),
-                "field_end_date": format!("2099-01-{:02}", n + 1),
-            });
-            host::create_conference(
-                &pool,
-                &items,
-                &format!("Upcoming {n}"),
-                Some(INCOMING_STAGE),
-                dates,
-            )
-            .await;
-        }
+        create_upcoming(&pool, &items, 8).await;
         let past = serde_json::json!({
             "field_start_date": "2001-01-01",
             "field_end_date": "2001-01-02",
         });
         host::create_conference(&pool, &items, "Long Gone", Some(INCOMING_STAGE), past).await;
 
-        let cron = |pool: sqlx::PgPool,
-                    disp: std::sync::Arc<trovato_kernel::tap::TapDispatcher>| async move {
-            host::json(
-                &host::dispatch(
-                    &pool,
-                    &disp,
-                    PLUGIN,
-                    "tap_cron",
-                    &serde_json::json!({"timestamp": host::now()}).to_string(),
-                    host::background(&pool).await,
-                    host::offline_client(),
-                )
-                .await,
-            )
-        };
-
-        let waiting = cron(pool.clone(), disp.clone()).await;
+        let waiting = seed_cron(&pool, &disp).await;
         assert_eq!(
             waiting["status"], "waiting",
             "seeded before the import finished: {waiting}"
         );
 
-        sqlx::query(
-            "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_queued', '1') \
-             ON CONFLICT (name) DO UPDATE SET value = '1'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        import_finished(&pool).await;
 
-        let seeded = cron(pool.clone(), disp.clone()).await;
+        let seeded = seed_cron(&pool, &disp).await;
         assert_eq!(seeded["status"], "seeded", "{seeded}");
         assert_eq!(seeded["published"], 6, "{seeded}");
         assert_eq!(seeded["curated"], 2, "{seeded}");
 
-        let on_stage = |stage: &'static str| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT count(*) FROM item WHERE type = 'conference' AND stage_id = $1::uuid",
-                )
-                .bind(stage)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-            }
-        };
-        assert_eq!(on_stage(CURATED_STAGE).await, 2);
+        assert_eq!(on_stage(&pool, CURATED_STAGE).await, 2);
+        // Each move went through the item service: it wrote a revision.
+        // Six were curated and then published, two curated.
+        let moves: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT r.log, count(*) FROM item_revision r JOIN item i ON i.id = r.item_id \
+             WHERE i.type = 'conference' AND r.log LIKE 'Demo seed:%' GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(
-            on_stage(INCOMING_STAGE).await,
+            moves,
+            [
+                ("Demo seed: moved to curated".to_string(), 8),
+                ("Demo seed: moved to live".to_string(), 6)
+            ],
+            "the seed's moves wrote no revisions of their own"
+        );
+        assert_eq!(
+            on_stage(&pool, INCOMING_STAGE).await,
             1,
             "the past conference stays on Incoming"
         );
 
-        let again = cron(pool.clone(), disp.clone()).await;
+        let again = seed_cron(&pool, &disp).await;
         assert_eq!(again["status"], "skipped", "the seed ran twice: {again}");
+
+        clean_up_seed(&pool).await;
+    });
+}
+
+/// A seed that cannot finish is finished by a later cron call, with the
+/// conferences it chose at the start and no others.
+///
+/// First the choice cannot be stored, so nothing moves. Then one conference's
+/// publish is refused by the database, after it reached Curated: the run must
+/// not count as done. By the next call a sooner conference has been imported,
+/// which a fresh choice would have published in its place.
+#[test]
+fn a_demo_seed_that_fails_part_way_is_finished_by_the_next_cron_call() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        prepare_seed(&pool).await;
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        create_upcoming(&pool, &items, 8).await;
+        import_finished(&pool).await;
+        let live = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
+
+        sqlx::raw_sql(
+            "CREATE FUNCTION ritrovo_test_refuse() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER ritrovo_test_refuse BEFORE INSERT OR UPDATE ON site_config \
+             FOR EACH ROW WHEN (NEW.key LIKE '%demo_seed_plan') \
+             EXECUTE FUNCTION ritrovo_test_refuse()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let unstored = seed_cron(&pool, &disp).await;
+        assert_eq!(unstored["status"], "retrying", "{unstored}");
+        assert_eq!(on_stage(&pool, INCOMING_STAGE).await, 8);
+
+        sqlx::raw_sql(
+            "DROP TRIGGER ritrovo_test_refuse ON site_config; \
+             CREATE TRIGGER ritrovo_test_refuse BEFORE UPDATE ON item \
+             FOR EACH ROW WHEN (NEW.title = 'Upcoming 2' \
+               AND OLD.stage_id = '0193a5a0-0000-7000-8000-000000000003') \
+             EXECUTE FUNCTION ritrovo_test_refuse()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let partial = seed_cron(&pool, &disp).await;
+        assert_eq!(partial["status"], "retrying", "{partial}");
+        assert_eq!(on_stage(&pool, &live).await, 5);
+        assert_eq!(on_stage(&pool, CURATED_STAGE).await, 3);
+
+        sqlx::raw_sql(
+            "DROP TRIGGER ritrovo_test_refuse ON item; DROP FUNCTION ritrovo_test_refuse()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sooner = host::create_conference(
+            &pool,
+            &items,
+            "Sooner",
+            Some(INCOMING_STAGE),
+            serde_json::json!({
+                "field_start_date": "2098-01-01",
+                "field_end_date": "2098-01-01",
+            }),
+        )
+        .await;
+        let finished = seed_cron(&pool, &disp).await;
+        assert_eq!(finished["status"], "seeded", "{finished}");
+        assert_eq!(finished["published"], 1, "{finished}");
+        assert_eq!(on_stage(&pool, &live).await, 6);
+        assert_eq!(on_stage(&pool, CURATED_STAGE).await, 2);
+        assert_eq!(
+            stage_of(&pool, sooner.id).await,
+            INCOMING_STAGE,
+            "the retry published a conference the seed had not chosen"
+        );
+        let again = seed_cron(&pool, &disp).await;
+        assert_eq!(again["status"], "skipped", "{again}");
+
+        clean_up_seed(&pool).await;
     });
 }
 
@@ -1706,7 +2019,7 @@ fn search_titles(body: &str) -> Vec<String> {
 /// with Live beneath it, whatever that stage is. So the grant is the whole of
 /// the decision about who searches an editorial stage, and it belongs only on a
 /// role that may edit what is on those stages: in this demo, a role holding
-/// `edit any content` (the editorial signal `ritrovo_access` reads, see the
+/// `edit conferences` (the editorial signal `ritrovo_access` reads, see the
 /// editor role file). Visitors, members and viewers never hold it.
 #[test]
 fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
@@ -1719,15 +2032,16 @@ fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
     );
     for role in demo_role_ids_granting("use stages") {
         assert!(
-            demo_role_ids_granting("edit any content").contains(&role),
+            demo_role_ids_granting("edit conferences").contains(&role),
             "role {role} may search an editorial stage but may not edit what is on it"
         );
     }
 }
 
-/// D18. "Editorial queue", a `tap_menu` entry with `parent("/admin/content")`,
-/// is in the admin bar of an editor, who may open it, and the link opens; a
-/// member, who may not, has no admin bar entry for it. Ritrovo's `page.html`
+/// D18. "Editorial queue", a `tap_menu` link with `parent("/admin/content")`
+/// to the kernel's content list filtered to Incoming, is in the admin bar of an
+/// editor, who may open it, and the link opens; a member, who may not, has no
+/// admin bar entry for it. Ritrovo's `page.html`
 /// draws `menus_by_parent["/admin/content"]` (Trovato `0c0f5a2`) in its admin
 /// bar. Both accounts are deleted before the test ends.
 #[test]
@@ -1753,19 +2067,20 @@ fn the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s() {
         assert_eq!(page.status, 200, "{}", page.body);
         let bar = admin_bar(&page.body);
         assert!(
-            bar.contains(r#"href="/admin/content/ritrovo-access/editorial""#)
-                && bar.contains(">Editorial queue</a>"),
+            bar.contains(&format!(
+                r#"href="{}""#,
+                stage_list(INCOMING_STAGE).replace('&', "&amp;")
+            )) && bar.contains(">Editorial queue</a>"),
             "an editor's admin bar has no Editorial queue: {bar}"
         );
-        let queue = app
-            .get("/admin/content/ritrovo-access/editorial", &editor)
-            .await;
+        let queue = app.get(&stage_list(INCOMING_STAGE), &editor).await;
         assert_eq!(queue.status, 200, "{}", queue.body);
 
         let page = app.get("/search?q=wombat", &member).await;
         assert_eq!(page.status, 200, "{}", page.body);
         assert!(
-            !admin_bar(&page.body).contains("/admin/content/ritrovo-access/editorial"),
+            !admin_bar(&page.body).contains("Editorial queue")
+                && !admin_bar(&page.body).contains("/admin/content?"),
             "a member's page offers the editorial queue"
         );
 
@@ -2040,23 +2355,19 @@ fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_edito
 ///
 /// - **A kernel edit** (the edit form, as an editor) is on the page at once:
 ///   `ItemService::update` invalidates its own entry.
-/// - **A Ritrovo plugin's raw SQL write** is on the page at once too. The
-///   write here is `ritrovo_access`'s editorial screen moving a conference off
-///   Live and back, an `UPDATE item` through `host::execute_raw`, the same host
-///   call `ritrovo_importer` updates a conference through. Since Trovato
-///   `1dc0467` (B95) that host call bumps the item cache's generation for every
-///   table the statement names (`crates/kernel/src/host/db.rs:306`), and every
-///   server's watcher, this one included, clears the item cache on its next
-///   250 ms poll (`crates/kernel/src/cache/generation.rs`). "At once" is that
-///   poll: the page is read every 50 ms and has to change inside the kernel's
-///   own settle bound, `cache::generation::SETTLE` (one second), against a
-///   default item cache lifetime of 300 seconds that no setting here shortens.
+/// - **A stage move** on the kernel's content list, which is where a conference
+///   leaves Live and comes back to it, is on the page at once too. The page is
+///   read every 50 ms and has to change inside the kernel's own settle bound,
+///   `cache::generation::SETTLE` (one second), against a default item cache
+///   lifetime of 300 seconds that no setting here shortens. A plugin's raw SQL
+///   write has the same bound, held by `ritrovo_importer`'s
+///   `an_import_update_is_on_the_page_at_once`.
 /// - **A write from outside the kernel and every plugin** (`psql`, here
 ///   `sqlx`) still waits for the cache: nothing bumps a generation for it
 ///   (`trovato cache clear --kind items` is the operator's way to clear it). It
-///   is the control, made immediately before the plugin's write, so the test
-///   knows the entry the plugin's write is measured against really is cached;
-///   when the plugin's write has gone through, the page carries the control's
+///   is the control, made immediately before the move, so the test
+///   knows the entry the move is measured against really is cached;
+///   when the move has gone through, the page carries the control's
 ///   title too, so it was the whole cached entry that was cleared.
 /// - **An editor's view of a Curated conference never reaches an anonymous
 ///   visitor.** The cache holds Items, not pages, and the access check runs on
@@ -2068,7 +2379,7 @@ fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_edito
 /// Every account the test signs in and both conferences are deleted before it
 /// ends, and a leftover count proves it.
 #[test]
-fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
+fn a_kernel_edit_and_a_stage_move_show_at_once_and_no_view_leaks() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -2126,7 +2437,7 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         assert_saved_to_item(&pool, &saved, live.id).await;
         // The edit also bumps the item cache's generation, and the watcher
         // clears the whole kind up to 250 ms later. Let that land before the
-        // read below warms the entry the raw write is measured against.
+        // read below warms the entry the move is measured against.
         host::settle_cache_generations().await;
         let after_edit = app.get(&page, "").await;
         assert!(
@@ -2135,13 +2446,13 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
             "a kernel edit did not reach the page at once"
         );
 
-        // The publisher who will make the plugin's write, signed in first so
-        // nothing between the control below and that write touches the item.
+        // The publisher who will move the conference, signed in first so
+        // nothing between the control below and that move touches the item.
         let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
 
         // A write outside the kernel and every plugin: no generation is
         // bumped, so the cached entry is still served. This is the control,
-        // made immediately before the plugin's write: the entry that write is
+        // made immediately before the move: the entry that move is
         // measured against is cached, and holds the old title.
         sqlx::query("UPDATE item SET title = 'Wombatcon Psql' WHERE id = $1")
             .bind(live.id)
@@ -2157,12 +2468,15 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
              invalidation, so the cache this test measures is not in play"
         );
 
-        // A Ritrovo plugin's raw write: the publisher unpublishes the
-        // conference to Curated on ritrovo_access's editorial screen.
-        let moved = editorial_move(app, &publisher, "live", "curated", live.id).await;
-        assert!(
-            moved.contains("Moved 1 conference(s) from live to curated."),
-            "the editorial screen did not move the conference: {moved}"
+        // The stage move: the publisher unpublishes the
+        // conference to Curated on the kernel's content list.
+        let live_stage = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
+        let all = "/admin/content?type=conference";
+        let moved = move_on_content_list(app, &publisher, all, CURATED_STAGE, live.id).await;
+        assert_eq!(
+            stage_of(&pool, live.id).await,
+            CURATED_STAGE,
+            "the content list did not move the conference: {moved}"
         );
         // What an anonymous visitor gets for a conference that is not on Live
         // is a 404; any other answer (a 500 included) is not the refusal.
@@ -2172,20 +2486,21 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         .await
         .unwrap_or_else(|| {
             panic!(
-                "a plugin's raw write that took a conference off Live was not on \
+                "a stage move that took a conference off Live was not on \
                  the page within the kernel's settle bound: an anonymous visitor \
                  still reads it from the item cache"
             )
         });
-        eprintln!("unpublished by the plugin, off the anonymous page after {elapsed:?}");
+        eprintln!("unpublished, off the anonymous page after {elapsed:?}");
 
         // And back: the publisher publishes it again, and the anonymous page
         // has it as soon, with the title the uncached write above gave it:
-        // the plugin's write cleared the cached entry, not only the stage.
-        let moved = editorial_move(app, &publisher, "curated", "live", live.id).await;
-        assert!(
-            moved.contains("Moved 1 conference(s) from curated to live."),
-            "the editorial screen did not move the conference back: {moved}"
+        // the move cleared the cached entry, not only the stage.
+        let moved = move_on_content_list(app, &publisher, all, &live_stage, live.id).await;
+        assert_eq!(
+            stage_of(&pool, live.id).await,
+            live_stage,
+            "the content list did not move the conference back: {moved}"
         );
         let elapsed = until_page(app, &page, |r| {
             r.status == 200
@@ -2195,11 +2510,11 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         .await
         .unwrap_or_else(|| {
             panic!(
-                "a plugin's raw write that published a conference was not on the \
+                "a stage move that published a conference was not on the \
                  page within the kernel's settle bound"
             )
         });
-        eprintln!("published by the plugin, on the anonymous page after {elapsed:?}");
+        eprintln!("published, on the anonymous page after {elapsed:?}");
 
         // The editor reads the Curated conference, which caches it...
         let curated_page = format!("/item/{}", curated.id);
@@ -2251,29 +2566,6 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         .unwrap();
         assert_eq!(leftover, 0, "the test left rows behind");
     });
-}
-
-/// Move one conference on `ritrovo_access`'s editorial screen, as the session
-/// in `cookies`, the way the screen's own form posts: its CSRF token, `from`,
-/// the button's `to`, and the conference's id. Returns the page the move
-/// answers with, which carries the outcome.
-async fn editorial_move(
-    app: &host::App,
-    cookies: &str,
-    from: &str,
-    to: &str,
-    id: uuid::Uuid,
-) -> String {
-    let path = format!("/admin/content/ritrovo-access/editorial?stage={from}");
-    let screen = app.get(&path, cookies).await;
-    assert_eq!(screen.status, 200, "{}", screen.body);
-    let body = format!(
-        "_token={}&from={from}&to={to}&id={id}",
-        hidden(&screen.body, "_token")
-    );
-    let moved = app.post_form(&path, &body, cookies).await;
-    assert_eq!(moved.status, 200, "{}", moved.body);
-    moved.body
 }
 
 /// Read `page` anonymously every 50 ms until `done` holds, for no longer than

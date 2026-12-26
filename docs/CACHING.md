@@ -75,20 +75,21 @@ when they write. Edit a Live conference's title as `admin` and reload its page:
 the new title is there on the first request.
 
 **So is an importer update, since Trovato `1dc0467` (A12c).** `ritrovo_importer`
-writes conferences with raw SQL through `host::execute_raw`, and so do
-`ritrovo_access`'s editorial screen, `ritrovo_forms`' submission form and
-`ritrovo_importer`'s search text and tiles. That host call now bumps the cache
+updates conferences with raw SQL through `host::execute_raw`, and so do
+`ritrovo_forms`' submission form and `ritrovo_importer`'s search text and tiles. That host call now bumps the cache
 generation of every cache holding rows of a table the statement names
 (`crates/kernel/src/host/db.rs:306`; `item` is the item cache,
 `crates/kernel/src/cache/generation.rs`), and every server, the one that ran the
 plugin included, clears that whole cache on its next 250 ms poll. Measured:
 
-- `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`
-  moves a Live conference off Live and back on `ritrovo_access`'s editorial
-  screen and reads its page anonymously every 50 ms: it leaves the page and
-  comes back, with a title a `psql` write gave it meanwhile, within about 250
-  ms each time, inside the kernel's one-second settle bound, on the default
-  300-second lifetime;
+- `an_import_update_is_on_the_page_at_once`
+  (`plugins/ritrovo_importer/tests/ritrovo_importer_host.rs`) updates a Live
+  conference through the importer's queue worker and finds the new title on its
+  page within the kernel's one-second settle bound, on the default 300-second
+  lifetime;
+- `a_kernel_edit_and_a_stage_move_show_at_once_and_no_view_leaks` does the same
+  for an edit on the kernel's form and for a move off Live and back on the
+  kernel's content list, neither of which is a plugin's raw write;
 - `scripts/verify-demo.sh` puts one batch on the importer's own queue that
   carries a Live conference with its name upper-cased, pokes cron, and finds the
   new title on the conference's page within a second; then it puts the row back
@@ -129,11 +130,11 @@ a request slower than the configured threshold.
 curl -sI "$BASE/conferences" | grep -i server-timing
 ```
 
-The header carries one number: no query count, no cache hits, no breakdown.
-Per-query timing "would require wrapping the `PgPool` and is not done"
-(`crates/kernel/src/middleware/query_profiler.rs:47-50`). Nothing called Gander
-exists. The brief's "cache walkthrough demonstrated via Gander profiling" has no
-profiler to run, and `G-NO-REQUEST-PROFILER` stays open.
+A visitor's header carries one number. An administrator's also counts queries,
+cache gets, misses and sets, plugin calls and renders, with the time each took
+(`crates/kernel/src/middleware/query_profiler.rs:101-129`; `SERVER_TIMING` says who
+sees it, and the default is `admin`). Nothing is called Gander, but this is the
+profiler the brief's cache walkthrough asks for (`G-NO-REQUEST-PROFILER`, fixed).
 
 The cache layer does log at debug level. Restart the demo with
 

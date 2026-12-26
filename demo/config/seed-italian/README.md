@@ -38,7 +38,6 @@ listing filters on, which is the language the conference is held in.
 ## Descriptions are block lists
 
 `field_description` is an Editor.js block list in both files, never a string:
-`render_blocks` sanitizes a list and returns a string untouched
-(`G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED`). The kernel's translate screen
+`render_blocks` renders a list and escapes a string. The kernel's translate screen
 edits Text and TextLong fields only, so an editor changes a seeded description in
 these files or on the item, not on that screen (`G-TRANSLATE-SCREEN-TEXT-FIELDS-ONLY`).

@@ -4,9 +4,9 @@
 //!   a person creates without one, from [`detect`]. The kernel merges a presave
 //!   tap's `fields` into the item before it is written
 //!   (`crates/kernel/src/content/item_service.rs:353-387` at the pinned rev).
-//!   Imported conferences never pass through here, because the importer writes
-//!   `item` by raw SQL (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the importer
-//!   includes the same [`detect`] module and applies it itself.
+//!   An imported conference passes through here with its language already set:
+//!   the importer includes the same [`detect`] module and applies it itself,
+//!   because it also chooses the item's own language from it.
 //! - **Badge and switcher.** `tap_item_view`, from the item's own language.
 //! - **The language selector.** `tap_form_alter` fits the conference form's select of
 //!   languages to the conference in it (STATUS P16). See [`form`].

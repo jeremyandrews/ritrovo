@@ -50,7 +50,7 @@ use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute};
 mod dates;
 /// The language detector `ritrovo_translate` runs in `tap_item_presave`, compiled
 /// into this crate as well: a submitted conference is written by raw SQL and
-/// never reaches a presave tap (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the
+/// never reaches a presave tap (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`), so the
 /// form detects its language itself. Shared by path, as `ritrovo_importer`
 /// shares it; the plugins have no common crate.
 #[path = "../../ritrovo_translate/src/detect.rs"]
@@ -64,9 +64,7 @@ mod web;
 ///
 /// Seeded by a kernel migration onto the `authenticated` role, which means
 /// every signed-in visitor holds it and no anonymous one does — exactly the gate
-/// these pages want, and a kernel permission rather than one of this plugin's
-/// own, because a plugin's permissions are declared into a void on this release
-/// (FRICTION.md, G-PERM-TAP-NOT-DISPATCHED).
+/// these pages want.
 ///
 /// The check happens in the kernel, before dispatch, so an anonymous request
 /// never reaches this module.

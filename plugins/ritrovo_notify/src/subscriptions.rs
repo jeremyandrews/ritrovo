@@ -24,12 +24,11 @@
 //! path rather than a hole, and the fallback of a private table was not needed.
 //!
 //! The honest footnote is that the declaration is advisory for this plugin.
-//! The SDK wraps only `query_raw` and `execute_raw`, not the four structured
-//! `db` calls the WIT declares, so every statement here is raw SQL — and
-//! `check_raw_sql` reads only the `raw_sql` flag and never consults the table
+//! Every statement here is raw SQL, an upsert or a join, and `check_raw_sql`
+//! reads only the `raw_sql` flag and never consults the table
 //! list. `db_tables` is therefore a statement of reach that nothing enforces
 //! while `raw_sql = true`. It is still the right declaration, because it is the
-//! one an auditor reads. `FRICTION.md`, `G-PLUGIN-CANNOT-READ-BACK-AN-INSERT`.
+//! one an auditor reads.
 //!
 //! # Where the toggle is
 //!

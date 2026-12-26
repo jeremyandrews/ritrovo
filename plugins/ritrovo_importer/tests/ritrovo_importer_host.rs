@@ -110,6 +110,7 @@ async fn drain(pool: &PgPool) -> trovato_kernel::cron::QueueDrainStats {
     let redis = redis::Client::open(host::redis_url()).unwrap();
     let mut cron = CronService::new(redis, pool.clone());
     cron.set_tap_dispatcher(host::dispatcher(PLUGIN));
+    cron.set_item_service(host::background_items(pool, &host::dispatcher(PLUGIN)));
     let cron = Arc::new(cron);
 
     let mut total = trovato_kernel::cron::QueueDrainStats::default();
@@ -231,6 +232,7 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
                 "migrations/003_remove_conferences_alias.sql",
                 "migrations/004_restore_blanked_source_ids.sql",
                 "migrations/005_backfill_has_cfp.sql",
+                "migrations/006_drop_mirrored_titles.sql",
             ]
         );
         assert_eq!(host::applied_migrations(&pool, PLUGIN).await, first);
@@ -364,6 +366,86 @@ fn the_queue_worker_drains_the_fixture_batches_into_conferences() {
         assert_eq!(row.2["field_cfp_end_date"], "2025-12-08");
         assert_eq!(row.2["field_city"], "Portland, OR");
         assert_eq!(row.2["field_source_id"], "tokioconf-2026-04-20-portland-or");
+
+        // Every one was created through the item service: by the kernel's
+        // `system` account, on Incoming, with a first revision.
+        let created: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM item i JOIN item_revision r ON r.id = i.current_revision_id \
+             WHERE i.type = 'conference' AND i.author_id = $1 AND i.stage_id = $2::uuid \
+               AND r.log = 'Imported from confs.tech'",
+        )
+        .bind(host::background(&pool).await.id)
+        .bind(host::INCOMING_STAGE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(created, DISTINCT_VALID_CONFERENCES);
+    });
+}
+
+/// A batch that cannot read the site's languages is retried whole. Importing it
+/// anyway would store its Italian conference as an English record for good.
+#[test]
+fn a_batch_that_cannot_read_the_languages_is_retried_and_then_records_them() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        sqlx::query(
+            "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at) \
+             VALUES ('ritrovo_importer', 'ritrovo_import', $1, $2)",
+        )
+        .bind(serde_json::json!({
+            "topic": "rust",
+            "year": 2027,
+            "conferences": serde_json::json!([{
+                "name": "Giornata Quoll",
+                "url": "https://giornata-quoll.example",
+                "startDate": "2027-03-01",
+                "endDate": "2027-03-02",
+                "city": "Torino",
+                "country": "Italy",
+                "locales": "IT",
+            }]).to_string(),
+        }))
+        .bind(host::now())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query("ALTER TABLE language RENAME TO language_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stats = drain(&pool).await;
+        sqlx::query("ALTER TABLE language_away RENAME TO language")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!((stats.succeeded, stats.retried), (0, 1), "{stats:?}");
+        assert_eq!(conferences(&pool).await, 0);
+
+        // The kernel waits before a retry; the test does not.
+        sqlx::query(
+            "UPDATE plugin_queue SET next_attempt_at = 0 WHERE plugin_name = 'ritrovo_importer'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stats = drain(&pool).await;
+        assert_eq!(stats.succeeded, 1, "{stats:?}");
+        let language: String =
+            sqlx::query_scalar("SELECT language FROM item WHERE title = 'Giornata Quoll'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(language, "it");
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(conferences(&pool).await, 0, "the test left rows behind");
+        assert_eq!(queued(&pool).await, 0, "the test left a job behind");
     });
 }
 
@@ -540,6 +622,110 @@ fn a_conference_inserted_first_by_someone_else_is_counted_as_updated() {
             .execute(&pool)
             .await
             .unwrap();
+    });
+}
+
+/// An import that updates a conference is on that conference's page at once.
+///
+/// The update is a raw `UPDATE item` through `host::execute_raw`
+/// (`update_conference.sql`), run by the queue worker the way cron drains it.
+/// Since Trovato `1dc0467` (B95) that host call bumps the item cache's
+/// generation (`crates/kernel/src/host/db.rs`), and every server clears the
+/// item cache on its next 250 ms poll. The page is warmed first, and a write
+/// from outside the kernel and every plugin, which bumps nothing, is the
+/// control that shows the page really is served from the cache.
+#[test]
+fn an_import_update_is_on_the_page_at_once() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        clean_install(&pool).await;
+        let app = host::app().await;
+
+        let batch = |country: &str| {
+            serde_json::json!({
+                "topic": "rust",
+                "year": 2027,
+                "conferences": serde_json::json!([{
+                    "name": "Cached Conf",
+                    "url": "https://cached.example",
+                    "startDate": "2027-03-01",
+                    "endDate": "2027-03-02",
+                    // The city is part of the dedup key, so what changes here is
+                    // the country.
+                    "city": "Utrecht",
+                    "country": country,
+                }]).to_string(),
+            })
+        };
+        let import = |payload: serde_json::Value| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at) \
+                     VALUES ('ritrovo_importer', 'ritrovo_import', $1, $2)",
+                )
+                .bind(payload)
+                .bind(host::now())
+                .execute(&pool)
+                .await
+                .unwrap();
+                let stats = app.state.cron().drain_plugin_queues().await.unwrap();
+                assert_eq!(stats.succeeded, 1, "{stats:?}");
+            }
+        };
+        import(batch("Firstland")).await;
+        let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM item WHERE title = 'Cached Conf'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // Onto Live, where a visitor may read it.
+        sqlx::query("UPDATE item SET stage_id = $2 WHERE id = $1")
+            .bind(id)
+            .bind(trovato_kernel::models::stage::LIVE_STAGE_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        host::settle_cache_generations().await;
+
+        let page = format!("/item/{id}");
+        let warm = app.get(&page, "").await;
+        assert_eq!(warm.status, 200, "{}", warm.body);
+        assert!(warm.body.contains("Firstland"), "{}", warm.body);
+        sqlx::query(
+            "UPDATE item SET fields = fields || '{\"field_country\": \"Psqlland\"}' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let cached = app.get(&page, "").await;
+        assert!(
+            cached.body.contains("Firstland"),
+            "the page is not served from the cache, so this measures nothing"
+        );
+
+        import(batch("Secondland")).await;
+        let start = std::time::Instant::now();
+        loop {
+            let read = app.get(&page, "").await;
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed <= trovato_kernel::cache::generation::SETTLE,
+                "the import's update was not on the page within the kernel's settle bound"
+            );
+            if read.status == 200 && read.body.contains("Secondland") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(conferences(&pool).await, 0, "the test left rows behind");
+        assert_eq!(queued(&pool).await, 0, "the test left a job behind");
     });
 }
 
@@ -864,19 +1050,17 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
 // What search reads
 // ===========================================================================
 
-/// `tap_cron` writes the two values the kernel's indexers cannot derive: the
-/// title, mirrored into `fields.title` because the Pagefind export reads fields
-/// and leaves the title column out of the indexed body
-/// (G-PAGEFIND-INDEX-OMITS-TITLES), and `field_topic_names`, the labels of the
-/// conference's topics and their ancestors, because the tag uuids in
-/// `field_topics` are not words (G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS).
+/// `tap_cron` writes the one value the kernel's indexers cannot derive:
+/// `field_topic_names`, the labels of the conference's topics and their
+/// ancestors, because the tag uuids in `field_topics` are not words
+/// (G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS).
 ///
 /// Driven through the real dispatcher against the kernel's real search trigger
 /// and the demo's real `search_field_config`, so the weights asserted are the
 /// ones a search ranks by: title A, topics C. The second call is the guard that
 /// makes running it every minute cheap: nothing to rewrite.
 #[test]
-fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() {
+fn cron_writes_the_topic_labels_search_reads_at_the_brief_s_weights() {
     serial(async {
         let pool = host::fresh_pool().await;
         clean_install(&pool).await;
@@ -906,10 +1090,19 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
         };
 
         let first = cron(host::now()).await;
-        let mirrored = first["search_text"]["titles_mirrored"].as_i64().unwrap();
-        assert!(
-            mirrored >= DISTINCT_VALID_CONFERENCES,
-            "the first cron call should mirror every imported title: {first}"
+        let written = first["search_text"]["topic_names_written"]
+            .as_i64()
+            .unwrap();
+        let tagged = count(
+            &pool,
+            "SELECT count(*) FROM item WHERE type = 'conference' \
+             AND jsonb_array_length(fields->'field_topics') > 0",
+        )
+        .await;
+        assert!(tagged > 0, "the fixtures tag no conference");
+        assert_eq!(
+            written, tagged,
+            "the first cron call should write every tagged conference's labels: {first}"
         );
 
         let (title, names, weighted): (Option<String>, Option<String>, bool) = sqlx::query_as(
@@ -921,7 +1114,7 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(title.as_deref(), Some("RustConf"));
+        assert_eq!(title, None, "a copy of the title is in fields");
         let names = names.expect("RustConf has topics, so it has topic names");
         for want in ["Rust", "Systems", "Languages"] {
             assert!(
@@ -937,8 +1130,95 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
         let second = cron(host::now()).await;
         assert_eq!(
             second["search_text"],
-            serde_json::json!({"titles_mirrored": 0, "topic_names_written": 0}),
+            serde_json::json!({"topic_names_written": 0}),
             "a second call rewrote rows that were already right: {second}"
+        );
+    });
+}
+
+/// Search finds a conference and a speaker by name with nothing written into
+/// `fields` for it: the kernel's search vector weights the title column A, and
+/// its Pagefind export puts the title inside the indexed body at the weight of
+/// an A (`crates/kernel/src/cron/pagefind.rs`, `render_fragment`).
+#[test]
+fn both_search_indexes_read_the_title_column_at_the_brief_s_weight() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        sqlx::query("DELETE FROM item WHERE title LIKE 'Quollsearch%'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let author = host::any_user(&pool).await;
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        for (item_type, title, fields) in [
+            (
+                "conference",
+                "Quollsearch Conf",
+                serde_json::json!({
+                    "field_start_date": "2099-06-01",
+                    "field_end_date": "2099-06-02",
+                }),
+            ),
+            ("speaker", "Quollsearch Rossi", serde_json::json!({})),
+        ] {
+            let made = items
+                .create(
+                    trovato_kernel::models::CreateItem {
+                        item_type: item_type.to_string(),
+                        title: title.to_string(),
+                        author_id: author,
+                        status: Some(1),
+                        promote: None,
+                        sticky: None,
+                        fields: Some(fields),
+                        stage_id: None,
+                        language: None,
+                        log: None,
+                    },
+                    &trovato_kernel::tap::UserContext::administrator(author, Vec::new()),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("create {title}: {e:#}"));
+
+            let (mirrored, weighted): (bool, bool) = sqlx::query_as(
+                "SELECT fields ? 'title', search_vector @@ to_tsquery('english', 'quollsearch:A') \
+                   FROM item WHERE id = $1",
+            )
+            .bind(made.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(!mirrored, "{title} carries a copy of its title in fields");
+            assert!(weighted, "{title} is not in the search vector at A");
+
+            let documents =
+                trovato_kernel::cron::indexable_documents_for(&pool, &items, Some(&[made.id]))
+                    .await
+                    .unwrap();
+            assert_eq!(documents.len(), 1, "{title} is not in the Pagefind export");
+            let page = trovato_kernel::cron::render_fragment(&documents[0]);
+            let body = &page[page.find("data-pagefind-body").expect("an indexed body")..];
+            // 10.0 is Pagefind's highest weight, the kernel's for an A.
+            assert!(
+                body.contains(&format!("data-pagefind-weight=\"10.0\">{title}</h1>")),
+                "{title} is not in the indexed body at A: {page}"
+            );
+
+            sqlx::query("DELETE FROM item WHERE id = $1")
+                .bind(made.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT count(*) FROM item WHERE title LIKE 'Quollsearch%'"
+            )
+            .await,
+            0,
+            "the test left rows behind"
         );
     });
 }
@@ -1217,10 +1497,8 @@ fn a_batch_that_cannot_be_processed_retries_then_dead_letters_with_its_reason() 
             "a dead job with no error is not a report"
         );
 
-        // The kernel's own last_error is a fixed string: a tap's Err value never
-        // crosses the ABI, only its negative length does
-        // (G-QUEUE-DEAD-LETTER-DISCARDS-THE-PLUGINS-ERROR). So the reason has to
-        // come from the plugin's own state, which is what it writes on the way out.
+        // The importer's admin screen reads the reason from the plugin's own
+        // state, per topic and year, which is what it writes on the way out.
         let reason: String =
             sqlx::query_scalar("SELECT value FROM ritrovo_state WHERE name = 'failed.rust.2026'")
                 .fetch_optional(&pool)

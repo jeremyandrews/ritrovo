@@ -138,14 +138,13 @@ field access (above), so `item.*` is the only shape that is both typed and safe.
 `fields.field_language` is the language the conference is **held** in. `url` is the
 conference's alias when it has one, otherwise `/item/{id}`.
 
-Under `/it/` (`/it/api/v1/conferences`) the kernel overlays Italian translations. Today
-that changes the title only: the gather merges a translation's fields with the original
-winning (`G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS`).
+Under `/it/` (`/it/api/v1/conferences`) the kernel overlays Italian translations, the
+title and the translated fields.
 
 `fields.field_online` is a JSON boolean for imported conferences. A conference submitted
-through `/conferences/submit` or saved through the kernel's edit form stores `"1"` or
-`"0"` instead (`G-FRONTEND-ITEM-FORM-STORES-EVERY-FIELD-AS-A-STRING`), and
-`fields.field_online=true` does not match those.
+through `/conferences/submit` stores `"1"` or `"0"` instead, and
+`fields.field_online=true` does not match those. The kernel's edit form keeps the shape
+it finds.
 
 ## Calling a tool
 
@@ -349,4 +348,4 @@ neither, and neither says anything about stages or field access. This page is th
 | 422 | `{"code":…,"message":…,…}` | A tool's input its schema refuses, such as no `id`. |
 | 401 | `{"code":"unauthorized","message":"Invalid or expired API token",…}` | An `Authorization: Bearer` header with a token that is not live. |
 | 429 | `{"code":"rate_limited","message":…,"request_id":…}` | Over the `api` bucket. |
-| 500 | `{"code":"internal_error",…}` | The kernel's answer to a gather it cannot find (`G-UNKNOWN-GATHER-IS-A-500`). Not reachable through the addresses on this page. |
+| 404 | `{"code":"not_found",…}` | A gather the kernel cannot find. Not reachable through the addresses on this page. |

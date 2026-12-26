@@ -25,9 +25,7 @@
     {% endif %}
 
     {# A string bio is printed escaped; only a block list goes through
-       render_blocks, whose string branch is not sanitized
-       (G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED; item--conference.html says
-       how that reached a page). #}
+       render_blocks, as in item--conference.html. #}
     {% if item.fields.field_bio is defined and item.fields.field_bio %}
     {% if item.fields.field_bio is string %}
     {% set bio_text = item.fields.field_bio | trim %}

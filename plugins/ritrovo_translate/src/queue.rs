@@ -7,8 +7,7 @@
 //! with the kernel's permission check and CSRF token. This plugin keeps no copy
 //! of a translation. What it keeps is a model's unreviewed draft, when the
 //! assisted path is on ([`crate::assist`]), shown here beside the link for the
-//! editor to read, correct and save through that screen; no host call lets a
-//! plugin save it for them (`G-TRANSLATION-NO-WRITE-PATH`, narrowed).
+//! editor to read, correct and save through that screen.
 //!
 //! # Which conferences
 //!

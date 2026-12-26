@@ -6,11 +6,13 @@
 //! port, the cron poker (`scripts/demo-cron.sh`, which waits only for
 //! `/health`) reached those servers and ran cron, which read the search settings
 //! while `site_config.search` did not exist yet and cached the defaults for 300
-//! seconds. `config import` writes the key without dropping the cached copy
-//! (FRICTION.md, `G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED`), so the final
+//! seconds. `config import` wrote the key without dropping the cached copy
+//! (FRICTION.md, `G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED`, fixed at
+//! `ee7e9d01`), so the final
 //! server answered with the search AI stages on for up to five minutes, against
 //! `variable.search.yml`. With a key set, that is any visitor spending the
-//! site's tokens.
+//! site's tokens. The cache is the kernel's to drop now; that nobody is served
+//! by a half configured site is still this script's.
 //!
 //! So `PORT` is a private port, which neither the cron container nor the host
 //! can reach, from before the first server the bootstrap starts until just

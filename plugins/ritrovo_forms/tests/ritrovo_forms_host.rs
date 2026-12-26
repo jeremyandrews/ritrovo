@@ -745,6 +745,59 @@ fn an_anonymous_visitor_cannot_reach_the_submission_form() {
     });
 }
 
+/// Why the submission form writes its conference with raw SQL.
+///
+/// Both of the item API's gates refuse a member: the permission to create the
+/// type, and the workflow, which reads a create on Incoming as a move there from
+/// Live. **If this starts failing, the form can use `host::save_item`.**
+#[test]
+fn the_kernel_still_refuses_a_member_s_create_on_incoming() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::import_demo_config(&pool).await;
+        host::create_demo_users(&pool).await;
+        clear_conferences(&pool).await;
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let member = host::visitor_named(&pool, "viewer_carol").await;
+
+        assert!(
+            !items
+                .may_create_type("conference", &member, false)
+                .await
+                .unwrap(),
+            "the item API lets a member create a conference"
+        );
+        let refused = items
+            .create(
+                trovato_kernel::models::CreateItem {
+                    item_type: "conference".to_string(),
+                    title: "Refused Conf".to_string(),
+                    author_id: member.id,
+                    status: Some(0),
+                    promote: None,
+                    sticky: None,
+                    fields: Some(serde_json::json!({
+                        "field_start_date": "2099-06-01",
+                        "field_end_date": "2099-06-02",
+                    })),
+                    stage_id: Some(host::INCOMING_STAGE.parse().unwrap()),
+                    language: None,
+                    log: None,
+                },
+                &member,
+            )
+            .await
+            .expect_err("the workflow lets a member create on Incoming");
+        assert_eq!(refused.to_string(), "access denied");
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM item WHERE title = 'Refused Conf'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0);
+    });
+}
+
 /// The CFP rule is enforced here, where something is allowed to say no.
 ///
 /// `ritrovo_cfp`'s presave tap can only report the same contradiction, because

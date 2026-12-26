@@ -1,6 +1,6 @@
 name = "ritrovo_access"
 description = "Editorial workflow access control for conferences"
-version = "1.2.0"
+version = "1.3.0"
 api_version = "0.108"
 default_enabled = false
 dependencies = []
@@ -10,36 +10,35 @@ implements = [
     "tap_perm",
     "tap_item_access",
     "tap_field_access",
-    # The editorial screen. tap_menu registers the two routes and tap_page serves
-    # them; without tap_page the kernel has no export to dispatch to and both
-    # paths 404 however they are declared.
+    # One link, "Editorial queue": the kernel's content list, on Incoming.
     "tap_menu",
-    "tap_page",
     # The demo seed: one-shot editorial state so the public site is not empty.
     "tap_cron",
 ]
 weight = 0
+
+[migrations]
+files = ["migrations/001_grant_system_edit_conferences.sql"]
 
 # Declared plugin capabilities (WASM-1, deny-unless-declared). The Trovato
 # kernel builds this plugin's WASM linker from host_interfaces — it receives
 # exactly the host interfaces named here (plus baseline WASI). Derived from
 # the compiled .wasm import section.
 [capabilities]
-host_interfaces = ["db", "logging", "user-api", "variables"]
+host_interfaces = ["db", "item-api", "logging", "variables"]
 
-# Uses the raw-SQL host functions (query-raw/execute-raw).
-#
-# Needed rather than preferred. The structured `db.update` call builds
-# `SET col = $n` with no cast, and `item.stage_id` is a `uuid` column while a
-# JSON string parameter binds as text, so the structured call cannot write the
-# one column this plugin exists to write. The raw calls take `$1::uuid`. Every
-# statement here is a constant with bound parameters; no identifier and no value
-# is ever interpolated into the SQL.
+# The demo seed moves conferences between stages from cron, where nobody is
+# signed in: the kernel then acts as its `system` account.
+item_background = true
+
+# Uses the raw-SQL host function query-raw, to read only: the demo seed asks for
+# the soonest upcoming conferences by a JSON field compared with the database's
+# own date, which the structured query call cannot express. Every statement is a
+# constant with bound parameters. Nothing here writes with SQL.
 raw_sql = true
 
-# Tables this plugin touches. Inert while `raw_sql` is declared, because raw SQL
+# Tables this plugin reads. Inert while `raw_sql` is declared, because raw SQL
 # is not parsed against the allowlist, and written down anyway so the declaration
-# states what is true: the editorial screen reads `item` and `stage_config`, and
-# writes exactly one column of `item`; the demo seed reads `ritrovo_state` (the
+# states what is true: `item` for the conferences to seed, `ritrovo_state` (the
 # importer's) and `plugin_queue` to learn whether the import has finished.
-db_tables = ["item", "stage_config", "users", "user_roles", "roles", "ritrovo_state", "plugin_queue"]
+db_tables = ["item", "ritrovo_state", "plugin_queue"]

@@ -114,10 +114,8 @@ anonymous visitor to the kernel's site-level anonymous cap. They are still off:
 any provider work. Switching them on is now a configuration decision, not a
 kernel gap.
 
-A change to `variable.search.yml` imported into a running site takes up to five
-minutes to apply: the kernel caches the search settings and `config import`
-does not drop the cached copy (`G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED`).
-Saving the search settings form at `/admin/config/search` applies it at once.
+A change to `variable.search.yml` imported into a running site applies at once:
+`config import` clears the kernel's cached copies.
 The demo's bootstrap keeps every outside request away until its imports are
 done, so the stages are off from the first request.
 
@@ -280,10 +278,6 @@ it. Two calls, 361 tokens. The form was not saved.
 
 What to know before relying on it:
 
-- **One press per page.** The second press on the same page answers "Invalid or
-  missing CSRF token": the script reuses the page's token and the route spends
-  it. Save, or reload, before the next one; a reload loses unsaved edits
-  (`G-AI-ASSIST-WORKS-ONCE-PER-PAGE`).
 - **No button on the description.** It is a `Blocks` field, and the buttons go
   on plain-text fields only (`G-AI-ASSIST-SKIPS-BLOCK-FIELDS`).
 - **Held to the budget** since the pin moved to `3a3572d`: a member past the
@@ -320,11 +314,12 @@ Then:
    starts, keeps no embeddings, and the page lists nothing.
 2. Each page view with a `q` embeds `q` once, with the embedding provider, and
    asks pgvector for the nearest items.
-3. The items' own embeddings are `trovato_semantic`'s work. The importer writes
-   conferences by raw SQL, so no save queues one, but the plugin's cron looks at
-   a page of items each run and queues those it has never seen. **So with
-   `RITROVO_OPENAI_API_KEY` set and the provider switched on, every Live item is
-   embedded without anybody asking.** The plugin's screen, **Semantic search**
+3. The items' own embeddings are `trovato_semantic`'s work. The importer
+   creates conferences through the kernel's item service, so each one queues an
+   embedding as it arrives, on Incoming and before an editor has seen it (since A42;
+   until then only Live items were sent, by the plugin's cron). **So with
+   `RITROVO_OPENAI_API_KEY` set and the provider switched on, every imported
+   conference and every Live item is embedded without anybody asking.** The plugin's screen, **Semantic search**
    under the search settings, counts what is pending, indexed and failed. Its
    button for queueing the rest is broken at the pinned kernel
    (`G-SEMANTIC-SCREEN-502`). Items the plugin looked at before the provider was
@@ -338,9 +333,9 @@ Then:
    (`/admin/embed/backfill` and `/admin/embed/status` are gone from the kernel.)
 
 What leaves the site, and what it costs:
-- **Every Live item is sent, and any item that is saved.** Cron's sweep
-  took the demo's 32 Live items and none of the thousands on Incoming
-  (2026-12-26). Each goes with every text field it has, editors' notes included (`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG`).
+- **Every item that is saved is sent, whatever its stage, and every Live item.** An
+  import from empty queued all of the demo's 5,698 items, 5,665 of them conferences on
+  Incoming (2026-12-26). Each goes with every text field it has, editors' notes included (`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG`).
 - **Embedding everything is cheap.** Measured with the kernel's old backfill: On the demo, 5,698 items (every stage, 5,635 of them Incoming) came to 2.48 million characters, at most about 620,000 tokens: under 0.013 USD. Cron took about 40 minutes to work through the queue.
 - **A query costs almost nothing:** a few tokens, about two millionths of a dollar.
 - **It is metered since Trovato `main` `5e1efba1`:** every embedding call is held to
@@ -362,8 +357,8 @@ the plugin logs `ai_request failed for conference.field_summary` and the save go
 through with the summary empty. A summary written by a model has not been checked
 from here, because this demo has no key.
 
-Conferences the importer writes would get no summary anyway: they never pass
-through a save (`G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE`).
+Conferences the importer writes get no summary: confs.tech carries no
+description to summarise.
 
 ## With no key
 

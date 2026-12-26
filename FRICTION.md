@@ -1,9 +1,9 @@
 # Ritrovo: Friction Log
 
 Produced by running Ritrovo's six plugins on the kernel they ship against. Since
-A44 that is Trovato `main` at `rev 5e1efba1fd771b693fae688c832d8060007cc6b0`
+A42 that is Trovato `main` at `rev c7fff878af2378bb3c6f1c6782096e67a6d3b3b9`
 (workspace version 0.108.0, `KERNEL_API_VERSION (0, 108)`, image
-`ghcr.io/jeremyandrews/trovato:nightly-5e1efba`), the same revision the workspace
+`ghcr.io/jeremyandrews/trovato:nightly-c7fff87`), the same revision the workspace
 pins for `trovato-sdk` and the test-only `trovato-kernel`. The A18
 paragraph below and the entries it adds cite
 `a611404df9dfeeafe7370baf21d2d0feef0d1c85`. Entries
@@ -233,6 +233,17 @@ the end of the findings: `G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN` (Medium),
 `G-NO-REDIRECT-FROM-A-RESERVED-PATH` (Low) and
 `G-KERNEL-PAGES-NEED-A-BLOCK-A-THEME-MAY-LACK` (Medium).
 
+**A42, 2026-12-26, Trovato `main` at `c7fff878`.** The pin moved from `5e1efba1`,
+and every open entry was read against the source at `ee7e9d01`; the one commit
+after it changes deployment files only. 35 are **FIXED at main
+ee7e9d01**, each marked in place with the kernel file and line, and with whether a
+test here shows it or the source was read. The workarounds for
+`G-NO-ITEM-STAGE-TRANSITION`, `G-ITEM-API-BYPASSES-ITEM-SERVICE`,
+`G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE`, `G-PAGEFIND-INDEX-OMITS-TITLES`,
+`G-NO-CLOCK-AND-NO-DIAGNOSIS` and `G-PERM-TAP-NOT-DISPATCHED` are deleted. Two new
+entries, at the end of the findings: `G-BLOCKS-TEXT-IS-NOT-SEARCHED` (Medium) and
+`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE` (Medium).
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -353,7 +364,9 @@ into the item before it is written (`crates/kernel/src/content/item_service.rs:3
 The host suite asserts the stored `field_language`, which is the thing the old test could
 only show was missing.
 
-### G-PLUGIN-INSTALL-WARNS-ON-AN-OVERLAY: **[Low, NEW]** `trovato plugin install` warns that a module is missing when it is already in place
+### G-PLUGIN-INSTALL-WARNS-ON-AN-OVERLAY: **[FIXED at main ee7e9d01]** `trovato plugin install` warns that a module is missing when it is already in place
+
+**Fixed at Trovato `main` `ee7e9d01` (`e9950d92`; read from the source, A42).** `plugin install` says "Using the installed WASM" when the module is already beside its manifest (`crates/kernel/src/plugin/cli.rs:643`). What follows is the entry as written.
 
 `cmd_plugin_install` looks for fresh build output to copy in before installing. It
 derives the workspace root as two directories above the discovered plugin
@@ -542,7 +555,9 @@ describing code that does not exist.
 database (`crates/kernel/tests/item_test.rs:713-748`), and no test requests either
 route.
 
-### G-NO-ITEM-STAGE-TRANSITION: **[High, NEW]** nothing moves one item from one stage to another, and the workflow file describing it is read by nothing
+### G-NO-ITEM-STAGE-TRANSITION: **[FIXED at main ee7e9d01]** nothing moves one item from one stage to another, and the workflow file describing it is read by nothing
+
+**Fixed at Trovato `main` `ee7e9d01` (`d0f3b857`, `044c5dc6`, `0cd3668f`; shown by host tests, A42).** "Move selected to stage" on the content list (`crates/kernel/src/batch/actions.rs:225-245`), a stage on the item forms (`crates/kernel/src/routes/item_form.rs:472`) and `save-item` with a `stage` (`crates/kernel/src/host/item.rs:318-335`) all ask `ItemService::may_move` (`crates/kernel/src/content/item_service.rs:6625`), which reads the workflow variable. `ritrovo_access`'s editorial screen is deleted; `an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list` and `publishing_from_the_content_list_needs_publish_content` drive the kernel's. What follows is the entry as written.
 
 There is no route, form field, bulk action or host call that changes an item's
 `stage_id`:
@@ -600,7 +615,9 @@ What that costs, and why this is still a kernel gap rather than a solved problem
 Any site wanting the brief's pipeline has to rebuild this. That is the argument for
 the recommendation above, not against it.
 
-### G-DEFAULT-STAGE-IGNORED-ON-CREATE: **[Medium, NEW]** the stage marked default is not where new content lands
+### G-DEFAULT-STAGE-IGNORED-ON-CREATE: **[FIXED at main ee7e9d01]** the stage marked default is not where new content lands
+
+**Fixed at Trovato `main` `ee7e9d01` (`d0f3b857`; read from the source, A42).** An insert that names no stage takes the one marked default (`crates/kernel/src/models/item.rs:598`). Ritrovo keeps Live as its default and names Incoming where it means it. What follows is the entry as written.
 
 `/admin/structure/stages` tells the administrator "Exactly one stage is the default,
 which is where new content lands", and stores `is_default`
@@ -617,7 +634,9 @@ Incoming as default would not do it.
 **Recommendation.** Resolve the default stage when a create names none, or remove
 the claim and the flag.
 
-### G-TRANSLATION-NO-WRITE-PATH: **[NARROWED at 0.103.0; Medium]** a person and a config set can write a translation, and a plugin still cannot
+### G-TRANSLATION-NO-WRITE-PATH: **[FIXED at main ee7e9d01]** a person and a config set can write a translation, and a plugin still cannot
+
+**Fixed at Trovato `main` `ee7e9d01` (`4afdcd1b`; read from the source, A42).** `save-translation` and `delete-translation` are host calls (`crates/wit/kernel.wit:78-90`). What follows is the entry as written.
 
 **What 0.103.0 fixed, verified in the A8 demo (2026-11-14).** Three of the four
 missing writers now exist and work:
@@ -653,7 +672,9 @@ kernel's table is exactly what this entry exists to avoid.
 over `ItemService::save_translation`, with the language checked against the site's
 languages as the route checks it.
 
-### G-ITEM-API-BYPASSES-ITEM-SERVICE: **[NARROWED at main 81290cc; High]** a plugin's item write fires no taps, checks no access and invalidates no cache
+### G-ITEM-API-BYPASSES-ITEM-SERVICE: **[FIXED at main ee7e9d01]** a plugin's item write fires no taps, checks no access and invalidates no cache
+
+**Fixed at Trovato `main` `ee7e9d01` (`db450184`, `d0f3b857`, `7815b39a`; shown by host tests, A42).** `save-item` creates and updates through `ItemService` (`crates/kernel/src/host/item.rs:300-411`): access, taps, revision, cache. The importer's new conferences and the demo seed's moves go through it. What follows is the entry as written.
 
 **Re-checked at Trovato `main` 81290cc, 2026-11-23 (A11).** Kernel `db45018` (B68.2) sends a plugin's item writes through `ItemService` on a request. In the background, where every one of Ritrovo's item writes happens, the call fails instead (`G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE`), so the importer still writes by raw SQL and fires no taps. The cache half is better: a plugin's raw write now bumps the item cache generation (`crates/kernel/src/host/db.rs:306`).
 
@@ -775,7 +796,9 @@ conference ends, and should refuse the save with an inline error.
 **Recommendation.** Let presave return errors keyed by field that abort the save and
 render on the form, and pass id, stage and author.
 
-### G-QUEUE-NO-CROSS-PLUGIN: **[Medium, NEW]** a queue belongs to the plugin that pushes into it, so two plugins cannot share one
+### G-QUEUE-NO-CROSS-PLUGIN: **[FIXED at main ee7e9d01]** a queue belongs to the plugin that pushes into it, so two plugins cannot share one
+
+**Fixed at Trovato `main` `ee7e9d01` (`60036125`; read from the source, A42).** `push-to` pushes into a queue whose owner lists the caller in `shared_with` (`crates/kernel/src/host/queue.rs:302`). What follows is the entry as written.
 
 The queue host inserts every job under the caller's own plugin name
 (`crates/kernel/src/host/queue.rs:124-127`), and the drain dispatches a job only to
@@ -892,7 +915,9 @@ only (`G-TILES-HAVE-NO-LANGUAGE`), it can never be per viewer, and a `custom_htm
 body is read from the database on every request with no cache. A `gather_query`
 tile that rendered would remove all four.
 
-### G-SEARCH-PAGE-BLANK-WITHOUT-INDEX: **[Medium, NEW]** `/search` replaces its working server results with nothing when the Pagefind index is absent
+### G-SEARCH-PAGE-BLANK-WITHOUT-INDEX: **[FIXED at main ee7e9d01]** `/search` replaces its working server results with nothing when the Pagefind index is absent
+
+**Fixed at Trovato `main` `ee7e9d01` (`5a2bcd0f`; read from the source, A42).** The page runs Pagefind only when its index is published and the server's search otherwise (`crates/kernel/src/routes/search.rs:346`, `choose_engine`). Not rechecked in a browser with the index moved aside. What follows is the entry as written.
 
 The search template always loads `scolta.js` pointing at
 `/static/pagefind/pagefind.js` (`templates/search.html:100-121`). The index exists
@@ -982,7 +1007,9 @@ own name as well, for example `plugin_output`, leaving `children` exactly as it 
 for the templates that want the generic rendering. One line of context, no
 behaviour change for anything that exists.
 
-### G-FRONTEND-ITEM-FORM-STORES-EVERY-FIELD-AS-A-STRING: **[NARROWED at main 81290cc; Low]** the non-admin item form writes every value as a JSON string and runs none of the typed processing the admin form runs
+### G-FRONTEND-ITEM-FORM-STORES-EVERY-FIELD-AS-A-STRING: **[FIXED at main ee7e9d01]** the non-admin item form writes every value as a JSON string and runs none of the typed processing the admin form runs
+
+**Fixed at Trovato `main` `ee7e9d01` (`5fcc2d8f`; read from the source, A42).** Both item forms build their fields with one function, which writes a changed value in the stored value's own shape (`crates/kernel/src/content/submission.rs:176`). What follows is the entry as written.
 
 **Re-checked at Trovato `main` 81290cc, 2026-11-23 (A11).** Kernel `5fcc2d8` (B71.2) builds a typed submission. An unchecked Boolean is stored as JSON `false` (`saving_the_edit_form_keeps_every_field_including_the_ones_it_did_not_render`). Integer, Float and Date kinds were not checked from here, so the entry stays open for them.
 
@@ -1006,7 +1033,9 @@ form a non-administrator would use saves a shape the admin form would not.
 **Recommendation.** Have the two form paths share one typed submission builder, so
 the field's declared type decides the stored JSON in both.
 
-### G-ADMIN-SCREENS-ARE-ADMIN-ONLY: **[NARROWED at 0.103.0]** the content list, bulk actions and comment moderation require the administrator flag, whatever a role grants
+### G-ADMIN-SCREENS-ARE-ADMIN-ONLY: **[FIXED at main ee7e9d01]** the content list, bulk actions and comment moderation require the administrator flag, whatever a role grants
+
+**Fixed at Trovato `main` `ee7e9d01` (`d9e2e767`, `0cd3668f`, `5f64543b`; shown by host tests, A42).** The content list opens for `access content overview` or `edit any content` (`crates/kernel/src/routes/admin_content.rs:109`), and each bulk action asks for its own permission (`:1855-1873`). What follows is the entry as written.
 
 **Narrowed, not closed, at Trovato 0.103.0, verified 2026-09-22.** Comment
 moderation is delegable; the content list is not.
@@ -1071,7 +1100,9 @@ but not an avatar, because a plugin route's body is UTF-8 text of at most 256 Ki
 **Recommendation.** Profile fields defined like item fields, public profile pages,
 and the form built through `FormService`.
 
-### G-BATCH-NO-EXECUTOR: **[Medium, NEW]** a batch can be created and polled, and nothing ever runs one
+### G-BATCH-NO-EXECUTOR: **[FIXED at main ee7e9d01]** a batch can be created and polled, and nothing ever runs one
+
+**Fixed at Trovato `main` `ee7e9d01` (`0cd3668f`; shown by a host test for a small selection and read from the source for a large one, A42).** `BatchExecutor::submit` runs a small selection in the request and queues a larger one (`crates/kernel/src/batch/executor.rs:121-186`), for the bulk actions in `crates/kernel/src/batch/actions.rs:185-243`, and reports through the progress record. Reindexing and alias regeneration are not among them. What follows is the entry as written.
 
 `/api/batch` creates a Redis progress record (`crates/kernel/src/routes/batch.rs:88-114`,
 `crates/kernel/src/batch/service.rs`), and nothing outside `batch/` calls
@@ -1111,7 +1142,9 @@ Autocomplete for record references exists (`GET /api/v1/items/autocomplete`,
 **Recommendation.** Permission-gate the AJAX route, give handlers services, and add a
 declarative visible-when to field definitions.
 
-### G-TUTORIAL-CONFIG-SET-DEFECTS: **[Low, NEW]** the tutorial config set that stands in for Ritrovo's model has four defects the running demo shows
+### G-TUTORIAL-CONFIG-SET-DEFECTS: **[FIXED at main ee7e9d01]** the tutorial config set that stands in for Ritrovo's model has four defects the running demo shows
+
+**Fixed at Trovato `main` `ee7e9d01` (`f3daf40c`; read from the source, A42).** The kernel no longer ships `docs/tutorial/config`; Ritrovo's own set in `demo/config` is the only one. What follows is the entry as written.
 
 The set lives at `docs/tutorial/config/` and ships in the image (`Dockerfile:72`).
 
@@ -1351,7 +1384,9 @@ and each file says so.
 **Recommendation.** A relative date contextual value, for example
 `current_date_plus(days)` and a month-boundary pair.
 
-### G-QUEUE-DEAD-LETTER-DISCARDS-THE-PLUGINS-ERROR: **[Low, NEW]** a dead-lettered job records that the worker failed, never what it said
+### G-QUEUE-DEAD-LETTER-DISCARDS-THE-PLUGINS-ERROR: **[FIXED at main ee7e9d01]** a dead-lettered job records that the worker failed, never what it said
+
+**Fixed at Trovato `main` `ee7e9d01` (`2f9b5d8e`; read from the source, A42).** The worker's own reason is stored, up to 1 KiB (`crates/kernel/src/cron/mod.rs:653`, `worker_failure`). The importer still records its reason in its own state, which its admin screen shows. What follows is the entry as written.
 
 The queue's retry and dead-letter tier is complete and works: `attempts`,
 `max_attempts` (5), exponential backoff, `status = 'dead'`, `dead_reason`,
@@ -1391,7 +1426,9 @@ friction is that nothing in the signature or the docs warns an author.
 **Recommendation.** Make the worker signature a `Result` in the SDK so an error value
 cannot be returned as success.
 
-### G-NO-USER-DIRECTORY: **[Medium, NEW]** a plugin cannot look up a user it is not currently serving
+### G-NO-USER-DIRECTORY: **[FIXED at main ee7e9d01]** a plugin cannot look up a user it is not currently serving
+
+**Fixed at Trovato `main` `ee7e9d01` (`2ac2d143`, `323e8732`; read from the source, A42).** `load-users`, `find-user-by-name` and `find-users-by-name-prefix`, behind `user_directory = true` (`crates/wit/kernel.wit:231-275`). The recent comments tile already uses the first. What follows is the entry as written.
 
 `user-api` answers only about the current user (`crates/kernel/src/host/user.rs`).
 The escape hatch is declaring the kernel's `users` table in `db_tables`, which no
@@ -1486,7 +1523,9 @@ string (`crates/kernel/src/host/user.rs:49`).
 **Recommendation.** Give the host call the routes' `is_admin()` short circuit, or
 expose `current-user-is-admin`.
 
-### G-FILE-NO-HOST-API: **[Low, NEW]** a plugin cannot accept or store a file
+### G-FILE-NO-HOST-API: **[FIXED at main ee7e9d01]** a plugin cannot accept or store a file
+
+**Fixed at Trovato `main` `ee7e9d01` (`b1da3ab8`; read from the source, A42).** A plugin route takes `multipart/form-data`, and the kernel stores its files before dispatch (`crates/kernel/src/routes/plugin_api.rs:1163`). What follows is the entry as written.
 
 There is no file interface in the WIT world's imports, and a plugin route's body is
 UTF-8 text of at most 256 KiB (`crates/kernel/src/routes/plugin_api.rs:309-314`), so
@@ -1526,7 +1565,9 @@ be, and gives the site two form-state tables with two expiry policies.
 plugin name a key and store a JSON blob against the current session with a TTL.
 The cron task that already runs would then expire every plugin's state too.
 
-### G-PLUGIN-CANNOT-READ-BACK-AN-INSERT: **[Medium, NEW]** a plugin cannot learn the id of a row it just wrote
+### G-PLUGIN-CANNOT-READ-BACK-AN-INSERT: **[FIXED at main ee7e9d01]** a plugin cannot learn the id of a row it just wrote
+
+**Fixed at Trovato `main` `ee7e9d01` (`4afdcd1b`; read from the source, A42).** The structured `db` insert returns the row (`crates/plugin-sdk/src/host.rs:2602`). `execute-raw` still answers a count. What follows is the entry as written.
 
 `query_raw` refuses any statement that is not read-only
 (`crates/kernel/src/host/db.rs:169-174`), so `INSERT … RETURNING id` is rejected
@@ -1577,7 +1618,9 @@ while building `ritrovo_forms`.
 **Recommendation.** Report the manifest that failed to parse and why, at least at
 `warn`, rather than silently omitting it from the scan.
 
-### G-NO-TEXT-FORMAT-HOST-API: **[Medium, NEW]** a plugin cannot run the kernel's own HTML filter, so a plugin-served form cannot accept rich text
+### G-NO-TEXT-FORMAT-HOST-API: **[FIXED at main ee7e9d01]** a plugin cannot run the kernel's own HTML filter, so a plugin-served form cannot accept rich text
+
+**Fixed at Trovato `main` `ee7e9d01` (`20be6a1e`; read from the source, A42).** `filter_text` runs a named text format as the current user (`crates/plugin-sdk/src/host.rs:1498`). What follows is the entry as written.
 
 The kernel has text formats and uses them: `plain_text` escapes, `filtered_html` runs
 the value through ammonia, `full_html` trusts it, and the permissions
@@ -1657,7 +1700,9 @@ redirect; a themed confirmation page is the workaround).
 **Recommendation.** Pass request headers, and allow `Location`, `Cache-Control` and
 `Set-Cookie` on responses.
 
-### G-API-RATE-LIMITS-FIXED: **[Low, NEW]** rate limits are compiled defaults, the same for every role
+### G-API-RATE-LIMITS-FIXED: **[FIXED at main ee7e9d01]** rate limits are compiled defaults, the same for every role
+
+**Fixed at Trovato `main` `ee7e9d01` (`fcb35221`; read from the source, A42).** Counts are settable per role, from the environment and from configuration (`crates/kernel/src/middleware/rate_limit.rs:543`). What follows is the entry as written.
 
 `RateLimitConfig::default()` is used as is (`crates/kernel/src/middleware/rate_limit.rs:99-120`,
 `crates/kernel/src/state.rs:791`): 100 API requests a minute per IP or user,
@@ -1684,7 +1729,9 @@ anonymous and 300 for authenticated still cannot be expressed. Every `/api/` pat
 `/api/search` falls in the `api` bucket, `/api/v1/search` included (`:491-494`).
 `docs/API.md` documents the default and the override.
 
-### G-S3-STORAGE-REMOVED: **[Low, NEW]** there is no S3 storage backend
+### G-S3-STORAGE-REMOVED: **[FIXED at main ee7e9d01]** there is no S3 storage backend
+
+**Fixed at Trovato `main` `ee7e9d01` (`3996973c`; read from the source, A42).** `S3FileStorage` is back beside the local directory (`crates/kernel/src/file/storage.rs:1-8`). What follows is the entry as written.
 
 "An S3-compatible backend was dropped for the 1.0 release"
 (`crates/kernel/src/file/storage.rs:1-8`).
@@ -1694,7 +1741,9 @@ anonymous and 300 for authenticated still cannot be expressed. Every `/api/` pat
 **Recommendation.** None needed now; the kernel's note names the path back. The
 tutorial chapter that configures S3 should say it is not available.
 
-### G-NO-REQUEST-PROFILER: **[Low, NEW]** nothing called Gander exists, and the timing middleware that could stand in for it is not layered
+### G-NO-REQUEST-PROFILER: **[FIXED at main ee7e9d01]** nothing called Gander exists, and the timing middleware that could stand in for it is not layered
+
+**Fixed at Trovato `main` `ee7e9d01` (`4d822bb8`; read from the source, A42).** `Server-Timing` can carry queries, cache gets and misses, plugin time and render time (`crates/kernel/src/middleware/query_profiler.rs:101-129`). What follows is the entry as written.
 
 Gander appears in design documents only; there is no code by that name. The
 `query_profiler` middleware, which emits `Server-Timing`, is exported
@@ -1787,6 +1836,8 @@ does not appear in the admin sidebar, which is hardcoded
 label, the permission and the handler declared together; or dispatch a tap over
 the selected ids so a plugin can offer an action without owning a screen.
 
+**Narrowed at Trovato `main` `ee7e9d01` (A42).** The list has the action Ritrovo needed, "Move selected to stage" (`crates/kernel/src/batch/actions.rs:225`), and Ritrovo's own screen is gone. A plugin still cannot add one (`:240`).
+
 ### G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE: **[FIXED at main a611404]** a plugin's write to an item is invisible for up to five minutes, and nothing it can call fixes that
 
 **Fixed, measured through a plugin in A12c (2026-11-30).** Since Trovato
@@ -1874,7 +1925,9 @@ editorial workflow at all.
 **Recommendation.** A `stage` key on `ConfigItem`, resolved by machine name like
 the other stage-aware entities, defaulting to Live when absent.
 
-### G-RATE-LIMIT-COUNTED-TWICE: **[High, NEW]** every rate limit is spent twice per request, so the documented limit is half of itself
+### G-RATE-LIMIT-COUNTED-TWICE: **[FIXED at main ee7e9d01]** every rate limit is spent twice per request, so the documented limit is half of itself
+
+**Fixed at Trovato `main` `ee7e9d01` (`fcb35221`; read from the source, A42).** The login and registration handlers count nothing (`crates/kernel/src/routes/auth.rs`); the middleware counts once, by address before authentication and by user after it (`crates/kernel/src/middleware/rate_limit.rs:1205-1222`). What follows is the entry as written.
 
 `RateLimiter::check` increments and then compares
 (`crates/kernel/src/middleware/rate_limit.rs:164`, over the atomic INCR at
@@ -2025,7 +2078,9 @@ through `tap_queue_info` and exports no `tap_queue_worker`, the way
 `warn_unreachable_callbacks` already does for a menu entry whose callback the
 kernel will never reach. The precedent and the machinery both exist.
 
-### G-NO-CLOCK-AND-NO-DIAGNOSIS: **[Medium, NEW]** a plugin that reads the clock fails to instantiate, and the error names neither the import nor the reason
+### G-NO-CLOCK-AND-NO-DIAGNOSIS: **[FIXED at main ee7e9d01]** a plugin that reads the clock fails to instantiate, and the error names neither the import nor the reason
+
+**Fixed at Trovato `main` `ee7e9d01` (`226fa5d7`; shown by host tests, A42).** `clock_time_get` is linked into every plugin (`crates/kernel/src/plugin/runtime.rs:1190`), and an import the kernel lacks is named when the plugin loads (`:1080-1087`). `ritrovo_cfp` and `ritrovo_importer` read `SystemTime::now()`; `each_deadline_renders_the_badge_for_its_distance` runs it on the kernel. What follows is the entry as written.
 
 A plugin compiled for `wasm32-wasip1` that calls `std::time::SystemTime::now()`
 imports `wasi_snapshot_preview1::clock_time_get`. The per-plugin linker does not
@@ -2109,7 +2164,9 @@ conference's Italian link shows its English original under `lang="it"`.
 
 **Recommendation.** Compute `available_translations` before rendering the item template.
 
-### G-TOPICS-PAGE-IGNORES-LANGUAGE: **[Low, NEW]** `/topics` renders `lang="en"` under `/it/`, because its handler never reads the request language
+### G-TOPICS-PAGE-IGNORES-LANGUAGE: **[FIXED at main ee7e9d01]** `/topics` renders `lang="en"` under `/it/`, because its handler never reads the request language
+
+**Fixed at Trovato `main` `ee7e9d01` (`caef9bf1`; read from the source, A42).** Every page context takes the request's negotiated language (`crates/kernel/src/routes/helpers.rs:396-400`). What follows is the entry as written.
 
 `/topics` is `browse_topics` (`crates/kernel/src/routes/category.rs:57`, `:676`), which
 takes no `ResolvedLanguage` and calls `inject_site_context(..., "/topics")` (`:706`), so
@@ -2155,7 +2212,9 @@ whose default is anything else.
 
 **Recommendation.** Fall back to `state.default_language()`.
 
-### G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED: **[High, NEW]** `render_blocks` sanitizes a block list and returns a plain string untouched
+### G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED: **[FIXED at main ee7e9d01]** `render_blocks` sanitizes a block list and returns a plain string untouched
+
+**Fixed at Trovato `main` `ee7e9d01` (`3c0c0d94`; read from the source, A42).** A string is escaped (`crates/kernel/src/theme/engine.rs:1655-1662`). What follows is the entry as written.
 
 The filter renders an array through the block renderer, which sanitizes, and returns a
 string value as it is ("Plain string fallback — return as-is",
@@ -2219,7 +2278,9 @@ now read by nothing. The queue renders in the admin layout (`verify-demo.sh`, on
 the shell's new `admin-main` region). Whether it would without that template was
 not tried, so this is not marked fixed.
 
-### G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS: **[Medium, NEW]** a gather listing under `/it/` shows the translated title and the original fields
+### G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS: **[FIXED at main ee7e9d01]** a gather listing under `/it/` shows the translated title and the original fields
+
+**Fixed at Trovato `main` `ee7e9d01` (`d785e91f`; read from the source, A42).** The translation's fields are laid over the item's (`crates/kernel/src/gather/query_builder.rs:758`). What follows is the entry as written.
 
 `GatherQueryBuilder::apply_translation_coalesce`
 (`crates/kernel/src/gather/query_builder.rs:384-402`) overlays a translation as
@@ -2328,7 +2389,9 @@ the cost of the kernel's internal columns in every row (`search_vector`, `tenant
 
 **Recommendation.** Extract with `->` and keep JSON types; namespace the computed `url`.
 
-### G-UNKNOWN-GATHER-IS-A-500: **[Low, NEW]** executing a gather that does not exist answers 500, and a newly imported gather does not exist until restart
+### G-UNKNOWN-GATHER-IS-A-500: **[FIXED at main ee7e9d01]** executing a gather that does not exist answers 500, and a newly imported gather does not exist until restart
+
+**Fixed at Trovato `main` `ee7e9d01` (`71573fa7`; read from the source, A42).** An unknown query is a 404 (`crates/kernel/src/routes/gather.rs:577`), and an import bumps the gather cache's generation, which makes a running server read the new ones (`crates/kernel/src/main.rs:2782`). What follows is the entry as written.
 
 `/api/query/{query_id}/execute` for an unknown id fails inside the service and is served
 as 500 "An unexpected error occurred" (`crates/kernel/src/routes/gather.rs:192-200`,
@@ -2341,7 +2404,9 @@ a misspelled query id gets a server error rather than a 404.
 
 **Recommendation.** 404 for an unknown query, and reload the registry after an import.
 
-### G-PAGEFIND-INDEX-OMITS-TITLES: **[Medium, NEW]** the client-side index never contains an item's title, so nothing is findable by its name
+### G-PAGEFIND-INDEX-OMITS-TITLES: **[FIXED at main ee7e9d01]** the client-side index never contains an item's title, so nothing is findable by its name
+
+**Fixed at Trovato `main` `ee7e9d01` (`0d81def3`; shown by a host test, A42).** The title is inside the indexed body, at the weight of an A (`crates/kernel/src/cron/pagefind.rs:734`). The importer's copy of it in `fields.title` is deleted; `both_search_indexes_read_the_title_column_at_the_brief_s_weight`. What follows is the entry as written.
 
 `build_index_inner` writes each item as an HTML fragment whose title is an `<h1>`
 OUTSIDE the `<div data-pagefind-body>` element
@@ -2394,7 +2459,9 @@ Italian alias (D14, partly).
 **Recommendation.** Prefer the default language's alias, or prefix the alias with
 its language when it is not the default.
 
-### G-PAGEFIND-IGNORES-FIELD-WEIGHTS: **[Low, NEW]** the A to D weights shape the server's ranking and not the browser's
+### G-PAGEFIND-IGNORES-FIELD-WEIGHTS: **[FIXED at main ee7e9d01]** the A to D weights shape the server's ranking and not the browser's
+
+**Fixed at Trovato `main` `ee7e9d01` (`0d81def3`; read from the source, A42).** Each field is written with a `data-pagefind-weight` from its letter (`crates/kernel/src/cron/pagefind.rs:101`, `:740`). What follows is the entry as written.
 
 The weights in `search_field_config` reach the tsvector trigger
 (`crates/kernel/migrations/20260226000001_fix_search_trigger_char_cast.sql:9-29`).
@@ -2429,7 +2496,9 @@ reads the weight back out of the tsvector.
 
 **Recommendation.** Resolve category references to labels when indexing.
 
-### G-SEARCH-TRIGGER-INDEXES-BLOCKS-JSON: **[Low, NEW]** a `Blocks` field is indexed as its JSON, so every description matches "paragraph"
+### G-SEARCH-TRIGGER-INDEXES-BLOCKS-JSON: **[FIXED at main ee7e9d01]** a `Blocks` field is indexed as its JSON, so every description matches "paragraph"
+
+**Fixed at Trovato `main` `ee7e9d01` (migration 20261231003700; read from the source, A42).** The structure's keys are no longer words. Neither are the blocks' own words: `G-BLOCKS-TEXT-IS-NOT-SEARCHED`. What follows is the entry as written.
 
 The trigger takes `fields->>name`, which for a `Blocks` field is the serialized
 block list (`crates/kernel/migrations/20260226000001_fix_search_trigger_char_cast.sql:20-23`).
@@ -2443,7 +2512,9 @@ description.
 **Recommendation.** Index `Blocks` fields through the same text extraction the
 renderer uses.
 
-### G-MARKDOWN-FILTER-HAS-NO-TABLES: **[Low, NEW]** the `markdown` filter does not render tables
+### G-MARKDOWN-FILTER-HAS-NO-TABLES: **[FIXED at main ee7e9d01]** the `markdown` filter does not render tables
+
+**Fixed at Trovato `main` `ee7e9d01` (`8f7a0051`; read from the source, A42).** Tables, footnotes, strikethrough and task lists (`crates/kernel/src/theme/engine.rs:236`). What follows is the entry as written.
 
 `pulldown_cmark::Parser::new` with no options
 (`crates/kernel/src/theme/engine.rs:560`), so GitHub-style tables, which every
@@ -2538,7 +2609,9 @@ entries for any per-user page.
 **Recommendation.** Put the viewer's id and display name in the site context, and
 let a tile type render per request.
 
-### G-ONLY-MAIN-AND-FOOTER-MENUS-RENDER: **[Low, NEW]** a config menu other than `main` or `footer` is stored and never reaches a template
+### G-ONLY-MAIN-AND-FOOTER-MENUS-RENDER: **[FIXED at main ee7e9d01]** a config menu other than `main` or `footer` is stored and never reaches a template
+
+**Fixed at Trovato `main` `ee7e9d01` (`0c0f5a2c`; read from the source, A42).** A page is given every config menu, by name, as `menus_by_name` (`crates/kernel/src/menu/navigation.rs:748`, `:794`). What follows is the entry as written.
 
 `inject_site_context` loads two config menus by name, `main` and `footer`
 (`crates/kernel/src/routes/helpers.rs:249-262`). A `menu_link` row with any other
@@ -2628,7 +2701,9 @@ asserts the landmarks and labels on the front page.
 **Recommendation.** Ship an axe or pa11y run over the default theme in CI, usable
 against a site's own.
 
-### G-STAGE-SWITCH-IS-ADMIN-ONLY: **[narrowed at main a611404]** search answers from Live for everyone but an administrator, so an editor cannot search the stages they edit
+### G-STAGE-SWITCH-IS-ADMIN-ONLY: **[FIXED at main ee7e9d01]** search answers from Live for everyone but an administrator, so an editor cannot search the stages they edit
+
+**Fixed at Trovato `main` `ee7e9d01` (`20bd30a`, `268e5d9f`; shown by a host test since A12c, A42).** The switch asks for `use stages` (`crates/kernel/src/routes/admin.rs:77`), and search keeps a signed in viewer's stages (`crates/kernel/src/content/item_service.rs:4219`). What follows is the entry as written.
 
 **Narrowed, A12c (2026-11-30).** The switch is no longer administrator only:
 since Trovato `20bd30a` (B69.3) `/admin/stage/switch` asks for the kernel's
@@ -2681,7 +2756,9 @@ after any amount of traffic.
 **Recommendation.** Count in `ItemService::load` and `CacheLayer::get`, or drop the
 two series so nobody reads a zero as a cold cache.
 
-### G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE: **[High, NEW]** `item_background = true` is accepted, and every item write from `tap_cron` or `tap_queue_worker` fails with `ERR_NO_SERVICES`
+### G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE: **[FIXED at main ee7e9d01]** `item_background = true` is accepted, and every item write from `tap_cron` or `tap_queue_worker` fails with `ERR_NO_SERVICES`
+
+**Fixed at Trovato `main` `ee7e9d01` (`7815b39a`; shown by host tests, A42).** Cron and the queue worker bind an item service (`crates/kernel/src/cron/mod.rs:3264-3271`). The importer creates conferences from its queue worker and the demo seed moves them from cron, both through `host::save_item`. What follows is the entry as written.
 
 Found at Trovato `main` `81290cc`, still present at `64467b3`. Blocks P9 and keeps
 the importer on raw SQL (`plugins/ritrovo_importer/src/lib.rs`, `insert_conference`).
@@ -2752,6 +2829,8 @@ the guard refuses nothing Postgres would run, or document the gap in
 `docs/plugin-capabilities.md` and give plugins an upsert on `item` through the
 B80.4 write seam.
 
+**A42.** The importer's insert is `host::save_item` now, and a unique index refusal is still recovered by finding the row and updating it. The item API has no create or update by a unique field.
+
 ### G-SQL-GUARD-REFUSES-WITH-UPDATE: **[Low, NEW]** `WITH ... UPDATE` is refused by `execute-raw` as not a row change
 
 `check_execute_raw` (`crates/kernel/src/host/sql_guard.rs:114-118`) accepts a
@@ -2795,7 +2874,9 @@ extends `page--front.html`, so the front page keeps its template.
 **Recommendation.** Match tiles on `requested_path`, as menus do. Add `front` to
 the page suggestions whenever `is_front_page_request()` is true.
 
-### G-GATHER-ROWS-HAVE-NO-FILE-URLS: **[Low, NEW]** an item template gets `referenced_files`, and a gather row gets a file's id and no way to link it
+### G-GATHER-ROWS-HAVE-NO-FILE-URLS: **[FIXED at main ee7e9d01]** an item template gets `referenced_files`, and a gather row gets a file's id and no way to link it
+
+**Fixed at Trovato `main` `ee7e9d01` (`6cc15cb5`; read from the source, A42).** A row carries `files`, with a URL for each file the viewer may read (`crates/kernel/src/gather/gather_service.rs:2331`, `:2492`). Ritrovo's cards do not draw logos yet. What follows is the entry as written.
 
 `c578da4` (B72.1) gives the item route `referenced_files`, keyed by field, with a
 `url` and `alt` for each file. Ritrovo's `item--conference.html` and
@@ -2975,7 +3056,9 @@ per-role view, no time range and no request log, although every row of
 **Recommendation.** A cost column and a request log on the usage screen, from the
 rows already written; a field rules list; or drop those tabs from the brief.
 
-### G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED: **[Medium, NEW]** importing `variable.search.yml` does not drop the cached search settings, so the old ones stay in force for up to five minutes
+### G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED: **[FIXED at main ee7e9d01]** importing `variable.search.yml` does not drop the cached search settings, so the old ones stay in force for up to five minutes
+
+**Fixed at Trovato `main` `ee7e9d01` (`5bf96b8c`; read from the source, A42).** An import bumps every cache's generation (`crates/kernel/src/main.rs:2782`). The bootstrap still keeps its servers off the published port, which costs nothing. What follows is the entry as written.
 
 Found at `81290cc` (A9b), when the Demo workflow saw the search AI stages answer
 503 instead of 404. `SearchSettings::load` keeps the settings in Redis under
@@ -3276,7 +3359,9 @@ change the plugin has already refused.
 model as a failed tool result and record no proposal. Keep the raw-call
 description for a Describe that succeeded with no summary.
 
-### G-AI-ASSIST-WORKS-ONCE-PER-PAGE: **[Medium, NEW]** the second AI Assist on an open form is refused for its CSRF token, until the page is reloaded
+### G-AI-ASSIST-WORKS-ONCE-PER-PAGE: **[FIXED at main ee7e9d01]** the second AI Assist on an open form is refused for its CSRF token, until the page is reloaded
+
+**Fixed at Trovato `main` `ee7e9d01` (`506a519b`; read from the source, A42).** Every request that spends a token is answered with a fresh one, and the page's script takes it (`crates/kernel/src/form/csrf.rs:204`, `static/js/ai-assist.js:170`). What follows is the entry as written.
 
 Found at `81290cc` (A9b). The button script sends the page's `csrf-token` meta
 value on every press (`static/js/ai-assist.js:23-30`, `:149-155`). The route
@@ -4012,3 +4097,36 @@ layout.
 
 **Recommendation.** Say so in UPGRADING.md, or refuse at startup a `page.html` without
 the block, naming it.
+
+### G-BLOCKS-TEXT-IS-NOT-SEARCHED: **[Medium, NEW]** the text of a `Blocks` field is in neither search index
+
+A `Blocks` value is an array of `{type, data}`. `item_search_vector` reads a
+configured field as `fields->name->>'value'`, or as a string
+(`crates/kernel/migrations/20261231003700_*.sql`), and an array is neither, so it
+adds nothing. The Pagefind export's `collect_text` walks the array and takes
+`value` and `summary` from each object (`crates/kernel/src/cron/pagefind.rs:997`),
+which a block does not have either. `search_field_config` accepts a weight for such
+a field and nothing says it is ignored.
+
+**Impact for Ritrovo.** `field_description` is the brief's weight B, and no word in
+a conference's description finds it.
+
+**Recommendation.** Read a `Blocks` field through the text extraction its renderer
+has, in both indexes.
+
+### G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE: **[Medium, NEW]** a person who may only submit cannot create an item on a stage for review
+
+`save-item` asks for `create {type} content`
+(`crates/kernel/src/content/item_service.rs:1043`, `may_create_type`), which also
+opens the kernel's own form for the type, whose items land on the default stage. A
+create that names another stage is a move there from the default one
+(`:1351-1361`), so it needs a workflow transition the submitter holds the
+permission for, which would let them make that move on an existing item too.
+
+**Impact for Ritrovo.** The submission form (36.4) still inserts its conference with
+raw SQL, so no tap fires and no revision is written.
+`the_kernel_still_refuses_a_member_s_create_on_incoming` fails on the day this is no
+longer so.
+
+**Recommendation.** Let the workflow name who may create on a stage, apart from who
+may move an item to it.

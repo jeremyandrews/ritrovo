@@ -23,6 +23,14 @@ value:
       to: curated
       permission: "publish content"
       label: "Unpublish to Curated"
+    # Creating an item on a stage is a move there from the default stage, Live,
+    # to the kernel, so this is what lets the importer, which writes as the
+    # kernel's `system` account, land a new conference on Incoming. A publisher
+    # could already make this move by way of Curated.
+    - from: live
+      to: incoming
+      permission: "publish content"
+      label: "Send back to Incoming"
     - from: curated
       to: incoming
       permission: "edit any content"

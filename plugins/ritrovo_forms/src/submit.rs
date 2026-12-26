@@ -20,10 +20,9 @@
 //!   route calls and reachable through no host interface. This plugin owns its
 //!   own table instead of squatting in the kernel's.
 //!   `G-FORM-TAPS-UNREACHABLE`, `G-NO-FORM-STATE-HOST-API`.
-//! - **A logo upload.** Step 2 has no file field. A plugin cannot accept a file:
-//!   there is no file host interface, and `tap_page` hands over a body string
-//!   rather than a parsed multipart request. `G-FILE-NO-HOST-API`. The review
-//!   step says so rather than leaving a reader wondering.
+//! - **A logo upload.** Not built. A plugin route takes a file since Trovato
+//!   `b1da3ab8` (`G-FILE-NO-HOST-API`, fixed), and step 2 has no field for one
+//!   yet. The review step says so rather than leaving a reader wondering.
 //! - **Topics** are collected on step 2 as a list of checkboxes, one per term
 //!   of the `topics` category, read from the kernel's tag tables. `field_topics`
 //!   is a `CategoryReference` (STATUS 29.1), so it is stored as the kernel
@@ -42,14 +41,11 @@
 //!   again, so there it is simply a visible part of the form. The rule is the
 //!   kernel's either way: with the box unticked the CFP values are not stored,
 //!   whatever was posted.
-//! - **Landing on Incoming.** Nothing in the kernel moves an item to a
-//!   non-default stage, and nothing honours the stage marked default on create.
-//!   The insert binds `stage_id` in its own SQL, which is what
-//!   `ritrovo_importer` already does and for the same reason.
-//!   `G-NO-ITEM-STAGE-TRANSITION`, `G-DEFAULT-STAGE-IGNORED-ON-CREATE`. The
-//!   cost is real: an insert that bypasses `ItemService` fires no taps
-//!   (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so this submission's dates are
-//!   checked here, by this form, rather than by `ritrovo_cfp`'s presave tap.
+//! - **Landing on Incoming.** The insert binds `stage_id` in its own SQL. The
+//!   kernel's item service creates on a stage for whoever may move items there,
+//!   and a member may not (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`). The
+//!   cost is real: a raw insert fires no item taps, so this submission's dates
+//!   are checked here, by this form, rather than by `ritrovo_cfp`'s presave tap.
 
 use trovato_sdk::host;
 use trovato_sdk::types::{ApiRequest, ApiResponse};
@@ -682,13 +678,8 @@ fn store(user_id: &str, draft: &str, step: i16, answers: &Answers) -> Option<Str
 
 /// A random UUID, generated here rather than by the database.
 ///
-/// **Why the plugin generates the key.** `INSERT ... RETURNING` is the obvious
-/// way to learn the id of a row just written, and a plugin cannot use it:
-/// `query_raw` refuses any statement that is not read-only, and `execute_raw`
-/// returns a row count and nothing else. The WIT declares a structured
-/// `db.insert` that does return the inserted row, and the SDK does not wrap it,
-/// so there is no way to call it from a plugin either. See FRICTION.md,
-/// `G-PLUGIN-CANNOT-READ-BACK-AN-INSERT`.
+/// **Why the plugin generates the key.** `execute_raw` returns a row count and
+/// nothing else, so a raw insert cannot say what id it was given.
 ///
 /// Generating the key on the writing side is a normal answer to that and not a
 /// workaround: the id is random, the database still enforces the primary key,
@@ -728,11 +719,15 @@ fn discard(user_id: &str, draft: &str) {
 
 /// Create the conference on the Incoming stage, authored by the submitter.
 ///
-/// A raw insert rather than a host call, because there is no host call that
-/// creates an item on a named stage, and the kernel's own create ignores the
-/// stage marked default. This is the same insert `ritrovo_importer` makes and
-/// carries the same cost: it fires no taps.
-/// `G-NO-ITEM-STAGE-TRANSITION`, `G-ITEM-API-BYPASSES-ITEM-SERVICE`.
+/// A raw insert rather than `host::save_item`, because the kernel refuses the
+/// submitter that call: it wants `create conference content`, which would also
+/// open the kernel's own conference form to every member, and a create on
+/// Incoming is a move there from Live, which wants a workflow transition the
+/// submitter may make (`crates/kernel/src/host/item.rs`, `may_create_type`;
+/// `crates/kernel/src/content/item_service.rs`, `create_inner` and `may_move`).
+/// `the_kernel_still_refuses_a_member_s_create_on_incoming` fails on the day it
+/// does not. The cost is that no item tap fires and no revision is written.
+/// FRICTION.md, `G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`.
 ///
 /// The item's own `language` is the detected one when the site offers it and the
 /// site default otherwise, as `ritrovo_importer` writes it: the column is a

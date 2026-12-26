@@ -1,7 +1,6 @@
 //! Reading and comparing the dates a conference form collects.
 //!
-//! A plugin has no clock and no date library: the kernel links no WASI clock
-//! into a module, and pulling `chrono` into a WASM plugin to compare two
+//! There is no date library in here: pulling `chrono` into a WASM plugin to compare two
 //! `YYYY-MM-DD` strings would be a dependency for arithmetic. So the arithmetic
 //! is here, with tests.
 //!

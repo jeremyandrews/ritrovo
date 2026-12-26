@@ -68,20 +68,14 @@ Log in at `/user/login`.
 
 ### Why the bootstrap creates them rather than the registration form
 
-The brief's recipe is to register the three and activate them by SQL, and that is
-what this did first. It cannot work on this kernel. **The registration rate limit
-is counted twice per request** — once in the middleware and once in the handler —
-so the configured three per hour admits **one** account per hour. On a completely
-clean install the first POST succeeds, the second is refused by the handler and
-the third by the middleware, each with a different error shape.
-`FRICTION.md`, `G-RATE-LIMIT-COUNTED-TWICE`.
+The brief's recipe is to register the three and activate them by SQL. The kernel
+admits three registrations an hour from one address, and an administrator can
+make an active account directly, so the bootstrap does that.
 
 To watch registration itself, register a fourth account by hand at
-`/user/register`. Exactly one will succeed per hour, for the reason above. It
-will land inactive and with no role. Through 0.103 nothing in the kernel could activate
-it or give it one. On the pinned kernel the administrator can, at `/admin/people`, and
-`trovato user role-add <name> <role>` gives a role from the command line, which is what
-the bootstrap uses.
+`/user/register`. It will land inactive and with no role. The administrator
+activates it at `/admin/people`, and `trovato user role-add <name> <role>` gives it
+a role from the command line, which is what the bootstrap uses.
 
 ---
 
@@ -108,18 +102,16 @@ the bootstrap uses.
 
    On the verified run: `incoming 5561`, `curated 20`, `live 75`, `legal_review 0`.
 
-   Everything the importer fetched is on **Incoming**. It gets there because the
-   importer writes its own `INSERT` through the raw-SQL host call and binds
-   `stage_id` itself. No other path can: `item-api`'s `save-item` hardcodes
-   `stage_id: None`, and a configuration set cannot name a stage for an item at
-   all (`G-CONFIG-ITEM-CANNOT-NAME-A-STAGE`), which is why the seeded conferences
+   Everything the importer fetched is on **Incoming**. The importer saves each new
+   conference through the kernel's item service and names that stage. A
+   configuration set cannot name a stage for an item
+   (`G-CONFIG-ITEM-CANNOT-NAME-A-STAGE`), which is why the seeded conferences
    in `demo/config/seed-content` are on Live whatever anyone wants.
 
    The Curated and Live counts are the demo seed: `ritrovo_access`'s `tap_cron`
    publishes the soonest 60 upcoming conferences and curates the next 20, once,
    when enough of the import has arrived. It stands in for editorial work nobody
-   is going to do by hand on five thousand rows, and it runs the same UPDATE the
-   editorial screen runs.
+   is going to do by hand on five thousand rows.
 
 3. **Look at it as a visitor.** Open `/conferences` in a private window. The
    listing is full, and every conference on it is on Live. Pick one and note its
@@ -140,33 +132,30 @@ the bootstrap uses.
    the same kernel, a different viewer. That difference is `tap_item_access`
    returning `Grant` where it returned `Deny`, and it is the kernel that asked.
 
-6. **Open the editorial queue** at `/admin/content/ritrovo-access/editorial`. Three tabs,
-   Incoming, Curated and Live, with a count each, a checkbox per conference, and
-   the transitions you are allowed to make. As `editor_alice` from Incoming
-   there is one button: **Promote to Curated**.
+6. **Open the editorial queue.** "Editorial queue" in the admin bar opens the
+   kernel's content list on `/admin/content`, filtered to conferences changed in
+   the Incoming stage. The filter is the list's own "Changed in stage", offered to
+   holders of `use stages`; pick Curated there for the next queue along. Each row
+   has a checkbox, and a Stage column says where it lives.
 
-7. **Promote a few.** Tick two or three, press the button. The page comes back
-   with `Moved 3 conference(s) from incoming to curated.` and the counts move.
+7. **Promote a few.** As `editor_alice`, tick two or three, choose the bulk action
+   "Move selected to stage" with Curated as the target, and press **Apply**. The
+   list says how many it moved, and the conferences leave it. Every move writes a
+   revision, which `/item/<id>/revisions` lists.
 
-8. **Log in as `publisher_bob` and open the Curated tab.** Two buttons now:
-   **Publish to Live** and **Send back to Incoming**. `editor_alice` sees neither
-   of those on Curated: publishing is the publisher's.
+8. **Log in as `publisher_bob` and filter to Curated.** The target select offers
+   him Live. It never offers `editor_alice` Live: publishing is the publisher's.
 
-9. **Publish.** Tick the conferences you just curated, press **Publish to Live**.
-   On the verified run: `Moved 2 conference(s) from curated to live.`
+9. **Publish.** Tick the conferences you just curated and move them to Live.
 
-   Since A11 the publisher role carries the kernel's `publish content` as well as
-   `ritrovo_access`'s `publish conferences`. The pinned kernel checks the workflow's
-   transitions on import and refuses a permission it does not define, and it requires
-   `publish content` for any write that changes what is published. So the curated to
-   live transitions in `demo/config/variable.workflow.editorial.yml` name the kernel's
-   permission, and so does `ritrovo_access`: **Publish to Live** and **Unpublish
-   to Curated** are shown to, and accepted from, a role holding `publish content`,
-   and nothing else. The screen moves a conference with a raw `UPDATE`, which the
-   kernel's own check never sees, so the plugin's gate is the only one and must
-   ask for what the kernel asks for. A role with `publish conferences` or
-   `delete any content` and without `publish content` is refused with a 403
-   (`publishing_on_the_editorial_screen_needs_publish_content`).
+   Who may make which move is `demo/config/variable.workflow.editorial.yml`, and
+   the kernel's item service enforces it for every move, whichever screen or
+   plugin asks (`ItemService::may_move`, `crates/kernel/src/content/item_service.rs`).
+   Curated to Live and back name the kernel's `publish content`, which the publisher
+   holds and the editor does not. A move the file does not name, Incoming straight
+   to Live for one, is refused to everyone but the administrator
+   (`an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list`,
+   `publishing_from_the_content_list_needs_publish_content`).
 
 10. **Check as a visitor.** `/item/<id>` signed out is now **200**, and the
     conference appears in `/conferences`. Verified end to end on the run above.
@@ -174,20 +163,11 @@ the bootstrap uses.
 ### Step 10's page is current at once
 
 A promoted conference appears in every **listing** immediately, because
-listings query the database, and on its **own page** just as soon. The kernel
-caches items in process, keyed by id, and the editorial screen moves a
-conference with a raw `UPDATE` through `host::execute_raw`; since Trovato
-`1dc0467` that host call bumps the item cache generation
-(`crates/kernel/src/host/db.rs:306`), and the server clears the item cache on
-its next 250 ms poll. `a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks`
-publishes and unpublishes a conference on this screen and finds the change on
-its page within that poll, on the kernel's default 300-second cache lifetime.
-
-Until A12c this was the one wrinkle in step 10: no host call reached the item
-cache (`G-PLUGIN-CANNOT-INVALIDATE-THE-ITEM-CACHE`, now fixed), a promoted
-conference could 404 on its own page for up to five minutes, and the demo set
-`CACHE_TTL_ITEMS: 10` to hide it while the screen warned after every move. The
-setting and the warning are gone (docs/CACHING.md).
+listings query the database, and on its **own page** just as soon: the move goes
+through the kernel's item service, which clears the item's cache entry.
+`a_kernel_edit_and_a_stage_move_show_at_once_and_no_view_leaks` publishes and
+unpublishes a conference from the content list and finds the change on its page
+at once, on the kernel's default 300-second cache lifetime.
 
 ---
 
@@ -208,107 +188,54 @@ setting and the warning are gone (docs/CACHING.md).
          LEFT JOIN role_permissions rp ON rp.role_id = r.id GROUP BY 1 ORDER BY 1;"
    ```
 
-3. **Notice what is missing** (at 0.102; since A7 `tap_perm` is dispatched and the
-   roles carry `ritrovo_access`'s own permissions, so this step is history). The
-   brief asks for seven permissions:
-   `view incoming`, `view curated`, `edit conferences`, `publish conferences`,
-   `post comments`, `edit own comments`, `edit any comments`. `ritrovo_access`
-   declares all seven through `tap_perm`. **Not one of them is held by any role,
-   and none can be.**
+3. **Read the brief's permissions off the roles.** `ritrovo_access` declares them
+   through `tap_perm`, and the kernel registers a plugin's permissions when it
+   starts with the plugin enabled.
 
-   | Brief's permission | Declared by | What the demo uses instead |
+   | Permission | Held by | What it decides |
    | :- | :- | :- |
-   | `view incoming conferences` | `ritrovo_access` | `edit any content` |
-   | `view curated conferences` | `ritrovo_access` | `edit any content` |
-   | `edit conferences` | `ritrovo_access` | `edit any content` |
-   | `publish conferences` | `ritrovo_access` | `delete any content` |
-   | `post comments` | `trovato_comments` | nothing; comments are Part 6 |
-   | `edit own comments` | `trovato_comments` | nothing; comments are Part 6 |
-   | `edit any comments` | `trovato_comments` | nothing; comments are Part 6 |
+   | `view incoming conferences` | editor, publisher | opening a conference on Incoming |
+   | `view curated conferences` | editor, publisher | opening a conference on Curated |
+   | `edit conferences` | editor, publisher | editing or deleting any conference, both stages, and `field_editor_notes` |
+   | `post comments`, `edit own comments` | authenticated | commenting |
 
-   **Why.** The kernel never dispatches `tap_perm`, so a plugin's permissions
-   reach no registry, no permission grid and no config-import validation. Config
-   import rejects a permission string it has never seen, and the grid at
-   `/admin/people/permissions` cannot render one. `G-PERM-TAP-NOT-DISPATCHED`.
+   `publish conferences` is declared and held by nobody, because nothing asks for
+   it: publishing is a move in the workflow, which names the kernel's
+   `publish content`. `edit any comments` is the same: the kernel asks for
+   `administer comments`.
 
-   **There is a loophole, and this demo deliberately does not use it.** Config
-   import accepts a permission the kernel defines *or that some role in the
-   database already holds*, and `trovato_comments` seeds its three onto its own
-   role when it installs. Because that install happens before the config import
-   in `scripts/demo-bootstrap.sh`, naming the comment permissions in the role
-   files did import cleanly — and then failed everywhere else. The
-   host-in-the-loop suites import the same set into a bare database where that
-   plugin has never installed, and since import is all-or-nothing, three
-   ungrantable strings failed all 94 files and wrote nothing.
+   The kernel's `system` account, which cron and the queue worker act as, gets
+   `edit conferences` from `ritrovo_access`'s own migration.
 
-   The lesson is worth more than the three permissions: **naming another plugin's
-   permission in a configuration set makes the set depend on that plugin's
-   install order.** `demo/config` now names only permissions the kernel itself
-   defines, so it imports into any Trovato database.
+   **Naming a plugin's permission makes the set depend on that plugin.** The
+   import refuses a permission nothing has declared, and one refusal imports
+   nothing, so `scripts/demo-bootstrap.sh` enables `ritrovo_access` and
+   `ritrovo_notify` and starts the server once before it imports.
 
-4. **Understand the cost of the substitution.** `edit any content` is a site-wide
-   kernel permission, so a Ritrovo editor is an editor of every item type rather
-   than of conferences only. That is a real widening of access, recorded in
-   `FRICTION.md` and in the role files themselves. `delete any content` is worse:
-   the kernel has no permission that means "publish", because promoting a stage
-   is not an operation it models, so nothing means the same thing and
-   `delete any content` is used purely as the marker that separates a publisher
-   from an editor. (Since A11 it no longer does: publishing on the editorial
-   screen needs the kernel's `publish content`, as step 9 of Walkthrough 1 says,
-   and `delete any content` grants nothing there.)
-
-   `ritrovo_access` reads the brief's permission **first** and the substitute
-   second, so the day the kernel dispatches `tap_perm` the role files gain four
-   lines and nothing else changes.
-
-5. **Do not save the permission grid.** Saving `/admin/people/permissions`
-   rebuilds every role's permissions from the checkboxes it rendered, and it
-   renders kernel permissions only, so a save revokes every plugin permission
-   from every role — including the three comment permissions the demo depends on.
-   `G-PERM-GRID-SAVE-REVOKES-PLUGIN-GRANTS`.
+4. **Notice what stays site-wide.** The kernel's content list and the workflow's
+   move from Incoming to Curated ask for the kernel's `edit any content`, so the
+   editor role holds that too, and with it may edit every other item type. It is
+   not enough for a conference: `ritrovo_access` refuses whoever lacks
+   `edit conferences`. Until A42 the plugin accepted `edit any content` in its
+   place (`FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`).
 
 ---
 
 ## Walkthrough 3: bulk publish
 
-**It works, and it is not where you would look for it.**
-
 The brief asks for bulk publish from Curated to Live as an operation on the admin
-content list. The kernel's content list at `/admin/content` offers exactly three
-bulk actions — publish, unpublish, delete — as three string literals in a
-`matches!`, re-matched below with `unreachable!()` on the other arms. There is no
-tap, no registry, no alter hook and no data-driven list: **a plugin cannot add a
-fourth bulk action to that screen.** `G-BULK-ACTIONS-NOT-EXTENSIBLE`.
+content list, and that is where it is: filter `/admin/content` to Curated, tick the
+rows, choose "Move selected to stage" with Live as the target (Walkthrough 1, steps
+8 and 9). Until A42 the kernel's list could not move an item between stages, and
+Ritrovo served its own screen for it, at `/admin/content/ritrovo-access/editorial`;
+that screen is gone and its address answers 404.
 
-Note also that `publish` there is not publishing in the brief's sense. It sets
-`status`, the draft flag. It does not touch the stage, so it cannot make anything
-public that is sitting on Incoming.
+"Publish selected" on the same list is not publishing in the brief's sense. It
+sets `status`, the draft flag. It does not touch the stage, so it cannot make
+anything public that is sitting on Incoming.
 
-So bulk publish lives on Ritrovo's own screen, `/admin/content/ritrovo-access/editorial`,
-described in Walkthrough 1. Two further consequences of it being a plugin route,
-both visible:
-
-- **No flash message, no redirect.** No host call can write the session the
-  kernel's flash messages live in, so the screen says what moved on the page
-  that answers the POST. (`ApiResponse::redirect` exists now; it did not when
-  this was built, `G-PLUGIN-ROUTE-NO-HEADERS`.) The POST
-  renders its own result page instead. Reloading that page re-submits the POST;
-  the form carries the stage it acted on and the UPDATE is conditional on the
-  source stage, so a re-submission moves nothing a second time.
-- **It is not in the admin sidebar.** That navigation is hardcoded in
-  `templates/page--admin.html` and keys on two specific plugin names.
-
-### Progress display
-
-There is none, and the brief asks for one ("progress tracking via Redis
-polling"). The kernel has a batch service that creates and polls a Redis progress
-record, and **nothing anywhere executes a batch**: `update_progress`, `complete`
-and `fail` have no callers outside their own module, and `operation_type` is a
-free string with no implementation behind any value. `G-BATCH-NO-EXECUTOR`.
-
-The kernel's own bulk publish does not use it either: it loops over the selected
-ids inline in the request. Ritrovo's editorial screen does the same, for the same
-reason, and the selection is bounded by a 50-row page.
+The bulk action runs as one of the kernel's batches, and the list shows its
+progress.
 
 ---
 
@@ -450,18 +377,17 @@ Two things follow that are worth stating plainly.
   access control.
 
 The server-side half of `/search` is a different engine — Postgres full-text,
-filtered by the session's stage — and the client hides its results as soon as
-`scolta.js` loads. That split, and what it does when the index is missing, is
-`G-SEARCH-PAGE-BLANK-WITHOUT-INDEX`.
+filtered by the session's stage. The page runs Pagefind when its index is
+published and the server's search when it is not (Trovato `5a2bcd0f`).
 
 ---
 
 ## Checking all of this without reading it
 
 `scripts/verify-demo.sh` asserts the load-bearing claims above on a running demo:
-that each of the three accounts can log in; that `/admin/content/ritrovo-access/editorial`
-answers 401 to a visitor, 403 to `viewer_carol` and 200 to `editor_alice`; that a
-conference on Incoming answers 404, 404 and 200 to the same three; that Publish
+that each of the three accounts can log in; that the editorial queue, the content
+list filtered to Incoming, answers 401 to a visitor, 403 to `viewer_carol` and 200 to `editor_alice`; that a
+conference on Incoming answers 404, 404 and 200 to the same three; that a move
 to Live is offered to the publisher and not to the editor; and that the importer
 is still landing conferences on Incoming.
 

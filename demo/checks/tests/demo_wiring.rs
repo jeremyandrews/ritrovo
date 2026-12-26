@@ -636,10 +636,9 @@ fn demo_config_sets_the_front_page_to_the_welcome_page_item() {
 
 #[test]
 fn the_bootstrap_enables_the_plugin_that_builds_the_search_index() {
-    // Without trovato_search nothing ever builds a Pagefind index, and /search is
-    // blank in a browser however many results the server found: the page always
-    // loads scolta.js, which clears the container when the index 404s
-    // (G-SEARCH-PAGE-BLANK-WITHOUT-INDEX). The plugin ships in the image and
+    // Without trovato_search nothing ever builds a Pagefind index, and /search
+    // falls back to the server's search (it was blank until Trovato 5a2bcd0f,
+    // G-SEARCH-PAGE-BLANK-WITHOUT-INDEX). The plugin ships in the image and
     // declares default_enabled = false, so the demo has to ask for it.
     //
     // It has to be asked for BEFORE the final serve, too: the kernel reads the

@@ -312,13 +312,47 @@ pub fn dispatcher(name: &'static str) -> Arc<TapDispatcher> {
 
 /// Request services with the given outbound client. The client is the test's
 /// choice, which is what lets [`FixtureServer`] stand in for the internet.
+///
+/// They carry an item service, as every tap the kernel dispatches has
+/// (`crates/kernel/src/cron/mod.rs`, `CronService::set_item_service`), so a
+/// plugin's `item-api` calls work here as they do there.
 pub fn services(
+    pool: &PgPool,
+    disp: &Arc<TapDispatcher>,
+    http: reqwest::Client,
+) -> RequestServices {
+    let services = services_without_items(pool, disp, http);
+    services.set_item_service(&background_items(pool, disp));
+    services
+}
+
+fn services_without_items(
     pool: &PgPool,
     disp: &Arc<TapDispatcher>,
     http: reqwest::Client,
 ) -> RequestServices {
     RequestServices::for_background(pool.clone(), None, None, http)
         .with_plugin_runtime(disp.runtime().clone())
+}
+
+/// The item service background work writes through. One per binary, kept here
+/// because the services that name it hold it weakly.
+pub fn background_items(pool: &PgPool, disp: &Arc<TapDispatcher>) -> Arc<ItemService> {
+    static ITEMS: OnceLock<Arc<ItemService>> = OnceLock::new();
+    ITEMS
+        .get_or_init(|| {
+            let services = services_without_items(pool, disp, offline_client());
+            let items = Arc::new(ItemService::new(
+                pool.clone(),
+                disp.clone(),
+                services.clone(),
+                Duration::from_secs(60),
+                Arc::new(trovato_kernel::metrics::Metrics::new()),
+            ));
+            services.set_item_service(&items);
+            items
+        })
+        .clone()
 }
 
 /// An outbound client that cannot reach anything: every connection is refused.
@@ -464,6 +498,9 @@ pub async fn register_declared_permissions(pool: &PgPool) {
         (
             "ritrovo_access".to_string(),
             serde_json::json!([
+                {"name": "view incoming conferences", "description": "View incoming (unreviewed) conferences"},
+                {"name": "view curated conferences", "description": "View curated (reviewed) conferences"},
+                {"name": "edit conferences", "description": "Edit conference content"},
                 {"name": "post comments", "description": "Post comments on conferences"},
                 {"name": "edit own comments", "description": "Edit own comments"},
             ])
@@ -922,6 +959,10 @@ impl App {
     /// `:name` segment is the administrator's own id, which is what a page
     /// under `/user/{uid}` serves to its owner.
     ///
+    /// A visible entry that is a plain link (`handler_type` `page`) names a
+    /// page the plugin does not serve, so it is the other way round: a kernel
+    /// route has to match it, and answer the administrator 200.
+    ///
     /// Returns how many pages it checked, so a caller can say it checked some.
     /// Deletes the administrator it signs in as.
     pub async fn assert_every_plugin_menu_page_is_reached(&self) -> usize {
@@ -934,18 +975,25 @@ impl App {
         );
         let (admin, admin_id) = self.login_as_new_admin_with_id().await;
         let uid = admin_id.to_string();
-        let pages: Vec<(String, String, String)> = self
+        let pages: Vec<(String, String, String, bool)> = self
             .state
             .menu_registry()
             .all()
             .filter(|menu| {
                 menu.visible
-                    && menu.handler_type == "route"
+                    && matches!(menu.handler_type.as_str(), "route" | "page")
                     && menu.method.eq_ignore_ascii_case("GET")
             })
-            .map(|menu| (menu.plugin.clone(), menu.path.clone(), menu.title.clone()))
+            .map(|menu| {
+                (
+                    menu.plugin.clone(),
+                    menu.path.clone(),
+                    menu.title.clone(),
+                    menu.handler_type == "route",
+                )
+            })
             .collect();
-        for (plugin, pattern, title) in &pages {
+        for (plugin, pattern, title, served_by_plugin) in &pages {
             let path = pattern
                 .split('/')
                 .map(|segment| {
@@ -970,8 +1018,13 @@ impl App {
                 )
                 .await
                 .unwrap();
+            let unmatched = kernel.headers().contains_key(UNMATCHED_BY_THE_KERNEL);
             assert!(
-                kernel.headers().contains_key(UNMATCHED_BY_THE_KERNEL),
+                *served_by_plugin || !unmatched,
+                "{plugin}'s \"{title}\" link goes to {path}, which no kernel route answers"
+            );
+            assert!(
+                !*served_by_plugin || unmatched,
                 "a kernel route answers {path}, {plugin}'s \"{title}\" page ({pattern}), \
                  so the server never reaches the plugin's route: the kernel said {}",
                 kernel.status()

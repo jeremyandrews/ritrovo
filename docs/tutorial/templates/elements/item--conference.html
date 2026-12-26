@@ -191,12 +191,11 @@
        page (G-EMPTY-BLOCKS-FIELD-SAVES-AS-A-STRING).
 
        A STRING is printed as text, escaped, and never through render_blocks.
-       render_blocks sanitizes a block list and hands a string back untouched
-       (crates/kernel/src/theme/engine.rs:526, G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED),
-       and the `| safe` below trusts it. A string is exactly what the submission
-       form at /conferences/submit stores, from any signed-in member, so routing
-       it through that branch printed a member's markup raw on the page an editor
-       opens to review it. Only a block list reaches render_blocks now. #}
+       A string is what the submission form at /conferences/submit stores, from
+       any signed-in member: plain text, which belongs in a paragraph.
+       render_blocks escapes one too since Trovato 3c0c0d94
+       (G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED, fixed), without the
+       paragraph. Only a block list reaches it here. #}
     {% if item.fields.field_description is defined and item.fields.field_description %}
     {% if item.fields.field_description is string %}
     {% set description_text = item.fields.field_description | trim %}

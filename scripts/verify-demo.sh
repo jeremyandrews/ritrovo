@@ -244,10 +244,7 @@ fi
 
 # What a visitor's browser gets back. The page hands the query to Pagefind, so
 # the question is what Pagefind answers, asked through the same pagefind.js the
-# page loads (scripts/pagefind-query.mjs). Before A9 the fragment check above
-# passed while every title search in Chrome said "No results found": the
-# kernel's export leaves titles out of the indexed body
-# (G-PAGEFIND-INDEX-OMITS-TITLES), which ritrovo_importer now covers.
+# page loads (scripts/pagefind-query.mjs).
 #
 # A conference by its title and a speaker by name, both seeded so the answer is
 # fixed. Needs Node; without it the checks above are all there is.
@@ -473,8 +470,8 @@ menu_links() {
         | sed 's/<a href="\([^"]*\)"[^>]*>\([^<]*\)<\/a>/\1	\2/; s/&#x2F;/\//g'
 }
 # `user` is the account menu Ritrovo's page.html writes (Login and Register for a
-# visitor), because the kernel renders no config menu but main and footer
-# (G-ONLY-MAIN-AND-FOOTER-MENUS-RENDER); demo/config names none of its links.
+# visitor), because a config menu link cannot say it is for visitors only;
+# demo/config names none of its links.
 for menu in main:site-nav user:user-nav footer:footer-nav; do
     menu_name="${menu%%:*}"
     nav_class="${menu#*:}"
@@ -714,10 +711,12 @@ italian="$(sql "select count(*) from item where type='conference' and fields->>'
 head_ "the editorial workflow"
 
 # The brief's pipeline, checked as a visitor and as each of the three editorial
-# users. This is the part of the demo that is Ritrovo's own: the kernel has no
-# way to move an item between stages, so the screen these checks exercise is
-# served by ritrovo_access (FRICTION.md, G-NO-ITEM-STAGE-TRANSITION).
-EDITORIAL_PATH="/admin/content/ritrovo-access/editorial"
+# users. The queue is the kernel's content list, filtered to conferences changed
+# in one stage, with its bulk action "Move selected to stage"; the workflow in
+# demo/config/variable.workflow.editorial.yml says who may make which move.
+INCOMING_STAGE="0193a5a0-0000-7000-8000-000000000002"
+CURATED_STAGE="0193a5a0-0000-7000-8000-000000000003"
+EDITORIAL_PATH="/admin/content?type=conference&changed_in=$INCOMING_STAGE"
 
 # One jar per user, because a session is what carries the role.
 editor_jar="$(mktemp)"
@@ -727,13 +726,9 @@ viewer_jar="$(mktemp)"
 # conference it changed in its snapshot table; put it back on the way out.
 trap 'restore_cache_snapshot; rm -f "$JAR" "$editor_jar" "$publisher_jar" "$viewer_jar"' EXIT
 
-# Log in, retrying past the rate limiter.
-#
-# The kernel counts one login against the limit TWICE, once in the middleware and
-# once in the handler, so the documented five-per-minute is really two and a
-# script that logs in three users in a row trips it
-# (FRICTION.md, G-RATE-LIMIT-COUNTED-TWICE). Retrying is what makes these checks
-# about the editorial workflow rather than about the rate limiter.
+# Log in, retrying past the rate limiter: the kernel admits a few logins a
+# minute from one address, and this script makes several. Retrying is what makes
+# these checks about the editorial workflow rather than about the rate limiter.
 login_as() {
     jar="$1"
     username="$2"
@@ -812,12 +807,14 @@ else
     bad "a visitor's account menu offers subscriptions"
 fi
 # And the entries under /admin/content in the admin bar: ritrovo_access's
-# Editorial queue for editor_alice, who may open it, followed to 200; none for
-# viewer_carol, who may not.
+# Editorial queue for editor_alice, who may open it, followed to 200 (by the
+# check of EDITORIAL_PATH below); none for viewer_carol, who may not. The page
+# writes the address's & as an entity.
 alice_bar="$(curl -s -b "$editor_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
 carol_bar="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
-if [[ "$alice_bar" == *'href="/admin/content/ritrovo-access/editorial"'* ]] && [ "$(code_with "$editor_jar" /admin/content/ritrovo-access/editorial)" = "200" ] \
-    && [[ "$carol_bar" != *'/admin/content/ritrovo-access/editorial'* ]]; then
+queue_href="$(printf '%s' "$alice_bar" | grep -o '<a href="[^"]*"[^>]*>Editorial queue</a>' | sed 's/<a href="\([^"]*\)".*/\1/; s/&amp;/\&/g')"
+if [ "$queue_href" = "$EDITORIAL_PATH" ] && [ "$(code_with "$editor_jar" "$queue_href")" = "200" ] \
+    && [[ "$carol_bar" != *'Editorial queue'* ]]; then
     ok "editor_alice's admin bar has Editorial queue (ritrovo_access's tap_menu, parent /admin/content), and it is 200; viewer_carol's has none"
 else
     bad "the Editorial queue entry is missing from editor_alice's admin bar, does not open, or shows to viewer_carol"
@@ -826,9 +823,9 @@ fi
 # The Incoming listing: refused to a visitor, refused to a signed-in reader,
 # served to an editor.
 #
-# Anonymous is 401 and not 403 on purpose: a plugin route answers UNAUTHORIZED to
-# a caller with no session and FORBIDDEN to one that is signed in and lacks the
-# permission (crates/kernel/src/routes/plugin_api.rs:277-284). Both are checked,
+# Anonymous is 401 and not 403 on purpose: the kernel answers UNAUTHORIZED to a
+# caller with no session and FORBIDDEN to one that is signed in and lacks the
+# permission (crates/kernel/src/routes/helpers.rs:143,199). Both are checked,
 # because "refused" that cannot tell those two apart would pass while signed-in
 # readers were being let in.
 anon_code="$(code "$EDITORIAL_PATH")"
@@ -861,26 +858,31 @@ fi
 
 # Publishing is the publisher's, not the editor's.
 #
-# The button is drawn only for a viewer who may use it, and the handler re-checks
-# before it writes, so this asserts the visible half of a gate that is enforced
-# twice.
-publish_control='value="live"'
-if curl -s -b "$publisher_jar" "$BASE$EDITORIAL_PATH?stage=curated" | grep -q "$publish_control"; then
-    if curl -s -b "$editor_jar" "$BASE$EDITORIAL_PATH?stage=curated" | grep -q "$publish_control"; then
-        bad "the editor is offered Publish to Live, which is the publisher's transition"
-    else
-        ok "Publish to Live is offered to the publisher and not to the editor"
-    fi
+# "Move selected to stage" offers only the stages the viewer may move something
+# to, by the rule that then decides each move, so this asserts the visible half
+# of a gate the item service enforces.
+move_targets() {
+    curl -s -b "$1" "$BASE/admin/content?type=conference&changed_in=$CURATED_STAGE" | tr '\n' ' ' \
+        | grep -o '<select[^>]*name="stage".*' | sed 's#</select>.*##'
+}
+publisher_targets="$(move_targets "$publisher_jar")"
+editor_targets="$(move_targets "$editor_jar")"
+if [[ "$publisher_targets" != *"value=\"$LIVE_STAGE\""* ]]; then
+    bad "the publisher is not offered a move to Live on the Curated queue"
+elif [[ "$editor_targets" != *"value=\"$INCOMING_STAGE\""* ]]; then
+    bad "the editor is not offered a move back to Incoming on the Curated queue"
+elif [[ "$editor_targets" == *"value=\"$LIVE_STAGE\""* ]]; then
+    bad "the editor is offered a move to Live, which is the publisher's transition"
 else
-    bad "the publisher is not offered Publish to Live on the Curated queue"
+    ok "a move to Live is offered to the publisher and not to the editor"
 fi
 
 for stage_name in incoming curated live; do
     stage_uuid=""
     case "$stage_name" in
-        incoming) stage_uuid="0193a5a0-0000-7000-8000-000000000002" ;;
-        curated)  stage_uuid="0193a5a0-0000-7000-8000-000000000003" ;;
-        live)     stage_uuid="0193a5a0-0000-7000-8000-000000000001" ;;
+        incoming) stage_uuid="$INCOMING_STAGE" ;;
+        curated)  stage_uuid="$CURATED_STAGE" ;;
+        live)     stage_uuid="$LIVE_STAGE" ;;
     esac
     count="$(sql "select count(*) from item where type='conference' and stage_id='$stage_uuid'")"
     [ -n "$count" ] && note "conferences on $stage_name: $count"
@@ -894,6 +896,24 @@ if [ -n "$live_only" ] && [ "$live_only" != "0" ]; then
     ok "the importer lands conferences on Incoming"
 else
     bad "nothing is on Incoming; the importer is landing conferences somewhere else"
+fi
+
+# The import and the demo seed write through the kernel's item service, so other
+# plugins' item taps fire on their writes. trovato_semantic shows it: its tap on
+# a saved item stamps the item's row in item_embed_state. Its own cron sweep
+# looks at Live items only, so an Incoming or a Curated row is the tap's work.
+imported_with="exists (select 1 from item_revision r where r.item_id = i.id and r.log = 'Imported from confs.tech')"
+tapped="$(sql "select count(*) || '/' || count(s.item_key) from item i left join item_embed_state s on s.item_key = i.id::text where i.type='conference' and i.stage_id='$INCOMING_STAGE' and $imported_with")"
+if [ "${tapped%%/*}" -gt 0 ] 2>/dev/null && [ "${tapped%%/*}" = "${tapped##*/}" ]; then
+    ok "another plugin's item tap fired for each of the ${tapped%%/*} imported conferences on Incoming"
+else
+    bad "another plugin's item tap did not fire for every import (imported/tapped: ${tapped:-nothing})"
+fi
+seed_tapped="$(sql "select count(*) || '/' || count(*) filter (where s.updated_at >= r.created and r.created > i.created) from item i join item_revision r on r.item_id = i.id and r.log = 'Demo seed: moved to curated' left join item_embed_state s on s.item_key = i.id::text where i.type='conference' and i.stage_id='$CURATED_STAGE'")"
+if [ "${seed_tapped%%/*}" -gt 0 ] 2>/dev/null && [ "${seed_tapped%%/*}" = "${seed_tapped##*/}" ]; then
+    ok "and again when the demo seed moved a conference to Curated (${seed_tapped%%/*} there)"
+else
+    bad "another plugin's item tap did not fire for the demo seed's moves (moved/tapped: ${seed_tapped:-nothing})"
 fi
 
 head_ "topics, shipped files and the conference form (A12a)"
@@ -1141,9 +1161,20 @@ topic_where="with recursive below(id) as (select '$topic_id'::uuid union select 
 topic_total="$(sql "select count(*) from ($topic_where) m")"
 topic_want="$(sql "select coalesce(string_agg(id::text, ',' order by id::text collate \"C\"), '') from (select id from ($topic_where) m order by start, title limit 25) p")"
 listing="$(curl -s "$BASE/conferences")"
-topic_got="$(curl -s "$BASE/conferences?fields.field_topics=$topic_id" | tr '\n' ' ' \
-    | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="&#x2F;item&#x2F;[0-9a-f-]*"' \
-    | sed 's/.*&#x2F;item&#x2F;//; s/"$//' | LC_ALL=C sort | paste -sd, -)"
+# A card links the conference's own address, /conferences/<name>, or /item/<id>
+# for one that has none, so each link is resolved back to the item it names.
+topic_links="$(curl -s "$BASE/conferences?fields.field_topics=$topic_id" | tr '\n' ' ' \
+    | grep -o '<article class="card card--conf">[^<]*<h3 class="card__title">[^<]*<a href="[^"]*"' \
+    | sed 's/.*href="//; s/"$//; s/&#x2F;/\//g' || true)"
+# In one query for the whole page. A link no conference answers to stays in the
+# list as `unresolved:`, so it fails the comparison.
+topic_got="$(sql "select coalesce(string_agg(got, ',' order by got collate \"C\"), '') from (
+    select coalesce(case when link like '/item/%' then substr(link, 7) end,
+                    (select replace(min(a.source), '/item/', '') from url_alias a
+                      where a.alias = link and a.source like '/item/%'),
+                    'unresolved:' || link) as got
+      from unnest(string_to_array('${topic_links//\'/\'\'}', E'\\n')) as link
+     where link <> '') g")"
 if grep -q '<form id="gather_exposed_filters" action="/conferences" method="get"' <<<"$listing" \
     && grep -q 'name="fields.field_topics"' <<<"$listing" \
     && [ -n "$topic_want" ] && [ "$topic_got" = "$topic_want" ]; then
@@ -1158,7 +1189,7 @@ head_ "search and the cache, by stage"
 # from the session, which only an administrator can change. So an anonymous
 # visitor must never find an Incoming or a Curated conference by its own title,
 # in either index. The editor half, an editor finding the stages they may read,
-# does not exist in the kernel (G-STAGE-SWITCH-IS-ADMIN-ONLY); the host test
+# is the host test's:
 # search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on_it
 # covers both halves against the kernel's route.
 for stage_pair in incoming:0193a5a0-0000-7000-8000-000000000002 curated:0193a5a0-0000-7000-8000-000000000003; do
@@ -1399,10 +1430,9 @@ else
 fi
 
 # A member's description is text, and the page an editor opens to review it
-# prints it as text. The form stores it as a string, render_blocks hands a string
-# back unsanitized (FRICTION.md, G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED), and
-# the conference template used to mark that output safe, so this markup rendered
-# live for the editor. The template now escapes a string description.
+# prints it as text. The form stores it as a string, and the conference template
+# escapes a string description. It once went through render_blocks and rendered
+# live (FRICTION.md, G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED, fixed).
 submitted_id="$(sql "select id from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
 submitted_page="$(curl -s -b "$editor_jar" "$BASE/item/$submitted_id")"
 if printf '%s' "$submitted_page" | grep -q '<b id="verify-escape">'; then
@@ -1827,7 +1857,7 @@ else
             && [[ "$text" == *"/item/$NOTIFY_CONF#comment-$notice_comment"* ]] && [ "$subject_ok" = "1" ]; then
             ok "editor_alice is mailed the comment at once: Mailpit shows 'New comment on $NOTIFY_TITLE' quoting it, with its link"
         else
-            bad "editor_alice's notice does not name the conference and the comment: $(printf '%s' "$text" | head -c 300)"
+            bad "editor_alice's notice does not name the conference and the comment, or is not one mail (subject matches: ${subject_ok:-none}; comment $notice_comment): $(printf '%s' "$text" | head -c 300)"
         fi
     else
         bad "no comment notice reached editor_alice in Mailpit within 180 s"
@@ -1959,26 +1989,30 @@ else
     fi
 fi
 
-# The listing pages under /it/. /it/argomenti renders lang="en" and that is the
-# kernel's: its alias points at /topics, a handler that never reads the request
-# language (FRICTION.md, G-TOPICS-PAGE-IGNORES-LANGUAGE). Reported, not asserted.
+# The listing pages under /it/ are in Italian, the topics page included: until
+# Trovato caef9bf1 it ignored the request language (FRICTION.md,
+# G-TOPICS-PAGE-IGNORES-LANGUAGE, fixed), and this only reported it.
 for path in /it/relatori /it/argomenti; do
-    note "$path renders lang=\"$(html_lang "$(curl -s "$BASE$path")")\""
+    listing_lang="$(html_lang "$(curl -s "$BASE$path")")"
+    if [ "$listing_lang" = "it" ]; then
+        ok "$path renders lang=\"it\""
+    else
+        bad "$path renders lang=\"$listing_lang\", expected it"
+    fi
 done
 
-# A translated conference on the /it/ listing: the gather overlays the title but
-# merges the fields with the original winning, so the card's description stays in
-# the original language (FRICTION.md, G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS).
-# Reported, not asserted: the fix is the kernel's, and which seeded conference is
-# still upcoming changes with the date.
+# A translated conference on the /it/ listing shows its Italian description. Until
+# Trovato d785e91f the original's fields won (FRICTION.md,
+# G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS, fixed). Which seeded conference is
+# still upcoming changes with the date, so one off the first page is a note.
 it_listing="$(curl -s "$BASE/it/conferenze")"
 listed_tr="$(sql_text "select t.item_id || '|' || left(t.fields->'field_description'->0->'data'->>'text', 40) || '|' || left(i.fields->'field_description'->0->'data'->>'text', 40) from item_translation t join item i on i.id = t.item_id where t.language = 'it' and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') order by i.fields->>'field_start_date' limit 1")"
 if [ -n "$listed_tr" ]; then
     lt_id="${listed_tr%%|*}"; lt_rest="${listed_tr#*|}"; lt_it="${lt_rest%%|*}"; lt_en="${lt_rest#*|}"
     if printf '%s' "$it_listing" | grep -qF "$lt_it"; then
-        note "/it/conferenze shows the Italian description of $lt_id"
+        ok "/it/conferenze shows the Italian description of $lt_id"
     elif printf '%s' "$it_listing" | grep -qF "$lt_en"; then
-        note "/it/conferenze shows the ORIGINAL description of translated $lt_id (G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS)"
+        bad "/it/conferenze shows the ORIGINAL description of translated $lt_id"
     else
         note "translated $lt_id is not on the first page of /it/conferenze"
     fi
@@ -1986,8 +2020,8 @@ fi
 
 # The translation queue: refused to a visitor, refused to a signed-in reader,
 # served to an editor. Anonymous is 401 rather than 403 for the same reason as
-# the editorial screen above: the kernel answers a plugin route's permission
-# gate with UNAUTHORIZED when there is no session at all.
+# the editorial queue above: the kernel answers UNAUTHORIZED when there is no
+# session at all.
 QUEUE_PATH="/admin/content/ritrovo-translate/translations"
 q_anon="$(code "$QUEUE_PATH")"
 q_viewer="$(code_with "$viewer_jar" "$QUEUE_PATH")"
@@ -2003,10 +2037,9 @@ fi
 # there, see it render under the prefix and leave the queue, then delete it
 # through the kernel's own delete route so the demo is left as it was found.
 queue_page="$(curl -s -b "$editor_jar" "$BASE$QUEUE_PATH")"
-# In the admin layout, not served bare. The kernel cannot render a plugin page
-# under /admin into its own admin template (FRICTION.md,
-# G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED); a path template in this
-# repository supplies the one missing variable.
+# In the admin layout, not served bare: the kernel wraps a plugin page under
+# /admin in its own admin template (FRICTION.md,
+# G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED, fixed).
 # The admin shell's content region is `admin-main` since Trovato 10c407d (B199);
 # it was `admin-content`.
 if printf '%s' "$queue_page" | grep -q 'class="admin-main"'; then
@@ -2254,18 +2287,19 @@ fi
 
 # The addresses these pages and operations had before the kernel reserved them
 # answer 404, to the administrator too: the kernel redirects neither /admin,
-# /api nor a path with a member's id in it.
+# /api nor a path with a member's id in it. So does the editorial screen, whose
+# job the kernel's content list does.
 old_left=""
-for old in /admin/content/editorial /admin/content/conferences /admin/config/importer \
+for old in /admin/content/editorial /admin/content/ritrovo-access/editorial /admin/content/conferences /admin/config/importer \
     /admin/content/translations "/user/$viewer_uid/subscriptions" \
     "/api/v1/conferences/${noted_id:-x}" /api/v1/topics; do
     old_code="$(code_as_admin "$old")"
     [ "$old_code" = "404" ] || old_left="$old_left $old=$old_code"
 done
 if [ -z "$old_left" ]; then
-    ok "the seven addresses that moved are 404"
+    ok "the eight addresses that moved or went are 404"
 else
-    bad "addresses that moved still answer something else:$old_left"
+    bad "addresses that moved or went still answer something else:$old_left"
 fi
 
 # Search is the kernel's, Live only. A seeded Live conference is found; an
@@ -2275,6 +2309,27 @@ if printf '%s' "$search_live" | grep -q '"title":"Codemotion Roma 2026"'; then
     ok "/api/v1/search?q=Codemotion finds the Live seed conference"
 else
     bad "/api/v1/search?q=Codemotion did not find Codemotion Roma 2026: $(printf '%s' "$search_live" | head -c 120)"
+fi
+# An imported conference is among the first three results for its own name, for a
+# visitor and for a signed in editor: in the server's search with each session,
+# and in the Pagefind index, one file that every browser is given.
+title_where="i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' and i.title ~ '^[A-Za-z0-9 -]+\$' and exists (select 1 from item_revision r where r.item_id = i.id and r.log = 'Imported from confs.tech')"
+title_want="$(sql_text "select i.title from item i where $title_where order by i.fields->>'field_start_date', i.title limit 1")"
+if [ -n "$title_want" ]; then
+    top_three() { grep -o '"title":"[^"]*"' | sed 's/^"title":"//; s/"$//' | head -n 3 | grep -cxF "$title_want" || true; }
+    top_visitor="$(curl -s -G "$BASE/api/v1/search" --data-urlencode "q=$title_want" | top_three)"
+    top_editor="$(curl -s -b "$editor_jar" -G "$BASE/api/v1/search" --data-urlencode "q=$title_want" | top_three)"
+    top_browser=1
+    if command -v node >/dev/null 2>&1; then
+        top_browser="$(node "$ROOT/scripts/pagefind-query.mjs" "$BASE" "$title_want" 2>/dev/null | head -n 3 | cut -f1 | grep -cxF "$title_want" || true)"
+    fi
+    if [ "$top_visitor" -ge 1 ] && [ "$top_editor" -ge 1 ] && [ "$top_browser" -ge 1 ]; then
+        ok "the imported conference \"$title_want\" is in the first three results for its name, for a visitor, for editor_alice and in the browser's index"
+    else
+        bad "\"$title_want\" is not in the first three results for its name (visitor $top_visitor, editor $top_editor, browser index $top_browser)"
+    fi
+else
+    bad "no imported conference is on Live to search for"
 fi
 if [ -n "$hidden_id" ]; then
     hidden_title="$(sql_text "select title from item where id='$hidden_id'")"
