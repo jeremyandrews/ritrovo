@@ -924,7 +924,11 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
     // Returns None for unmapped slugs such as `sre` and `scala`.
     let topic_uuid = topic_term_uuid(&topic);
     let existing = load_existing_conferences();
-    let languages = site_languages();
+    // Without the site's languages an Italian conference would be stored as the
+    // site's default, for good, so the batch fails and the queue retries it.
+    let Some(languages) = site_languages() else {
+        return Err(record_batch_failure(&topic, year, "languages_unreadable"));
+    };
 
     let mut imported = 0u64;
     let mut updated = 0u64;
@@ -1414,7 +1418,6 @@ fn insert_conference(
         "title": conf.name,
         "status": 1,
         "stage": INCOMING_STAGE,
-        "fields": fields,
         "log": "Imported from confs.tech",
     });
     if let Some(language) = fields["field_language"]
@@ -1423,6 +1426,7 @@ fn insert_conference(
     {
         item["language"] = serde_json::json!(language);
     }
+    item["fields"] = fields;
 
     match host::save_item(&item) {
         Ok(_) => Inserted::New,
@@ -1464,13 +1468,12 @@ enum Inserted {
 const UPDATE_CONFERENCE_SQL: &str = include_str!("update_conference.sql");
 
 /// The site's languages, which an item's own `language` must be one of.
-fn site_languages() -> Vec<String> {
-    host::query_raw("SELECT id FROM language", &[])
-        .ok()
-        .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|row| Some(row.get("id")?.as_str()?.to_string()))
+/// `None` when they cannot be read.
+fn site_languages() -> Option<Vec<String>> {
+    let json = host::query_raw("SELECT id FROM language", &[]).ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    rows.iter()
+        .map(|row| Some(row.get("id")?.as_str()?.to_string()))
         .collect()
 }
 
@@ -1822,11 +1825,13 @@ mod tests {
         let config = include_str!("../../../demo/config/item_type.conference.yml");
         let field = config.split("field_name: field_language").nth(1).unwrap();
         let field = field.split("field_name:").next().unwrap();
-        let declared: Vec<&str> = field
+        // Sets: the importer asks whether a code is listed, never in what order.
+        let declared: std::collections::BTreeSet<&str> = field
             .lines()
             .filter_map(|line| line.trim().strip_prefix("- key: "))
+            .map(|key| key.trim_matches(['"', '\'']))
             .collect();
-        assert_eq!(declared, FIELD_LANGUAGES);
+        assert_eq!(declared, FIELD_LANGUAGES.iter().copied().collect());
     }
 
     #[test]

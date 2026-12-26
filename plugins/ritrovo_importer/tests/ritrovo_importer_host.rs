@@ -383,6 +383,72 @@ fn the_queue_worker_drains_the_fixture_batches_into_conferences() {
     });
 }
 
+/// A batch that cannot read the site's languages is retried whole. Importing it
+/// anyway would store its Italian conference as an English record for good.
+#[test]
+fn a_batch_that_cannot_read_the_languages_is_retried_and_then_records_them() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        sqlx::query(
+            "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at) \
+             VALUES ('ritrovo_importer', 'ritrovo_import', $1, $2)",
+        )
+        .bind(serde_json::json!({
+            "topic": "rust",
+            "year": 2027,
+            "conferences": serde_json::json!([{
+                "name": "Giornata Quoll",
+                "url": "https://giornata-quoll.example",
+                "startDate": "2027-03-01",
+                "endDate": "2027-03-02",
+                "city": "Torino",
+                "country": "Italy",
+                "locales": "IT",
+            }]).to_string(),
+        }))
+        .bind(host::now())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query("ALTER TABLE language RENAME TO language_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stats = drain(&pool).await;
+        sqlx::query("ALTER TABLE language_away RENAME TO language")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!((stats.succeeded, stats.retried), (0, 1), "{stats:?}");
+        assert_eq!(conferences(&pool).await, 0);
+
+        // The kernel waits before a retry; the test does not.
+        sqlx::query(
+            "UPDATE plugin_queue SET next_attempt_at = 0 WHERE plugin_name = 'ritrovo_importer'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stats = drain(&pool).await;
+        assert_eq!(stats.succeeded, 1, "{stats:?}");
+        let language: String =
+            sqlx::query_scalar("SELECT language FROM item WHERE title = 'Giornata Quoll'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(language, "it");
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(conferences(&pool).await, 0, "the test left rows behind");
+        assert_eq!(queued(&pool).await, 0, "the test left a job behind");
+    });
+}
+
 #[test]
 fn replaying_the_import_adds_no_conference_and_no_duplicate() {
     serial(async {
