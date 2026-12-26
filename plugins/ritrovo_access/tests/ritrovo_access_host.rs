@@ -1687,7 +1687,7 @@ fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
     });
 }
 
-/// The titles `/api/search` answered, in order.
+/// The titles `/api/v1/search` answered, in order.
 fn search_titles(body: &str) -> Vec<String> {
     let value = host::json(body);
     value["data"]

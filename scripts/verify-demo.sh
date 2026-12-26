@@ -87,8 +87,11 @@ head_ "plugins"
 # runs inside the container, so it sees the real search path — including whether
 # the overlay won it. Only reachable through the compose stack, so a manual
 # install gets a note here instead of five failures it cannot fix.
-plugin_list="$(cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
-    ./trovato plugin list 2>/dev/null | grep '^ritrovo_')"
+# It also names, under "Plugin routes not served", every plugin route the kernel
+# skipped, and says "not checked" when it could not tell.
+plugin_output="$(cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
+    ./trovato plugin list 2>&1)"
+plugin_list="$(printf '%s\n' "$plugin_output" | grep '^ritrovo_')"
 if [ -z "$plugin_list" ]; then
     note "skipped: needs the $COMPOSE_FILE stack. Check by hand with"
     note "\`trovato plugin list | grep ritrovo_\`"
@@ -101,6 +104,12 @@ else
             bad "$plugin is not enabled (got: ${line:-nothing})"
         fi
     done
+    skipped_routes="$(printf '%s\n' "$plugin_output" | grep -E '^ +ritrovo_.* skipped|^Plugin routes not checked')"
+    if [ -z "$skipped_routes" ]; then
+        ok "\`trovato plugin list\` shows no skipped route for a Ritrovo plugin"
+    else
+        bad "the kernel does not serve every Ritrovo route: $skipped_routes"
+    fi
 fi
 
 head_ "front page"
@@ -144,6 +153,17 @@ for path in /admin/content/ritrovo-importer/conferences /admin/config/ritrovo-im
         bad "$path — anonymous $anon, administrator $admin (want 401 / 200)"
     fi
 done
+
+# What the kernel dropped at startup besides routes, a menu entry, a tool or an
+# assistant scope, is on /admin/plugins, in a table that is there only when
+# something was.
+plugins_page="$(curl -s -b "$JAR" "$BASE/admin/plugins")"
+dropped_rows="$(printf '%s\n' "$plugins_page" | sed -n '/id="plugin-dropped"/,/<\/table>/p' | grep 'ritrovo_')"
+if [[ "$plugins_page" == *'id="plugin-ritrovo_access"'* ]] && [ -z "$dropped_rows" ]; then
+    ok "/admin/plugins shows no dropped menu entry, tool or assistant scope for a Ritrovo plugin"
+else
+    bad "/admin/plugins shows dropped Ritrovo declarations, or not the plugins: ${dropped_rows:0:300}"
+fi
 
 # The kernel's search settings and search analytics screens (Trovato 0d81def and
 # 6813241; STATUS 30.3 and 30.7, "kernel has it, Ritrovo does not use it"). A
