@@ -543,6 +543,110 @@ fn a_conference_inserted_first_by_someone_else_is_counted_as_updated() {
     });
 }
 
+/// An import that updates a conference is on that conference's page at once.
+///
+/// The update is a raw `UPDATE item` through `host::execute_raw`
+/// (`update_conference.sql`), run by the queue worker the way cron drains it.
+/// Since Trovato `1dc0467` (B95) that host call bumps the item cache's
+/// generation (`crates/kernel/src/host/db.rs`), and every server clears the
+/// item cache on its next 250 ms poll. The page is warmed first, and a write
+/// from outside the kernel and every plugin, which bumps nothing, is the
+/// control that shows the page really is served from the cache.
+#[test]
+fn an_import_update_is_on_the_page_at_once() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        clean_install(&pool).await;
+        let app = host::app().await;
+
+        let batch = |country: &str| {
+            serde_json::json!({
+                "topic": "rust",
+                "year": 2027,
+                "conferences": serde_json::json!([{
+                    "name": "Cached Conf",
+                    "url": "https://cached.example",
+                    "startDate": "2027-03-01",
+                    "endDate": "2027-03-02",
+                    // The city is part of the dedup key, so what changes here is
+                    // the country.
+                    "city": "Utrecht",
+                    "country": country,
+                }]).to_string(),
+            })
+        };
+        let import = |payload: serde_json::Value| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at) \
+                     VALUES ('ritrovo_importer', 'ritrovo_import', $1, $2)",
+                )
+                .bind(payload)
+                .bind(host::now())
+                .execute(&pool)
+                .await
+                .unwrap();
+                let stats = app.state.cron().drain_plugin_queues().await.unwrap();
+                assert_eq!(stats.succeeded, 1, "{stats:?}");
+            }
+        };
+        import(batch("Firstland")).await;
+        let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM item WHERE title = 'Cached Conf'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // Onto Live, where a visitor may read it.
+        sqlx::query("UPDATE item SET stage_id = $2 WHERE id = $1")
+            .bind(id)
+            .bind(trovato_kernel::models::stage::LIVE_STAGE_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        host::settle_cache_generations().await;
+
+        let page = format!("/item/{id}");
+        let warm = app.get(&page, "").await;
+        assert_eq!(warm.status, 200, "{}", warm.body);
+        assert!(warm.body.contains("Firstland"), "{}", warm.body);
+        sqlx::query(
+            "UPDATE item SET fields = fields || '{\"field_country\": \"Psqlland\"}' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let cached = app.get(&page, "").await;
+        assert!(
+            cached.body.contains("Firstland"),
+            "the page is not served from the cache, so this measures nothing"
+        );
+
+        import(batch("Secondland")).await;
+        let start = std::time::Instant::now();
+        loop {
+            let read = app.get(&page, "").await;
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed <= trovato_kernel::cache::generation::SETTLE,
+                "the import's update was not on the page within the kernel's settle bound"
+            );
+            if read.status == 200 && read.body.contains("Secondland") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(conferences(&pool).await, 0, "the test left rows behind");
+        assert_eq!(queued(&pool).await, 0, "the test left a job behind");
+    });
+}
+
 // ===========================================================================
 // The admin screens
 // ===========================================================================

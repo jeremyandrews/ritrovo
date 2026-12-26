@@ -613,8 +613,7 @@ fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
                 .unwrap()
         };
         let before = revisions().await;
-        let done =
-            move_on_content_list(app, &editor, &incoming_list, CURATED_STAGE, first).await;
+        let done = move_on_content_list(app, &editor, &incoming_list, CURATED_STAGE, first).await;
         assert_eq!(
             stage_of(&pool, first).await,
             CURATED_STAGE,
@@ -653,16 +652,15 @@ fn an_editor_moves_incoming_to_curated_on_the_kernel_s_content_list() {
     });
 }
 
-/// Publishing on the editorial screen needs the kernel's `publish content`, the
-/// permission the kernel itself requires to change what is published.
+/// Publishing from the content list needs the kernel's `publish content`, the
+/// permission the workflow names on Curated to Live.
 ///
-/// The screen moves stages with a raw `UPDATE`, so the kernel's own check never
-/// runs on it and the plugin's gate is the only one. A role with every editor's
-/// permission and `delete any content`, the old stand-in for a publisher, but
-/// without `publish content`, is refused and the conference stays on Curated.
-/// The real publisher role, which holds `publish content`, moves it to Live.
+/// A role with every editor's permission and `delete any content`, the old
+/// stand-in for a publisher, but without `publish content`, is refused and the
+/// conference stays on Curated. The real publisher role, which holds
+/// `publish content`, moves it to Live.
 #[test]
-fn publishing_on_the_editorial_screen_needs_publish_content() {
+fn publishing_from_the_content_list_needs_publish_content() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -687,8 +685,8 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
         )
         .await;
 
-        // A role that is everything a publisher used to be on this screen
-        // except the kernel's publish permission.
+        // A role that is everything a publisher used to be except the kernel's
+        // publish permission.
         let role = "ritrovo_test_deleter";
         sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
@@ -705,6 +703,7 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
         for permission in [
             "access content",
             "access administration pages",
+            "use stages",
             "edit any content",
             "delete any content",
         ] {
@@ -716,64 +715,26 @@ fn publishing_on_the_editorial_screen_needs_publish_content() {
                 .unwrap();
         }
 
-        let stage_of = |id: uuid::Uuid| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_scalar::<_, uuid::Uuid>("SELECT stage_id FROM item WHERE id = $1")
-                    .bind(id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-                    .to_string()
-            }
-        };
-        let publish = |cookies: String| {
-            let app = &app;
-            async move {
-                let queue = app
-                    .get(
-                        "/admin/content/ritrovo-access/editorial?stage=curated",
-                        &cookies,
-                    )
-                    .await;
-                assert_eq!(queue.status, 200, "{}", queue.body);
-                let body = format!(
-                    "_token={}&from=curated&to=live&id={}",
-                    csrf(&queue.body),
-                    curated.id
-                );
-                app.post_form(
-                    "/admin/content/ritrovo-access/editorial?stage=curated",
-                    &body,
-                    &cookies,
-                )
-                .await
-            }
-        };
+        let list = stage_list(CURATED_STAGE);
+        let live = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
 
-        let (deleter, _) = app.login_as_new_member(&[role]).await;
-        let refused = publish(deleter).await;
+        let (deleter, deleter_id) = app.login_as_new_member(&[role]).await;
+        let refused = move_on_content_list(app, &deleter, &list, &live, curated.id).await;
         assert_eq!(
-            refused.status, 403,
-            "a role without `publish content` was allowed to publish: {}",
-            refused.body
-        );
-        assert_eq!(
-            stage_of(curated.id).await,
+            stage_of(&pool, curated.id).await,
             CURATED_STAGE,
-            "the refused publish moved the conference anyway"
+            "a role without `publish content` published the conference: {refused}"
         );
 
-        let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
-        let published = publish(publisher).await;
-        assert_eq!(published.status, 200, "{}", published.body);
+        let (publisher, publisher_id) = app.login_as_new_member(&["publisher"]).await;
+        let published = move_on_content_list(app, &publisher, &list, &live, curated.id).await;
         assert_eq!(
-            stage_of(curated.id).await,
-            trovato_kernel::models::stage::LIVE_STAGE_ID.to_string(),
-            "the publisher's publish did not move the conference: {}",
-            published.body
+            stage_of(&pool, curated.id).await,
+            live,
+            "the publisher's publish did not move the conference: {published}"
         );
 
+        clean_up(&pool, &[curated.id], &[deleter_id, publisher_id]).await;
         sqlx::query("DELETE FROM roles WHERE machine_name = $1")
             .bind(role)
             .execute(&pool)
@@ -1896,8 +1857,8 @@ fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
     }
 }
 
-/// D18. "Editorial queue", a `tap_menu` entry with `parent("/admin/content")`,
-/// is in the admin bar of an editor, who may open it, and the link opens; a
+/// D18. "Editorial queue", a `tap_menu` link with `parent("/admin/content")`
+/// to the kernel's content list filtered to Incoming, is in the admin bar of an editor, who may open it, and the link opens; a
 /// member, who may not, has no admin bar entry for it. Ritrovo's `page.html`
 /// draws `menus_by_parent["/admin/content"]` (Trovato `0c0f5a2`) in its admin
 /// bar. Both accounts are deleted before the test ends.
@@ -1924,19 +1885,20 @@ fn the_editorial_queue_is_in_an_editor_s_admin_bar_and_not_a_member_s() {
         assert_eq!(page.status, 200, "{}", page.body);
         let bar = admin_bar(&page.body);
         assert!(
-            bar.contains(r#"href="/admin/content/ritrovo-access/editorial""#)
-                && bar.contains(">Editorial queue</a>"),
+            bar.contains(&format!(
+                r#"href="{}""#,
+                stage_list(INCOMING_STAGE).replace('&', "&amp;")
+            )) && bar.contains(">Editorial queue</a>"),
             "an editor's admin bar has no Editorial queue: {bar}"
         );
-        let queue = app
-            .get("/admin/content/ritrovo-access/editorial", &editor)
-            .await;
+        let queue = app.get(&stage_list(INCOMING_STAGE), &editor).await;
         assert_eq!(queue.status, 200, "{}", queue.body);
 
         let page = app.get("/search?q=wombat", &member).await;
         assert_eq!(page.status, 200, "{}", page.body);
         assert!(
-            !admin_bar(&page.body).contains("/admin/content/ritrovo-access/editorial"),
+            !admin_bar(&page.body).contains("Editorial queue")
+                && !admin_bar(&page.body).contains("/admin/content?"),
             "a member's page offers the editorial queue"
         );
 
@@ -2211,23 +2173,19 @@ fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_edito
 ///
 /// - **A kernel edit** (the edit form, as an editor) is on the page at once:
 ///   `ItemService::update` invalidates its own entry.
-/// - **A Ritrovo plugin's raw SQL write** is on the page at once too. The
-///   write here is `ritrovo_access`'s editorial screen moving a conference off
-///   Live and back, an `UPDATE item` through `host::execute_raw`, the same host
-///   call `ritrovo_importer` updates a conference through. Since Trovato
-///   `1dc0467` (B95) that host call bumps the item cache's generation for every
-///   table the statement names (`crates/kernel/src/host/db.rs:306`), and every
-///   server's watcher, this one included, clears the item cache on its next
-///   250 ms poll (`crates/kernel/src/cache/generation.rs`). "At once" is that
-///   poll: the page is read every 50 ms and has to change inside the kernel's
-///   own settle bound, `cache::generation::SETTLE` (one second), against a
-///   default item cache lifetime of 300 seconds that no setting here shortens.
+/// - **A stage move** on the kernel's content list, which is where a conference
+///   leaves Live and comes back to it, is on the page at once too. The page is
+///   read every 50 ms and has to change inside the kernel's own settle bound,
+///   `cache::generation::SETTLE` (one second), against a default item cache
+///   lifetime of 300 seconds that no setting here shortens. A plugin's raw SQL
+///   write has the same bound, held by `ritrovo_importer`'s
+///   `an_import_update_is_on_the_page_at_once`.
 /// - **A write from outside the kernel and every plugin** (`psql`, here
 ///   `sqlx`) still waits for the cache: nothing bumps a generation for it
 ///   (`trovato cache clear --kind items` is the operator's way to clear it). It
-///   is the control, made immediately before the plugin's write, so the test
-///   knows the entry the plugin's write is measured against really is cached;
-///   when the plugin's write has gone through, the page carries the control's
+///   is the control, made immediately before the move, so the test
+///   knows the entry the move is measured against really is cached;
+///   when the move has gone through, the page carries the control's
 ///   title too, so it was the whole cached entry that was cleared.
 /// - **An editor's view of a Curated conference never reaches an anonymous
 ///   visitor.** The cache holds Items, not pages, and the access check runs on
@@ -2239,7 +2197,7 @@ fn search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_edito
 /// Every account the test signs in and both conferences are deleted before it
 /// ends, and a leftover count proves it.
 #[test]
-fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
+fn a_kernel_edit_and_a_stage_move_show_at_once_and_no_view_leaks() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -2297,7 +2255,7 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         assert_saved_to_item(&pool, &saved, live.id).await;
         // The edit also bumps the item cache's generation, and the watcher
         // clears the whole kind up to 250 ms later. Let that land before the
-        // read below warms the entry the raw write is measured against.
+        // read below warms the entry the move is measured against.
         host::settle_cache_generations().await;
         let after_edit = app.get(&page, "").await;
         assert!(
@@ -2306,13 +2264,13 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
             "a kernel edit did not reach the page at once"
         );
 
-        // The publisher who will make the plugin's write, signed in first so
-        // nothing between the control below and that write touches the item.
+        // The publisher who will move the conference, signed in first so
+        // nothing between the control below and that move touches the item.
         let (publisher, _) = app.login_as_new_member(&["publisher"]).await;
 
         // A write outside the kernel and every plugin: no generation is
         // bumped, so the cached entry is still served. This is the control,
-        // made immediately before the plugin's write: the entry that write is
+        // made immediately before the move: the entry that move is
         // measured against is cached, and holds the old title.
         sqlx::query("UPDATE item SET title = 'Wombatcon Psql' WHERE id = $1")
             .bind(live.id)
@@ -2328,12 +2286,15 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
              invalidation, so the cache this test measures is not in play"
         );
 
-        // A Ritrovo plugin's raw write: the publisher unpublishes the
-        // conference to Curated on ritrovo_access's editorial screen.
-        let moved = editorial_move(app, &publisher, "live", "curated", live.id).await;
-        assert!(
-            moved.contains("Moved 1 conference(s) from live to curated."),
-            "the editorial screen did not move the conference: {moved}"
+        // The stage move: the publisher unpublishes the
+        // conference to Curated on the kernel's content list.
+        let live_stage = trovato_kernel::models::stage::LIVE_STAGE_ID.to_string();
+        let all = "/admin/content?type=conference";
+        let moved = move_on_content_list(app, &publisher, all, CURATED_STAGE, live.id).await;
+        assert_eq!(
+            stage_of(&pool, live.id).await,
+            CURATED_STAGE,
+            "the content list did not move the conference: {moved}"
         );
         // What an anonymous visitor gets for a conference that is not on Live
         // is a 404; any other answer (a 500 included) is not the refusal.
@@ -2343,20 +2304,21 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         .await
         .unwrap_or_else(|| {
             panic!(
-                "a plugin's raw write that took a conference off Live was not on \
+                "a stage move that took a conference off Live was not on \
                  the page within the kernel's settle bound: an anonymous visitor \
                  still reads it from the item cache"
             )
         });
-        eprintln!("unpublished by the plugin, off the anonymous page after {elapsed:?}");
+        eprintln!("unpublished, off the anonymous page after {elapsed:?}");
 
         // And back: the publisher publishes it again, and the anonymous page
         // has it as soon, with the title the uncached write above gave it:
-        // the plugin's write cleared the cached entry, not only the stage.
-        let moved = editorial_move(app, &publisher, "curated", "live", live.id).await;
-        assert!(
-            moved.contains("Moved 1 conference(s) from curated to live."),
-            "the editorial screen did not move the conference back: {moved}"
+        // the move cleared the cached entry, not only the stage.
+        let moved = move_on_content_list(app, &publisher, all, &live_stage, live.id).await;
+        assert_eq!(
+            stage_of(&pool, live.id).await,
+            live_stage,
+            "the content list did not move the conference back: {moved}"
         );
         let elapsed = until_page(app, &page, |r| {
             r.status == 200
@@ -2366,11 +2328,11 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         .await
         .unwrap_or_else(|| {
             panic!(
-                "a plugin's raw write that published a conference was not on the \
+                "a stage move that published a conference was not on the \
                  page within the kernel's settle bound"
             )
         });
-        eprintln!("published by the plugin, on the anonymous page after {elapsed:?}");
+        eprintln!("published, on the anonymous page after {elapsed:?}");
 
         // The editor reads the Curated conference, which caches it...
         let curated_page = format!("/item/{}", curated.id);
@@ -2422,29 +2384,6 @@ fn a_kernel_edit_and_a_plugin_s_raw_write_show_at_once_and_no_view_leaks() {
         .unwrap();
         assert_eq!(leftover, 0, "the test left rows behind");
     });
-}
-
-/// Move one conference on `ritrovo_access`'s editorial screen, as the session
-/// in `cookies`, the way the screen's own form posts: its CSRF token, `from`,
-/// the button's `to`, and the conference's id. Returns the page the move
-/// answers with, which carries the outcome.
-async fn editorial_move(
-    app: &host::App,
-    cookies: &str,
-    from: &str,
-    to: &str,
-    id: uuid::Uuid,
-) -> String {
-    let path = format!("/admin/content/ritrovo-access/editorial?stage={from}");
-    let screen = app.get(&path, cookies).await;
-    assert_eq!(screen.status, 200, "{}", screen.body);
-    let body = format!(
-        "_token={}&from={from}&to={to}&id={id}",
-        hidden(&screen.body, "_token")
-    );
-    let moved = app.post_form(&path, &body, cookies).await;
-    assert_eq!(moved.status, 200, "{}", moved.body);
-    moved.body
 }
 
 /// Read `page` anonymously every 50 ms until `done` holds, for no longer than

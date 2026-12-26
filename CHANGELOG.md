@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pin Trovato `main` `ee7e9d01` (image `nightly-ee7e9d0`) ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- **behavior change** The editorial screen is removed; "Editorial queue" opens the kernel's content list filtered to Incoming, whose "Move selected to stage" does its job; `/admin/content/ritrovo-access/editorial` is 404 ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+
 - Pin Trovato `main` `5e1efba1` (image `nightly-5e1efba`, 0.108.0); plugin pages are `MenuRoute::route` served by `tap_page`, JSON is tools ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - **behavior change** `/user/{uid}/subscriptions`, with `/subscribe`, `/unsubscribe` and `/preference` below it, moves to `/subscriptions/{uid}`; the old address is 404 ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - **behavior change** `/admin/content/editorial` moves to `/admin/content/ritrovo-access/editorial`; the old address is 404 ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))

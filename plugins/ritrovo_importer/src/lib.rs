@@ -1344,7 +1344,7 @@ fn detect_language(locales: Option<&str>) -> (String, bool) {
 /// editor has looked at it yet. An anonymous visitor sees neither, because the
 /// kernel denies an unauthenticated viewer any item on a stage whose visibility
 /// is `internal`, whatever its status. Promotion to Live is what makes it
-/// public, and that is an editor's act, on the editorial screen.
+/// public, and that is an editor's act, on the kernel's content list.
 ///
 /// A raw INSERT, and the only item write in this plugin that is. It would be
 /// `host::save_item`, which since the kernel's 0.107 line takes a stage and

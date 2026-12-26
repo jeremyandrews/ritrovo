@@ -19,8 +19,8 @@
 #
 # WHAT STANDS IN FOR THEM: `edit any content`, a kernel permission, is this
 # role's editorial signal. `ritrovo_access` treats it as equivalent to
-# `edit conferences` when it decides stage access, and the editorial screen at
-# /admin/content/ritrovo-access/editorial is gated on it. That is a deliberate, documented
+# `edit conferences` when it decides stage access, and the kernel's content
+# list, the editorial queue, opens for it. That is a deliberate, documented
 # substitution, not an accident, and it is coarser than the brief asks for:
 # `edit any content` is site-wide, so an editor can edit any item type, not
 # only a conference. With `tap_perm` dispatched, the permissions above can be
@@ -44,11 +44,10 @@
 # reaches the moderation queue only by typing the address and gets 403 on the
 # dashboard that would have linked there.
 #
-# What an editor still cannot open is `/admin/content` itself, the content list
-# and its bulk actions: those remain on `require_admin`. So the sidebar an
-# editor sees lists screens that answer 403, which is the kernel's own
-# BL-117 (the admin layout does not filter its sidebar to what the viewer may
-# open). `G-ADMIN-SCREENS-ARE-ADMIN-ONLY` is narrowed rather than closed.
+# `/admin/content`, the content list, opens for `edit any content`, and its bulk
+# action "Move selected to stage" is how an editor promotes a conference; the
+# "Editorial queue" link is that list on the Incoming stage. The workflow in
+# variable.workflow.editorial.yml decides each move.
 #
 # `translate content` is the kernel's own content translation permission,
 # declared by `trovato_content_translation` (enabled in the image by default)

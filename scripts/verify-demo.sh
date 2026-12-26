@@ -714,10 +714,12 @@ italian="$(sql "select count(*) from item where type='conference' and fields->>'
 head_ "the editorial workflow"
 
 # The brief's pipeline, checked as a visitor and as each of the three editorial
-# users. This is the part of the demo that is Ritrovo's own: the kernel has no
-# way to move an item between stages, so the screen these checks exercise is
-# served by ritrovo_access (FRICTION.md, G-NO-ITEM-STAGE-TRANSITION).
-EDITORIAL_PATH="/admin/content/ritrovo-access/editorial"
+# users. The queue is the kernel's content list, filtered to conferences changed
+# in one stage, with its bulk action "Move selected to stage"; the workflow in
+# demo/config/variable.workflow.editorial.yml says who may make which move.
+INCOMING_STAGE="0193a5a0-0000-7000-8000-000000000002"
+CURATED_STAGE="0193a5a0-0000-7000-8000-000000000003"
+EDITORIAL_PATH="/admin/content?type=conference&changed_in=$INCOMING_STAGE"
 
 # One jar per user, because a session is what carries the role.
 editor_jar="$(mktemp)"
@@ -812,12 +814,14 @@ else
     bad "a visitor's account menu offers subscriptions"
 fi
 # And the entries under /admin/content in the admin bar: ritrovo_access's
-# Editorial queue for editor_alice, who may open it, followed to 200; none for
-# viewer_carol, who may not.
+# Editorial queue for editor_alice, who may open it, followed to 200 (by the
+# check of EDITORIAL_PATH below); none for viewer_carol, who may not. The page
+# writes the address's & as an entity.
 alice_bar="$(curl -s -b "$editor_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
 carol_bar="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
-if [[ "$alice_bar" == *'href="/admin/content/ritrovo-access/editorial"'* ]] && [ "$(code_with "$editor_jar" /admin/content/ritrovo-access/editorial)" = "200" ] \
-    && [[ "$carol_bar" != *'/admin/content/ritrovo-access/editorial'* ]]; then
+queue_href="$(printf '%s' "$alice_bar" | grep -o '<a href="[^"]*"[^>]*>Editorial queue</a>' | sed 's/<a href="\([^"]*\)".*/\1/; s/&amp;/\&/g')"
+if [ "$queue_href" = "$EDITORIAL_PATH" ] && [ "$(code_with "$editor_jar" "$queue_href")" = "200" ] \
+    && [[ "$carol_bar" != *'Editorial queue'* ]]; then
     ok "editor_alice's admin bar has Editorial queue (ritrovo_access's tap_menu, parent /admin/content), and it is 200; viewer_carol's has none"
 else
     bad "the Editorial queue entry is missing from editor_alice's admin bar, does not open, or shows to viewer_carol"
@@ -826,9 +830,9 @@ fi
 # The Incoming listing: refused to a visitor, refused to a signed-in reader,
 # served to an editor.
 #
-# Anonymous is 401 and not 403 on purpose: a plugin route answers UNAUTHORIZED to
-# a caller with no session and FORBIDDEN to one that is signed in and lacks the
-# permission (crates/kernel/src/routes/plugin_api.rs:277-284). Both are checked,
+# Anonymous is 401 and not 403 on purpose: the kernel answers UNAUTHORIZED to a
+# caller with no session and FORBIDDEN to one that is signed in and lacks the
+# permission (crates/kernel/src/routes/helpers.rs:143,199). Both are checked,
 # because "refused" that cannot tell those two apart would pass while signed-in
 # readers were being let in.
 anon_code="$(code "$EDITORIAL_PATH")"
@@ -861,26 +865,31 @@ fi
 
 # Publishing is the publisher's, not the editor's.
 #
-# The button is drawn only for a viewer who may use it, and the handler re-checks
-# before it writes, so this asserts the visible half of a gate that is enforced
-# twice.
-publish_control='value="live"'
-if curl -s -b "$publisher_jar" "$BASE$EDITORIAL_PATH?stage=curated" | grep -q "$publish_control"; then
-    if curl -s -b "$editor_jar" "$BASE$EDITORIAL_PATH?stage=curated" | grep -q "$publish_control"; then
-        bad "the editor is offered Publish to Live, which is the publisher's transition"
-    else
-        ok "Publish to Live is offered to the publisher and not to the editor"
-    fi
+# "Move selected to stage" offers only the stages the viewer may move something
+# to, by the rule that then decides each move, so this asserts the visible half
+# of a gate the item service enforces.
+move_targets() {
+    curl -s -b "$1" "$BASE/admin/content?type=conference&changed_in=$CURATED_STAGE" | tr '\n' ' ' \
+        | grep -o '<select[^>]*name="stage".*' | sed 's#</select>.*##'
+}
+publisher_targets="$(move_targets "$publisher_jar")"
+editor_targets="$(move_targets "$editor_jar")"
+if [[ "$publisher_targets" != *"value=\"$LIVE_STAGE\""* ]]; then
+    bad "the publisher is not offered a move to Live on the Curated queue"
+elif [[ "$editor_targets" != *"value=\"$INCOMING_STAGE\""* ]]; then
+    bad "the editor is not offered a move back to Incoming on the Curated queue"
+elif [[ "$editor_targets" == *"value=\"$LIVE_STAGE\""* ]]; then
+    bad "the editor is offered a move to Live, which is the publisher's transition"
 else
-    bad "the publisher is not offered Publish to Live on the Curated queue"
+    ok "a move to Live is offered to the publisher and not to the editor"
 fi
 
 for stage_name in incoming curated live; do
     stage_uuid=""
     case "$stage_name" in
-        incoming) stage_uuid="0193a5a0-0000-7000-8000-000000000002" ;;
-        curated)  stage_uuid="0193a5a0-0000-7000-8000-000000000003" ;;
-        live)     stage_uuid="0193a5a0-0000-7000-8000-000000000001" ;;
+        incoming) stage_uuid="$INCOMING_STAGE" ;;
+        curated)  stage_uuid="$CURATED_STAGE" ;;
+        live)     stage_uuid="$LIVE_STAGE" ;;
     esac
     count="$(sql "select count(*) from item where type='conference' and stage_id='$stage_uuid'")"
     [ -n "$count" ] && note "conferences on $stage_name: $count"
@@ -1986,8 +1995,8 @@ fi
 
 # The translation queue: refused to a visitor, refused to a signed-in reader,
 # served to an editor. Anonymous is 401 rather than 403 for the same reason as
-# the editorial screen above: the kernel answers a plugin route's permission
-# gate with UNAUTHORIZED when there is no session at all.
+# the editorial queue above: the kernel answers UNAUTHORIZED when there is no
+# session at all.
 QUEUE_PATH="/admin/content/ritrovo-translate/translations"
 q_anon="$(code "$QUEUE_PATH")"
 q_viewer="$(code_with "$viewer_jar" "$QUEUE_PATH")"
@@ -2254,18 +2263,19 @@ fi
 
 # The addresses these pages and operations had before the kernel reserved them
 # answer 404, to the administrator too: the kernel redirects neither /admin,
-# /api nor a path with a member's id in it.
+# /api nor a path with a member's id in it. So does the editorial screen, whose
+# job the kernel's content list does.
 old_left=""
-for old in /admin/content/editorial /admin/content/conferences /admin/config/importer \
+for old in /admin/content/editorial /admin/content/ritrovo-access/editorial /admin/content/conferences /admin/config/importer \
     /admin/content/translations "/user/$viewer_uid/subscriptions" \
     "/api/v1/conferences/${noted_id:-x}" /api/v1/topics; do
     old_code="$(code_as_admin "$old")"
     [ "$old_code" = "404" ] || old_left="$old_left $old=$old_code"
 done
 if [ -z "$old_left" ]; then
-    ok "the seven addresses that moved are 404"
+    ok "the eight addresses that moved or went are 404"
 else
-    bad "addresses that moved still answer something else:$old_left"
+    bad "addresses that moved or went still answer something else:$old_left"
 fi
 
 # Search is the kernel's, Live only. A seeded Live conference is found; an

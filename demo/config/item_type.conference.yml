@@ -24,9 +24,8 @@
 #             it is ticked. While it is not, a save keeps their stored values.
 #
 #   logo      Declared, but optional. The brief makes it required on the Live
-#             stage; imports land on Live and the importer has no logos, so
-#             requiring it would fail every import. G-NO-ITEM-STAGE-TRANSITION
-#             is why imports cannot land anywhere else yet.
+#             stage. The importer has no logos and a field is required on every
+#             stage or on none, so requiring it would fail every import.
 #
 #   cardinality
 #             topics, venue_photos and speakers carry `cardinality: -1`. Each
