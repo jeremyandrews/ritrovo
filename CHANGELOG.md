@@ -4,6 +4,11 @@
 
 - Pin Trovato `main` `ee7e9d01` (image `nightly-ee7e9d0`) ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** The editorial screen is removed; "Editorial queue" opens the kernel's content list filtered to Incoming, whose "Move selected to stage" does its job; `/admin/content/ritrovo-access/editorial` is 404 ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- The demo seed moves conferences through the kernel's item service, each with a revision ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- `ritrovo_cfp` and `ritrovo_importer` read the kernel's clock instead of asking the database ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- **behavior change** `ritrovo_importer` creates conferences through the kernel's item service: author `system`, a first revision, other plugins' item taps and field checks ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- **behavior change** The editorial workflow has a Live to Incoming transition for `publish content` ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- `field_language` lists ten more languages, every one confs.tech names first ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 
 - Pin Trovato `main` `5e1efba1` (image `nightly-5e1efba`, 0.108.0); plugin pages are `MenuRoute::route` served by `tap_page`, JSON is tools ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))
 - **behavior change** `/user/{uid}/subscriptions`, with `/subscribe`, `/unsubscribe` and `/preference` below it, moves to `/subscriptions/{uid}`; the old address is 404 ([#47](https://github.com/jeremyandrews/ritrovo/pull/47))

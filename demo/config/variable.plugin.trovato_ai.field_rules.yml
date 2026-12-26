@@ -9,8 +9,8 @@
 # G-AI-FIELD-RULES-NEVER-LOAD; checked by
 # trovato_ai_reads_ritrovo_s_field_rule_through_its_plugin_variable). With no key
 # set, the call fails, the plugin logs it and the save goes through unchanged.
-# Conferences the importer writes never pass through presave: they are written
-# by raw SQL (G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE).
+# Conferences the importer writes pass through it too, and get nothing: they
+# have no description to summarise.
 key: plugin.trovato_ai.field_rules
 value:
   rules:

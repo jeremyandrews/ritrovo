@@ -362,8 +362,8 @@ the plugin logs `ai_request failed for conference.field_summary` and the save go
 through with the summary empty. A summary written by a model has not been checked
 from here, because this demo has no key.
 
-Conferences the importer writes would get no summary anyway: they never pass
-through a save (`G-BACKGROUND-ITEM-API-HAS-NO-ITEM-SERVICE`).
+Conferences the importer writes get no summary: confs.tech carries no
+description to summarise.
 
 ## With no key
 

@@ -8,8 +8,8 @@
 //!
 //! - A conference that has a language keeps one: its language is chosen, and the
 //!   kernel's "- Select -", which would post an empty value, is not offered.
-//! - A language the list does not name (the importer stores whatever the feed
-//!   says) is offered as well, so saving the form never changes a language that
+//! - A language the list does not name (one stored before the list named every
+//!   language the feed uses) is offered as well, so saving the form never changes a language that
 //!   nobody touched.
 //! - A conference with no language yet, a new one on the add form, starts on
 //!   "- Select -", which posts an empty value, so

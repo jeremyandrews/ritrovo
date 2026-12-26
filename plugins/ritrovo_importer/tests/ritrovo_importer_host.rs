@@ -110,6 +110,7 @@ async fn drain(pool: &PgPool) -> trovato_kernel::cron::QueueDrainStats {
     let redis = redis::Client::open(host::redis_url()).unwrap();
     let mut cron = CronService::new(redis, pool.clone());
     cron.set_tap_dispatcher(host::dispatcher(PLUGIN));
+    cron.set_item_service(host::background_items(pool, &host::dispatcher(PLUGIN)));
     let cron = Arc::new(cron);
 
     let mut total = trovato_kernel::cron::QueueDrainStats::default();
@@ -364,6 +365,20 @@ fn the_queue_worker_drains_the_fixture_batches_into_conferences() {
         assert_eq!(row.2["field_cfp_end_date"], "2025-12-08");
         assert_eq!(row.2["field_city"], "Portland, OR");
         assert_eq!(row.2["field_source_id"], "tokioconf-2026-04-20-portland-or");
+
+        // Every one was created through the item service: by the kernel's
+        // `system` account, on Incoming, with a first revision.
+        let created: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM item i JOIN item_revision r ON r.id = i.current_revision_id \
+             WHERE i.type = 'conference' AND i.author_id = $1 AND i.stage_id = $2::uuid \
+               AND r.log = 'Imported from confs.tech'",
+        )
+        .bind(host::background(&pool).await.id)
+        .bind(host::INCOMING_STAGE)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(created, DISTINCT_VALID_CONFERENCES);
     });
 }
 

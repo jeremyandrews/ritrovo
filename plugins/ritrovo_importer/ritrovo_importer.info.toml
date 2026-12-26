@@ -37,7 +37,11 @@ files = [
 # exactly the host interfaces named here (plus baseline WASI). Derived from
 # the compiled .wasm import section.
 [capabilities]
-host_interfaces = ["db", "http", "logging", "queue", "user-api"]
+host_interfaces = ["db", "http", "item-api", "logging", "queue", "user-api"]
+
+# New conferences are saved through the item API from the queue worker, where
+# nobody is signed in: the kernel then acts as its `system` account.
+item_background = true
 
 # `user-api` with the user directory, for one thing: the recent-comments tile
 # names each comment's author, and `users` is a table no plugin may read.

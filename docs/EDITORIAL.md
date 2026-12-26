@@ -108,11 +108,10 @@ the bootstrap uses.
 
    On the verified run: `incoming 5561`, `curated 20`, `live 75`, `legal_review 0`.
 
-   Everything the importer fetched is on **Incoming**. It gets there because the
-   importer writes its own `INSERT` through the raw-SQL host call and binds
-   `stage_id` itself. No other path can: `item-api`'s `save-item` hardcodes
-   `stage_id: None`, and a configuration set cannot name a stage for an item at
-   all (`G-CONFIG-ITEM-CANNOT-NAME-A-STAGE`), which is why the seeded conferences
+   Everything the importer fetched is on **Incoming**. The importer saves each new
+   conference through the kernel's item service and names that stage. A
+   configuration set cannot name a stage for an item
+   (`G-CONFIG-ITEM-CANNOT-NAME-A-STAGE`), which is why the seeded conferences
    in `demo/config/seed-content` are on Live whatever anyone wants.
 
    The Curated and Live counts are the demo seed: `ritrovo_access`'s `tap_cron`

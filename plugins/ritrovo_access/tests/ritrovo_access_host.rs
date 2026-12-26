@@ -1808,8 +1808,8 @@ fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
             }
         };
         assert_eq!(on_stage(CURATED_STAGE).await, 2);
-        // Each move went through the item service: it wrote a revision on the
-        // stage it moved to. Six were curated and then published, two curated.
+        // Each move went through the item service: it wrote a revision.
+        // Six were curated and then published, two curated.
         let moves: Vec<(String, i64)> = sqlx::query_as(
             "SELECT r.log, count(*) FROM item_revision r JOIN item i ON i.id = r.item_id \
              WHERE i.type = 'conference' AND r.log LIKE 'Demo seed:%' GROUP BY 1 ORDER BY 1",

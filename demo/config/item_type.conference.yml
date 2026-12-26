@@ -142,6 +142,26 @@ settings:
           label: Español (es)
         - key: pt
           label: Português (pt)
+        - key: pl
+          label: Polski (pl)
+        - key: cs
+          label: Čeština (cs)
+        - key: sk
+          label: Slovenčina (sk)
+        - key: sv
+          label: Svenska (sv)
+        - key: tr
+          label: Türkçe (tr)
+        - key: el
+          label: Ελληνικά (el)
+        - key: uk
+          label: Українська (uk)
+        - key: ru
+          label: Русский (ru)
+        - key: hy
+          label: Հայերեն (hy)
+        - key: ja
+          label: 日本語 (ja)
     - field_name: field_source_id
       field_type:
         Text:
