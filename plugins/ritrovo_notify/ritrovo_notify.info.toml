@@ -6,8 +6,8 @@ default_enabled = false
 dependencies = []
 
 # Seven of the eight taps README.md describes. The eighth, `tap_item_update`,
-# waits on the importer firing taps when it changes a conference (STATUS P9,
-# G-ITEM-API-BYPASSES-ITEM-SERVICE), and is not declared until it can run.
+# waits on the importer firing taps when it changes a conference (STATUS P9: an
+# update is still one raw statement), and is not declared until it can run.
 #
 # `tap_perm` is real as of Trovato 0.103.0, which dispatches it at boot into a
 # registry and a `plugin_permission` table that config import reads. At 0.102 it
@@ -80,13 +80,11 @@ user_directory = true
 #
 # Honest footnote: while `raw_sql = true` this list is advisory. `check_raw_sql`
 # reads only the flag and never consults the tables, so the allowlist constrains
-# only the structured `db` calls — which the SDK does not wrap, so nothing here
-# can call them. It is still the right declaration, because it is the one an
-# auditor reads. FRICTION.md, G-PLUGIN-CANNOT-READ-BACK-AN-INSERT.
+# only the structured `db` calls, which nothing here makes. It is still the
+# right declaration, because it is the one an auditor reads.
 db_tables = ["user_subscriptions", "item", "comment"]
 
-# Uses the raw-SQL host functions query-raw and execute-raw. There is no typed
-# host API a plugin can reach for any table: the SDK wraps neither `select` nor
-# `insert` nor `update` nor `delete`, though the WIT declares all four. Every
-# statement in this plugin is parameterized.
+# Uses the raw-SQL host functions query-raw and execute-raw: its statements are
+# upserts and joins the structured `db` calls do not say. Every statement in
+# this plugin is parameterized.
 raw_sql = true

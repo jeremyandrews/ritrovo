@@ -2,10 +2,9 @@
    Used by the upcoming, by-topic, by-country, by-city and this-month listings.
    Expects `row` from the enclosing {% for row in rows %} loop.
 
-   No logo. A File field stores a bare file id; an item page gets the kernel's
-   `referenced_files` to turn it into a url, a gather row gets nothing, and no
-   kernel route serves a file by id. The card used to link
-   `/file/<id>/download`, which does not exist (G-GATHER-ROWS-HAVE-NO-FILE-URLS).
+   No logo yet. A gather row carries `files`, with a url for each file the
+   viewer may read, since Trovato 6cc15cb5 (G-GATHER-ROWS-HAVE-NO-FILE-URLS,
+   fixed); the card does not draw one.
 
    Links go to `row.url`, the address the kernel gives every item gather row:
    the item's alias in the page's language when it has one, `/item/{id}`

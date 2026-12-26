@@ -20,10 +20,9 @@
 //!   route calls and reachable through no host interface. This plugin owns its
 //!   own table instead of squatting in the kernel's.
 //!   `G-FORM-TAPS-UNREACHABLE`, `G-NO-FORM-STATE-HOST-API`.
-//! - **A logo upload.** Step 2 has no file field. A plugin cannot accept a file:
-//!   there is no file host interface, and `tap_page` hands over a body string
-//!   rather than a parsed multipart request. `G-FILE-NO-HOST-API`. The review
-//!   step says so rather than leaving a reader wondering.
+//! - **A logo upload.** Not built. A plugin route takes a file since Trovato
+//!   `b1da3ab8` (`G-FILE-NO-HOST-API`, fixed), and step 2 has no field for one
+//!   yet. The review step says so rather than leaving a reader wondering.
 //! - **Topics** are collected on step 2 as a list of checkboxes, one per term
 //!   of the `topics` category, read from the kernel's tag tables. `field_topics`
 //!   is a `CategoryReference` (STATUS 29.1), so it is stored as the kernel
@@ -42,14 +41,11 @@
 //!   again, so there it is simply a visible part of the form. The rule is the
 //!   kernel's either way: with the box unticked the CFP values are not stored,
 //!   whatever was posted.
-//! - **Landing on Incoming.** Nothing in the kernel moves an item to a
-//!   non-default stage, and nothing honours the stage marked default on create.
-//!   The insert binds `stage_id` in its own SQL, which is what
-//!   `ritrovo_importer` already does and for the same reason.
-//!   `G-NO-ITEM-STAGE-TRANSITION`, `G-DEFAULT-STAGE-IGNORED-ON-CREATE`. The
-//!   cost is real: an insert that bypasses `ItemService` fires no taps
-//!   (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so this submission's dates are
-//!   checked here, by this form, rather than by `ritrovo_cfp`'s presave tap.
+//! - **Landing on Incoming.** The insert binds `stage_id` in its own SQL. The
+//!   kernel's item service creates on a stage for whoever may move items there,
+//!   and a member may not (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`). The
+//!   cost is real: a raw insert fires no item taps, so this submission's dates
+//!   are checked here, by this form, rather than by `ritrovo_cfp`'s presave tap.
 
 use trovato_sdk::host;
 use trovato_sdk::types::{ApiRequest, ApiResponse};

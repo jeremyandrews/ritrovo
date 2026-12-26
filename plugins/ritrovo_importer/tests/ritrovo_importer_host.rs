@@ -1431,10 +1431,8 @@ fn a_batch_that_cannot_be_processed_retries_then_dead_letters_with_its_reason() 
             "a dead job with no error is not a report"
         );
 
-        // The kernel's own last_error is a fixed string: a tap's Err value never
-        // crosses the ABI, only its negative length does
-        // (G-QUEUE-DEAD-LETTER-DISCARDS-THE-PLUGINS-ERROR). So the reason has to
-        // come from the plugin's own state, which is what it writes on the way out.
+        // The importer's admin screen reads the reason from the plugin's own
+        // state, per topic and year, which is what it writes on the way out.
         let reason: String =
             sqlx::query_scalar("SELECT value FROM ritrovo_state WHERE name = 'failed.rust.2026'")
                 .fetch_optional(&pool)

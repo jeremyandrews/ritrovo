@@ -50,7 +50,7 @@ use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute};
 mod dates;
 /// The language detector `ritrovo_translate` runs in `tap_item_presave`, compiled
 /// into this crate as well: a submitted conference is written by raw SQL and
-/// never reaches a presave tap (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the
+/// never reaches a presave tap (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`), so the
 /// form detects its language itself. Shared by path, as `ritrovo_importer`
 /// shares it; the plugins have no common crate.
 #[path = "../../ritrovo_translate/src/detect.rs"]

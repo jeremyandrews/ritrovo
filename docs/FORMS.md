@@ -170,26 +170,19 @@ photos. That is recorded rather than worked around: a hidden input carrying the
 JSON back would be a plugin taking responsibility for a kernel invariant, and the
 first time the two disagreed the data would be worse off than it is now.
 
-**Every value it does store is a string.** The date and the boolean go in typed
-and come back as text, because the front-end form runs none of the admin form's
-typed processing (`G-FRONTEND-ITEM-FORM-STORES-EVERY-FIELD-AS-A-STRING`).
+**A changed value keeps the stored value's shape.** Both item forms build their
+fields with one function since Trovato `5fcc2d8f`
+(`G-FRONTEND-ITEM-FORM-STORES-EVERY-FIELD-AS-A-STRING`, fixed).
 
-### Rich text: the kernel has it and an editor cannot reach it
+### Rich text: the kernel's block editor
 
 `field_description` is a `Blocks` field, which is the kernel's rich text: the
 block editor edits it, and `render_blocks` sanitizes its output through ammonia
 on the way to the page, which is what the brief's `filtered_html` asks for.
 
 `FormBuilder` renders the container the editor attaches to, `<div
-data-block-editor>`, on this form. Nothing ever attaches to it, because
-`/item/{id}/edit` builds a bare HTML document with a `<style>` block and **no
-`<script>` of any kind**. It is not the site template and it loads no assets.
-
-The editor works on the administrator's content form, which does load it — and
-which editors cannot reach, because the admin screens require the administrator
-flag whatever a role grants (`G-ADMIN-SCREENS-ARE-ADMIN-ONLY`). So on this
-kernel rich text is administrator-only in practice. New finding:
-`G-ITEM-EDIT-FORM-LOADS-NO-ASSETS`.
+data-block-editor>`, on this form, and the page loads the editor's assets since
+Trovato `81290cc` (`G-ITEM-EDIT-FORM-LOADS-NO-ASSETS`, fixed).
 
 ### Verified by
 
@@ -301,18 +294,15 @@ changes, because there is no JavaScript in it.
 
 ### What it cannot do
 
-**No avatar.** A plugin cannot accept a file. There is no file host interface,
-`tap_page` hands over a body string rather than a parsed multipart request, and
-nothing a plugin can call stores an upload or promotes it out of temporary.
-`G-FILE-NO-HOST-API`. The A7 work that renders an avatar beside a comment waits
-on the same entry.
+**No avatar.** Not built. When this form was written a plugin could not accept a
+file; since Trovato `b1da3ab8` a plugin route takes `multipart/form-data` and the
+kernel stores its files (`G-FILE-NO-HOST-API`, fixed). The avatar beside a
+comment waits on the same work.
 
-**No rich text.** The bio is plain text, rendered as escaped paragraphs. The
-kernel's `filtered_html` is an ammonia pass the kernel runs and **no host
-function exposes it to a plugin**. The two alternatives were to accept HTML and
-render it, which is a stored-XSS hole because the kernel does not sanitize a
-plugin's response body, or to ship a second sanitizer inside a WASM module. New
-finding: `G-NO-TEXT-FORMAT-HOST-API`.
+**No rich text.** The bio is plain text, rendered as escaped paragraphs. When it
+was written no host function ran the kernel's `filtered_html` for a plugin; since
+Trovato `20be6a1e` `filter_text` does (`G-NO-TEXT-FORMAT-HOST-API`, fixed). A rich
+bio is not built.
 
 **No redirect after login.** An anonymous visitor gets `401`, not the login page:
 a plugin route cannot set a response header, so nothing in this path can send a
@@ -424,9 +414,8 @@ so trying again keeps them.
 
 ### What step 2 does not ask for, and why the review says so
 
-**No logo.** A plugin cannot accept a file: there is no file host interface, and
-`tap_page` hands over a body string rather than a parsed multipart request.
-`G-FILE-NO-HOST-API`.
+**No logo.** Not built. A plugin route can take a file since Trovato `b1da3ab8`
+(`G-FILE-NO-HOST-API`, fixed); this form does not ask for one yet.
 
 The review step says so out loud, and says an editor adds it afterwards. A form
 that quietly omits something the brief promised reads as an unfinished form; one
@@ -451,20 +440,16 @@ worse than one written twice.
 
 ### Creating the conference
 
-The insert binds `stage_id` in its own SQL, the same way `ritrovo_importer` does,
-because nothing in the kernel moves an item to a non-default stage and nothing
-honours the stage marked default on create (`G-NO-ITEM-STAGE-TRANSITION`,
-`G-DEFAULT-STAGE-IGNORED-ON-CREATE`).
+The insert binds `stage_id` in its own SQL. The kernel's item service can create
+a conference on a stage, and `ritrovo_importer` uses it, but it runs a member's
+save as that member, and a member may neither create conferences nor move them
+between stages (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`).
 
-That has a cost worth naming: an insert that bypasses `ItemService` **fires no
-taps** (`G-ITEM-API-BYPASSES-ITEM-SERVICE`). It is why this form validates the
-dates itself rather than leaving them to `ritrovo_cfp`.
+That has a cost worth naming: a raw insert **fires no item taps**. It is why this
+form validates the dates itself rather than leaving them to `ritrovo_cfp`.
 
-The id is generated by the plugin rather than the database, which also was not a
-choice: `query_raw` refuses anything that is not read-only, so
-`INSERT … RETURNING` is rejected, and `execute_raw` returns a row count. The WIT
-declares a structured `db.insert` that does return the row and the SDK does not
-wrap it. New finding: `G-PLUGIN-CANNOT-READ-BACK-AN-INSERT`.
+The id is generated by the plugin rather than the database, because `execute_raw`
+returns a row count.
 
 ### The confirmation states the moderation expectation
 
@@ -611,16 +596,16 @@ Named so that their absence is a decision on the record rather than an oversight
 | The brief asks for | Why it is not here |
 | :- | :- |
 | `tap_form_alter` altering the edit form | `G-FORM-TAPS-UNREACHABLE` |
-| A logo on the submission form | `G-FILE-NO-HOST-API` |
+| A logo on the submission form | not built; the kernel takes files for a plugin since `b1da3ab8` |
 | Form state owned by the kernel | `G-NO-FORM-STATE-HOST-API` |
-| Avatar upload | `G-FILE-NO-HOST-API` |
-| Bio with a WYSIWYG | `G-NO-TEXT-FORMAT-HOST-API` |
+| Avatar upload | not built, for the same reason |
+| Bio with a WYSIWYG | not built; `filter_text` exists since `20be6a1e` |
 | A validation error shown on save | `G-PRESAVE-CANNOT-REFUSE` |
 | Redirect to login for anonymous | `G-PLUGIN-ROUTE-NO-HEADERS` |
-| A submitted conference firing taps | `G-ITEM-API-BYPASSES-ITEM-SERVICE` |
+| A submitted conference firing taps | `G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE` |
 | An AJAX subscribe toggle | STATUS 37.3, not built |
 | A notification-preference field on the profile | `G-USER-PROFILE-NOT-EXTENSIBLE`; the preference is on the subscriptions page instead (section 6) |
-| An avatar beside a comment | `G-FILE-NO-HOST-API`; the profile A6 built has a bio and no avatar |
+| An avatar beside a comment | not built; the profile A6 built has a bio and no avatar |
 
 ---
 

@@ -16,16 +16,13 @@
 //! # What is here and what is not
 //!
 //! - **Bio.** Here. Plain text in, paragraphs out, escaped
-//!   ([`crate::web::paragraphs`]). Not rich text: the kernel's `filtered_html`
-//!   format is an ammonia pass the kernel runs, and no host function exposes it
-//!   to a plugin, so accepting HTML would mean shipping a sanitizer inside a
-//!   WASM module. FRICTION.md, G-NO-TEXT-FORMAT-HOST-API.
-//! - **Avatar.** Not here, and not for want of trying. A plugin cannot accept a
-//!   file: there is no host interface for one, `tap_page` hands over a body
-//!   string rather than a parsed multipart request, and nothing a plugin can
-//!   call stores an upload or promotes it out of temporary. FRICTION.md,
-//!   G-FILE-NO-HOST-API. The A7 work that renders an avatar beside a comment
-//!   waits on the same entry.
+//!   ([`crate::web::paragraphs`]). Rich text is not built: no host function
+//!   ran the kernel's `filtered_html` for a plugin when this was written, and
+//!   `filter_text` does since Trovato `20be6a1e` (FRICTION.md,
+//!   G-NO-TEXT-FORMAT-HOST-API, fixed).
+//! - **Avatar.** Not built. A plugin could not accept a file when this was
+//!   written; since Trovato `b1da3ab8` a plugin route takes a multipart form
+//!   and the kernel stores its files (FRICTION.md, G-FILE-NO-HOST-API, fixed).
 
 use trovato_sdk::host;
 use trovato_sdk::types::{ApiRequest, ApiResponse};

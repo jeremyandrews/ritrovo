@@ -234,7 +234,7 @@ the end of the findings: `G-IMAGE-LACKS-THE-SEMANTIC-PLUGIN` (Medium),
 `G-KERNEL-PAGES-NEED-A-BLOCK-A-THEME-MAY-LACK` (Medium).
 
 **A42, 2026-12-26, Trovato `main` at `ee7e9d01`.** The pin moved from `5e1efba1`,
-and every open entry was read against the new source. 33 are **FIXED at main
+and every open entry was read against the new source. 34 are **FIXED at main
 ee7e9d01**, each marked in place with the kernel file and line, and with whether a
 test here shows it or the source was read. The workarounds for
 `G-NO-ITEM-STAGE-TRANSITION`, `G-ITEM-API-BYPASSES-ITEM-SERVICE`,
@@ -1139,7 +1139,9 @@ Autocomplete for record references exists (`GET /api/v1/items/autocomplete`,
 **Recommendation.** Permission-gate the AJAX route, give handlers services, and add a
 declarative visible-when to field definitions.
 
-### G-TUTORIAL-CONFIG-SET-DEFECTS: **[Low, NEW]** the tutorial config set that stands in for Ritrovo's model has four defects the running demo shows
+### G-TUTORIAL-CONFIG-SET-DEFECTS: **[FIXED at main ee7e9d01]** the tutorial config set that stands in for Ritrovo's model has four defects the running demo shows
+
+**Fixed at Trovato `main` `ee7e9d01` (`f3daf40c`; read from the source, A42).** The kernel no longer ships `docs/tutorial/config`; Ritrovo's own set in `demo/config` is the only one. What follows is the entry as written.
 
 The set lives at `docs/tutorial/config/` and ships in the image (`Dockerfile:72`).
 

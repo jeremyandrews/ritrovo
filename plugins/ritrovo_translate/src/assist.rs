@@ -10,9 +10,9 @@
 //!
 //! A draft is not a translation. Nothing renders it; the queue page shows it to
 //! an editor beside the link to the kernel's translate screen, and the editor
-//! saves the reviewed text there. No host call writes `item_translation`, so a
-//! plugin cannot save even a reviewed draft itself; that is the residual of
-//! `G-TRANSLATION-NO-WRITE-PATH`.
+//! saves the reviewed text there. A plugin can save a translation since Trovato
+//! `4afdcd1b` (`G-TRANSLATION-NO-WRITE-PATH`, fixed); this one does not, because
+//! a model's draft is an editor's to accept.
 //!
 //! The provider sits behind [`Translator`], so the tests drive the whole
 //! drafting path with a mock and no model is ever called from a test.

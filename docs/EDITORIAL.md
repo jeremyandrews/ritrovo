@@ -377,9 +377,8 @@ Two things follow that are worth stating plainly.
   access control.
 
 The server-side half of `/search` is a different engine — Postgres full-text,
-filtered by the session's stage — and the client hides its results as soon as
-`scolta.js` loads. That split, and what it does when the index is missing, is
-`G-SEARCH-PAGE-BLANK-WITHOUT-INDEX`.
+filtered by the session's stage. The page runs Pagefind when its index is
+published and the server's search when it is not (Trovato `5a2bcd0f`).
 
 ---
 

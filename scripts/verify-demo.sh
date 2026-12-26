@@ -470,8 +470,8 @@ menu_links() {
         | sed 's/<a href="\([^"]*\)"[^>]*>\([^<]*\)<\/a>/\1	\2/; s/&#x2F;/\//g'
 }
 # `user` is the account menu Ritrovo's page.html writes (Login and Register for a
-# visitor), because the kernel renders no config menu but main and footer
-# (G-ONLY-MAIN-AND-FOOTER-MENUS-RENDER); demo/config names none of its links.
+# visitor), because a config menu link cannot say it is for visitors only;
+# demo/config names none of its links.
 for menu in main:site-nav user:user-nav footer:footer-nav; do
     menu_name="${menu%%:*}"
     nav_class="${menu#*:}"
@@ -1160,7 +1160,7 @@ head_ "search and the cache, by stage"
 # from the session, which only an administrator can change. So an anonymous
 # visitor must never find an Incoming or a Curated conference by its own title,
 # in either index. The editor half, an editor finding the stages they may read,
-# does not exist in the kernel (G-STAGE-SWITCH-IS-ADMIN-ONLY); the host test
+# is the host test's:
 # search_returns_live_to_everyone_and_another_stage_only_to_an_administrator_on_it
 # covers both halves against the kernel's route.
 for stage_pair in incoming:0193a5a0-0000-7000-8000-000000000002 curated:0193a5a0-0000-7000-8000-000000000003; do
@@ -1401,10 +1401,9 @@ else
 fi
 
 # A member's description is text, and the page an editor opens to review it
-# prints it as text. The form stores it as a string, render_blocks hands a string
-# back unsanitized (FRICTION.md, G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED), and
-# the conference template used to mark that output safe, so this markup rendered
-# live for the editor. The template now escapes a string description.
+# prints it as text. The form stores it as a string, and the conference template
+# escapes a string description. It once went through render_blocks and rendered
+# live (FRICTION.md, G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED, fixed).
 submitted_id="$(sql "select id from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
 submitted_page="$(curl -s -b "$editor_jar" "$BASE/item/$submitted_id")"
 if printf '%s' "$submitted_page" | grep -q '<b id="verify-escape">'; then
@@ -1961,26 +1960,30 @@ else
     fi
 fi
 
-# The listing pages under /it/. /it/argomenti renders lang="en" and that is the
-# kernel's: its alias points at /topics, a handler that never reads the request
-# language (FRICTION.md, G-TOPICS-PAGE-IGNORES-LANGUAGE). Reported, not asserted.
+# The listing pages under /it/ are in Italian, the topics page included: until
+# Trovato caef9bf1 it ignored the request language (FRICTION.md,
+# G-TOPICS-PAGE-IGNORES-LANGUAGE, fixed), and this only reported it.
 for path in /it/relatori /it/argomenti; do
-    note "$path renders lang=\"$(html_lang "$(curl -s "$BASE$path")")\""
+    listing_lang="$(html_lang "$(curl -s "$BASE$path")")"
+    if [ "$listing_lang" = "it" ]; then
+        ok "$path renders lang=\"it\""
+    else
+        bad "$path renders lang=\"$listing_lang\", expected it"
+    fi
 done
 
-# A translated conference on the /it/ listing: the gather overlays the title but
-# merges the fields with the original winning, so the card's description stays in
-# the original language (FRICTION.md, G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS).
-# Reported, not asserted: the fix is the kernel's, and which seeded conference is
-# still upcoming changes with the date.
+# A translated conference on the /it/ listing shows its Italian description. Until
+# Trovato d785e91f the original's fields won (FRICTION.md,
+# G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS, fixed). Which seeded conference is
+# still upcoming changes with the date, so one off the first page is a note.
 it_listing="$(curl -s "$BASE/it/conferenze")"
 listed_tr="$(sql_text "select t.item_id || '|' || left(t.fields->'field_description'->0->'data'->>'text', 40) || '|' || left(i.fields->'field_description'->0->'data'->>'text', 40) from item_translation t join item i on i.id = t.item_id where t.language = 'it' and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') order by i.fields->>'field_start_date' limit 1")"
 if [ -n "$listed_tr" ]; then
     lt_id="${listed_tr%%|*}"; lt_rest="${listed_tr#*|}"; lt_it="${lt_rest%%|*}"; lt_en="${lt_rest#*|}"
     if printf '%s' "$it_listing" | grep -qF "$lt_it"; then
-        note "/it/conferenze shows the Italian description of $lt_id"
+        ok "/it/conferenze shows the Italian description of $lt_id"
     elif printf '%s' "$it_listing" | grep -qF "$lt_en"; then
-        note "/it/conferenze shows the ORIGINAL description of translated $lt_id (G-GATHER-TRANSLATION-MERGE-IS-BACKWARDS)"
+        bad "/it/conferenze shows the ORIGINAL description of translated $lt_id"
     else
         note "translated $lt_id is not on the first page of /it/conferenze"
     fi
@@ -2005,10 +2008,9 @@ fi
 # there, see it render under the prefix and leave the queue, then delete it
 # through the kernel's own delete route so the demo is left as it was found.
 queue_page="$(curl -s -b "$editor_jar" "$BASE$QUEUE_PATH")"
-# In the admin layout, not served bare. The kernel cannot render a plugin page
-# under /admin into its own admin template (FRICTION.md,
-# G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED); a path template in this
-# repository supplies the one missing variable.
+# In the admin layout, not served bare: the kernel wraps a plugin page under
+# /admin in its own admin template (FRICTION.md,
+# G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED, fixed).
 # The admin shell's content region is `admin-main` since Trovato 10c407d (B199);
 # it was `admin-content`.
 if printf '%s' "$queue_page" | grep -q 'class="admin-main"'; then

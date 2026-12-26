@@ -16,10 +16,10 @@
 use std::collections::HashMap;
 
 /// The language detector `ritrovo_translate` uses in `tap_item_presave`, the
-/// same file compiled into this crate too. Imported conferences never reach a
-/// presave tap, because this plugin writes `item` by raw SQL
-/// (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so the importer runs the detector
-/// itself. Included by path rather than shared as a crate: the plugins share no
+/// same file compiled into this crate too. A presave tap can fill in a field but
+/// not choose the item's own `language`, which a create states and which comes
+/// from the detected one, and an update is one raw statement that fires no tap,
+/// so the importer runs the detector itself. Included by path rather than shared as a crate: the plugins share no
 /// library, and the plugin builder stages `plugins/` whole, so the path holds
 /// in the demo build as it does here.
 #[path = "../../ritrovo_translate/src/detect.rs"]
@@ -122,13 +122,10 @@ const STATE_TOPIC_TERM_PREFIX: &str = "topic_term";
 
 /// Prefix for recorded batch failures: `"failed.{topic}.{year}"`.
 ///
-/// The kernel's dead-letter row keeps `last_error = "tap_queue_worker failed
-/// (trap or error result)"` and nothing else: a tap's Err value never crosses
-/// the ABI, only its negative length does, so the reason a batch failed is not
-/// recoverable from the queue (G-QUEUE-DEAD-LETTER-DISCARDS-THE-PLUGINS-ERROR).
-/// The importer therefore writes the reason down on its own side before it
-/// returns Err, which is what makes "logged and skipped, not silently dropped"
-/// true rather than aspirational. The importer's admin screen reads these back.
+/// The kernel's dead-letter row keeps the worker's reason too, since Trovato
+/// `2f9b5d8e`. The importer's own record is per topic and year and is what its
+/// admin screen reads back, so it stays: written before returning Err, which is
+/// what makes "logged and skipped, not silently dropped" true.
 const STATE_FAILED_PREFIX: &str = "failed";
 
 /// Maximum number of conferences per queue payload.

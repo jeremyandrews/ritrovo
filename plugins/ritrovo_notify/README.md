@@ -16,7 +16,7 @@ waits on the importer firing taps (STATUS P9).
 | `tap_comment_insert` | **built (37.6)** | A published comment on a Live conference queues one notice per subscriber, the commenter excepted. |
 | `tap_queue_info` + `tap_queue_worker` | **built (P11)** | `ritrovo_notifications`, concurrency 1. The worker re-checks the comment and conference are still readable and the member still subscribed, then mails the notice now ("each comment", the default) or stores it in `pending_notifications` ("daily digest"). A read, store or send that fails for a reason that may pass is an error, so the kernel retries the job with a backoff and dead-letters it after its last attempt; a failed preference read is never taken for "each comment". |
 | `tap_cron` | **built (P12)** | Once per UTC day per digest member: the notices stored before today, in one mail, then deleted. Idempotent across overlapping runs (below). |
-| `tap_item_update` | **not declared** | Notices when the importer changes a conference. A plugin's item write fires no taps (`G-ITEM-API-BYPASSES-ITEM-SERVICE`), so nothing would call it; STATUS P9. |
+| `tap_item_update` | **not declared** | Notices when the importer changes a conference. The importer updates a conference with one raw statement, which fires no taps, so nothing would call it; STATUS P9. |
 
 **Nothing is declared that has nothing behind it.** That is the rule this
 plugin was emptied for at 0.102. `administer notifications` is not declared: it
@@ -108,8 +108,7 @@ at most 200 digests; the rest go on the next run.
   `each`.
 - `ritrovo_notify_digest_sent` (migration 002): the per-day claim above.
 
-`db_tables` is advisory while `raw_sql = true`
-(`G-PLUGIN-CANNOT-READ-BACK-AN-INSERT`); it is still the declaration an auditor
+`db_tables` is advisory while `raw_sql = true`; it is still the declaration an auditor
 reads.
 
 ## Done means

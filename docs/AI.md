@@ -314,11 +314,12 @@ Then:
    starts, keeps no embeddings, and the page lists nothing.
 2. Each page view with a `q` embeds `q` once, with the embedding provider, and
    asks pgvector for the nearest items.
-3. The items' own embeddings are `trovato_semantic`'s work. The importer writes
-   conferences by raw SQL, so no save queues one, but the plugin's cron looks at
-   a page of items each run and queues those it has never seen. **So with
-   `RITROVO_OPENAI_API_KEY` set and the provider switched on, every Live item is
-   embedded without anybody asking.** The plugin's screen, **Semantic search**
+3. The items' own embeddings are `trovato_semantic`'s work. The importer
+   creates conferences through the kernel's item service, so each one queues an
+   embedding as it arrives, on Incoming and before an editor has seen it (since A42;
+   until then only Live items were sent, by the plugin's cron). **So with
+   `RITROVO_OPENAI_API_KEY` set and the provider switched on, every imported
+   conference and every Live item is embedded without anybody asking.** The plugin's screen, **Semantic search**
    under the search settings, counts what is pending, indexed and failed. Its
    button for queueing the rest is broken at the pinned kernel
    (`G-SEMANTIC-SCREEN-502`). Items the plugin looked at before the provider was
@@ -332,9 +333,9 @@ Then:
    (`/admin/embed/backfill` and `/admin/embed/status` are gone from the kernel.)
 
 What leaves the site, and what it costs:
-- **Every Live item is sent, and any item that is saved.** Cron's sweep
-  took the demo's 32 Live items and none of the thousands on Incoming
-  (2026-12-26). Each goes with every text field it has, editors' notes included (`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG`).
+- **Every item that is saved is sent, whatever its stage, and every Live item.** An
+  import from empty queued all of the demo's 5,698 items, 5,665 of them conferences on
+  Incoming (2026-12-26). Each goes with every text field it has, editors' notes included (`G-EMBEDDINGS-BYPASS-BUDGETS-AND-THE-USAGE-LOG`).
 - **Embedding everything is cheap.** Measured with the kernel's old backfill: On the demo, 5,698 items (every stage, 5,635 of them Incoming) came to 2.48 million characters, at most about 620,000 tokens: under 0.013 USD. Cron took about 40 minutes to work through the queue.
 - **A query costs almost nothing:** a few tokens, about two millionths of a dollar.
 - **It is metered since Trovato `main` `5e1efba1`:** every embedding call is held to

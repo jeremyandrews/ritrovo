@@ -120,7 +120,7 @@ What each address renders, re-checked on 0.103.0:
 |---|---|---|
 | `/it/conferenze` | `it` | the upcoming gather, Italian page |
 | `/it/relatori` | `it` | the speakers gather, Italian page |
-| `/it/argomenti` | `en` | the topics page ignores the request language (`G-TOPICS-PAGE-IGNORES-LANGUAGE`) |
+| `/it/argomenti` | `it` | the topics page, Italian page |
 | `/it/item/{id}` of a translated conference | `it` | the kernel's translation overlay |
 
 The seed's own conferences carry two aliases each, `/conferences/<slug>` in

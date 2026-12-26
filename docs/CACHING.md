@@ -75,7 +75,7 @@ when they write. Edit a Live conference's title as `admin` and reload its page:
 the new title is there on the first request.
 
 **So is an importer update, since Trovato `1dc0467` (A12c).** `ritrovo_importer`
-writes conferences with raw SQL through `host::execute_raw`, and so do
+updates conferences with raw SQL through `host::execute_raw`, and so do
 `ritrovo_forms`' submission form and `ritrovo_importer`'s search text and tiles. That host call now bumps the cache
 generation of every cache holding rows of a table the statement names
 (`crates/kernel/src/host/db.rs:306`; `item` is the item cache,
@@ -130,11 +130,11 @@ a request slower than the configured threshold.
 curl -sI "$BASE/conferences" | grep -i server-timing
 ```
 
-The header carries one number: no query count, no cache hits, no breakdown.
-Per-query timing "would require wrapping the `PgPool` and is not done"
-(`crates/kernel/src/middleware/query_profiler.rs:47-50`). Nothing called Gander
-exists. The brief's "cache walkthrough demonstrated via Gander profiling" has no
-profiler to run, and `G-NO-REQUEST-PROFILER` stays open.
+A visitor's header carries one number. An administrator's also counts queries,
+cache gets, misses and sets, plugin calls and renders, with the time each took
+(`crates/kernel/src/middleware/query_profiler.rs:101-129`; `SERVER_TIMING` says who
+sees it, and the default is `admin`). Nothing is called Gander, but this is the
+profiler the brief's cache walkthrough asks for (`G-NO-REQUEST-PROFILER`, fixed).
 
 The cache layer does log at debug level. Restart the demo with
 

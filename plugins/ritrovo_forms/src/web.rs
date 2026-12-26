@@ -115,12 +115,10 @@ pub fn escape(text: &str) -> String {
 
 /// Render plain text as paragraphs, escaped.
 ///
-/// This is what Ritrovo has instead of rich text, and the reason is a kernel
-/// gap rather than a preference: the kernel's `filtered_html` format runs a
-/// stored string through ammonia on the way to the page, and **no host function
-/// exposes that filter to a plugin**. A plugin that accepted HTML would have to
-/// carry its own sanitizer, which is neither small nor Ritrovo's to own, so it
-/// accepts text and renders it. See FRICTION.md, G-NO-TEXT-FORMAT-HOST-API.
+/// This is what Ritrovo has instead of rich text. It was written when no host
+/// function ran the kernel's `filtered_html` for a plugin; `filter_text` does
+/// since Trovato `20be6a1e` (FRICTION.md, G-NO-TEXT-FORMAT-HOST-API, fixed), and
+/// rich text here is not built.
 ///
 /// A blank line starts a paragraph; a single newline is a line break. Nothing
 /// else is markup, and everything is escaped first, so there is no input to this

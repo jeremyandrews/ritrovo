@@ -50,7 +50,9 @@ export SITE_URL="${SITE_URL:-http://localhost:${SERVE_PORT}}"
 # container nor the host can reach. On the published port, the cron poker (which
 # waits only for /health) ran cron against them before demo/config was imported,
 # and cron cached the default search settings, AI stages on, for 300 seconds
-# past the import (FRICTION.md, G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED).
+# past the import. An import drops that cache now (FRICTION.md,
+# G-CONFIG-IMPORT-LEAVES-SEARCH-SETTINGS-CACHED, fixed); the port stays private
+# so that nobody is served, and no cron runs, before the site is configured.
 # PORT goes back to SERVE_PORT just before the final `exec ./trovato serve`,
 # after every import. Checked by demo/checks/tests/bootstrap_port.rs.
 BOOTSTRAP_PORT=3099
@@ -71,11 +73,9 @@ RITROVO_PLUGINS="ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritro
 # automatically at first start, but they declare default_enabled = false, so a
 # stock kernel comes up without them.
 #
-#   trovato_search  builds the Pagefind index. Without it /search is blank in a
-#                   browser: the page always loads scolta.js, which imports
-#                   /static/pagefind/pagefind.js, and when that 404s the script
-#                   clears the results the server had already rendered
-#                   (G-SEARCH-PAGE-BLANK-WITHOUT-INDEX). The plugin's tap_cron
+#   trovato_search  builds the Pagefind index. Without it /search answers from
+#                   the server's search alone, which is not the search this demo
+#                   is about. The plugin's tap_cron
 #                   compares the newest published item against last_indexed_at and
 #                   asks for a rebuild when content has moved on, and the rebuild
 #                   runs later in that same cron cycle — so enabling it here is the
