@@ -232,6 +232,7 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
                 "migrations/003_remove_conferences_alias.sql",
                 "migrations/004_restore_blanked_source_ids.sql",
                 "migrations/005_backfill_has_cfp.sql",
+                "migrations/006_drop_mirrored_titles.sql",
             ]
         );
         assert_eq!(host::applied_migrations(&pool, PLUGIN).await, first);
@@ -983,19 +984,17 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
 // What search reads
 // ===========================================================================
 
-/// `tap_cron` writes the two values the kernel's indexers cannot derive: the
-/// title, mirrored into `fields.title` because the Pagefind export reads fields
-/// and leaves the title column out of the indexed body
-/// (G-PAGEFIND-INDEX-OMITS-TITLES), and `field_topic_names`, the labels of the
-/// conference's topics and their ancestors, because the tag uuids in
-/// `field_topics` are not words (G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS).
+/// `tap_cron` writes the one value the kernel's indexers cannot derive:
+/// `field_topic_names`, the labels of the conference's topics and their
+/// ancestors, because the tag uuids in `field_topics` are not words
+/// (G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS).
 ///
 /// Driven through the real dispatcher against the kernel's real search trigger
 /// and the demo's real `search_field_config`, so the weights asserted are the
 /// ones a search ranks by: title A, topics C. The second call is the guard that
 /// makes running it every minute cheap: nothing to rewrite.
 #[test]
-fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() {
+fn cron_writes_the_topic_labels_search_reads_at_the_brief_s_weights() {
     serial(async {
         let pool = host::fresh_pool().await;
         clean_install(&pool).await;
@@ -1025,10 +1024,19 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
         };
 
         let first = cron(host::now()).await;
-        let mirrored = first["search_text"]["titles_mirrored"].as_i64().unwrap();
-        assert!(
-            mirrored >= DISTINCT_VALID_CONFERENCES,
-            "the first cron call should mirror every imported title: {first}"
+        let written = first["search_text"]["topic_names_written"]
+            .as_i64()
+            .unwrap();
+        let tagged = count(
+            &pool,
+            "SELECT count(*) FROM item WHERE type = 'conference' \
+             AND jsonb_array_length(fields->'field_topics') > 0",
+        )
+        .await;
+        assert!(tagged > 0, "the fixtures tag no conference");
+        assert_eq!(
+            written, tagged,
+            "the first cron call should write every tagged conference's labels: {first}"
         );
 
         let (title, names, weighted): (Option<String>, Option<String>, bool) = sqlx::query_as(
@@ -1040,7 +1048,7 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(title.as_deref(), Some("RustConf"));
+        assert_eq!(title, None, "a copy of the title is in fields");
         let names = names.expect("RustConf has topics, so it has topic names");
         for want in ["Rust", "Systems", "Languages"] {
             assert!(
@@ -1056,7 +1064,7 @@ fn cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights() 
         let second = cron(host::now()).await;
         assert_eq!(
             second["search_text"],
-            serde_json::json!({"titles_mirrored": 0, "topic_names_written": 0}),
+            serde_json::json!({"topic_names_written": 0}),
             "a second call rewrote rows that were already right: {second}"
         );
     });

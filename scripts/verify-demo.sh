@@ -244,10 +244,7 @@ fi
 
 # What a visitor's browser gets back. The page hands the query to Pagefind, so
 # the question is what Pagefind answers, asked through the same pagefind.js the
-# page loads (scripts/pagefind-query.mjs). Before A9 the fragment check above
-# passed while every title search in Chrome said "No results found": the
-# kernel's export leaves titles out of the indexed body
-# (G-PAGEFIND-INDEX-OMITS-TITLES), which ritrovo_importer now covers.
+# page loads (scripts/pagefind-query.mjs).
 #
 # A conference by its title and a speaker by name, both seeded so the answer is
 # fixed. Needs Node; without it the checks above are all there is.

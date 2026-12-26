@@ -225,12 +225,6 @@ at once, on the kernel's default 300-second cache lifetime.
    `edit conferences`. Until A42 the plugin accepted `edit any content` in its
    place (`FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`).
 
-5. **Do not save the permission grid.** Saving `/admin/people/permissions`
-   rebuilds every role's permissions from the checkboxes it rendered, and it
-   renders kernel permissions only, so a save revokes every plugin permission
-   from every role — including the three comment permissions the demo depends on.
-   `G-PERM-GRID-SAVE-REVOKES-PLUGIN-GRANTS`.
-
 ---
 
 ## Walkthrough 3: bulk publish

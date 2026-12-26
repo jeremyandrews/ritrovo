@@ -154,7 +154,8 @@ jobs:
           for test in \
             the_queue_worker_drains_the_fixture_batches_into_conferences \
             replaying_the_import_adds_no_conference_and_no_duplicate \
-            cron_writes_the_title_and_topic_labels_search_reads_at_the_brief_s_weights \
+            cron_writes_the_topic_labels_search_reads_at_the_brief_s_weights \
+            both_search_indexes_read_the_title_column_at_the_brief_s_weight \
             the_admin_screens_are_401_anonymous_and_200_html_for_an_administrator \
             incoming_and_curated_conferences_are_gated_by_permission \
             search_returns_live_to_visitors_and_members_and_an_editor_s_stage_to_an_editor_on_it \

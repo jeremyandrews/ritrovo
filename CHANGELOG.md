@@ -8,6 +8,7 @@
 - `ritrovo_cfp` and `ritrovo_importer` read the kernel's clock instead of asking the database ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** `ritrovo_importer` creates conferences through the kernel's item service: author `system`, a first revision, other plugins' item taps and field checks ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** `ritrovo_access` asks for `edit conferences`, now granted to the editor and publisher roles; `edit any content` alone no longer opens or edits a conference ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
+- Search indexes titles from the kernel's own column; `ritrovo_importer` no longer copies them into `fields.title`, and migration 006 removes the copies ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** The editorial workflow has a Live to Incoming transition for `publish content` ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - `field_language` lists ten more languages, every one confs.tech names first ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 

@@ -96,11 +96,10 @@ main and footer menus render.
 ## `search_field_config.*.yml` — the brief's weights
 
 Title A, description B, city C, topics C (and country C, which the brief does
-not list). Two of those read values `ritrovo_importer` writes for search on
-every cron call, because the kernel cannot derive them: `title` (the Pagefind
-export reads only `fields`, `G-PAGEFIND-INDEX-OMITS-TITLES`) and
-`field_topic_names` (tag uuids are not words,
-`G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS`).
+not list). The title has no file: both of the kernel's
+indexes weight it A themselves. The topics are `field_topic_names`, which
+`ritrovo_importer` writes for search on every cron call, because the kernel cannot
+make words of tag uuids (`G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS`).
 
 ## `url_alias.*.yml` — the Italian listing paths
 

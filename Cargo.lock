@@ -4963,7 +4963,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_access"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5041,7 +5041,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_importer"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "argon2",
  "axum",
