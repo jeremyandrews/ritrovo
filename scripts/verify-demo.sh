@@ -135,7 +135,7 @@ head_ "the importer's admin screens"
 curl -s -c "$JAR" -o /dev/null -X POST "$BASE/user/login/json" \
     -H 'Content-Type: application/json' \
     -d "{\"username\":$(json_string "$DEMO_ADMIN_USER"),\"password\":$(json_string "$DEMO_ADMIN_PASSWORD")}"
-for path in /admin/content/conferences /admin/config/importer; do
+for path in /admin/content/ritrovo-importer/conferences /admin/config/ritrovo-importer; do
     anon="$(code "$path")"
     admin="$(code_as_admin "$path")"
     if [ "$anon" = "401" ] && [ "$admin" = "200" ]; then
@@ -608,7 +608,7 @@ fi
 # The admin bar: the importer's two screens arrive through tap_menu as root
 # entries and are shown to whoever may open them, and to nobody else.
 admin_nav="$(printf '%s' "$front_admin" | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
-if [[ "$admin_nav" == *'href="/admin/content/conferences"'* ]] && [[ "$admin_nav" == *'href="/admin/config/importer"'* ]] \
+if [[ "$admin_nav" == *'href="/admin/content/ritrovo-importer/conferences"'* ]] && [[ "$admin_nav" == *'href="/admin/config/ritrovo-importer"'* ]] \
     && [[ "$admin_nav" != *':id'* ]] && [[ "$front_page" != *'admin-nav'* ]]; then
     ok "the admin menu carries the importer's tap_menu entries for an administrator, and is absent for a visitor"
 else
@@ -697,7 +697,7 @@ head_ "the editorial workflow"
 # users. This is the part of the demo that is Ritrovo's own: the kernel has no
 # way to move an item between stages, so the screen these checks exercise is
 # served by ritrovo_access (FRICTION.md, G-NO-ITEM-STAGE-TRANSITION).
-EDITORIAL_PATH="/admin/content/editorial"
+EDITORIAL_PATH="/admin/content/ritrovo-access/editorial"
 
 # One jar per user, because a session is what carries the role.
 editor_jar="$(mktemp)"
@@ -776,7 +776,7 @@ carol_menu_uid="$(sql "SELECT id FROM users WHERE name = 'viewer_carol'")"
 carol_nav="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
 carol_subs_link="$(printf '%s' "$carol_nav" | grep -o '<a href="[^"]*"[^>]*>Your subscriptions</a>' | sed 's/<a href="\([^"]*\)".*/\1/')"
 anon_nav="$(curl -s "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="user-nav"[^>]*>.*' | sed 's#</nav>.*##')"
-if [ -n "$carol_menu_uid" ] && [ "$carol_subs_link" = "/user/$carol_menu_uid/subscriptions" ]; then
+if [ -n "$carol_menu_uid" ] && [ "$carol_subs_link" = "/subscriptions/$carol_menu_uid" ]; then
     carol_subs_code="$(code_with "$viewer_jar" "$carol_subs_link")"
     if [ "$carol_subs_code" = "200" ]; then
         ok "viewer_carol's account menu has Your subscriptions -> $carol_subs_link (ritrovo_notify's tap_menu, parent /user, {uid} resolved), and it is 200"
@@ -796,8 +796,8 @@ fi
 # viewer_carol, who may not.
 alice_bar="$(curl -s -b "$editor_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
 carol_bar="$(curl -s -b "$viewer_jar" "$BASE/conferences" | tr '\n' ' ' | grep -o '<nav class="container admin-nav"[^>]*>.*' | sed 's#</nav>.*##; s/&#x2F;/\//g')"
-if [[ "$alice_bar" == *'href="/admin/content/editorial"'* ]] && [ "$(code_with "$editor_jar" /admin/content/editorial)" = "200" ] \
-    && [[ "$carol_bar" != *'/admin/content/editorial'* ]]; then
+if [[ "$alice_bar" == *'href="/admin/content/ritrovo-access/editorial"'* ]] && [ "$(code_with "$editor_jar" /admin/content/ritrovo-access/editorial)" = "200" ] \
+    && [[ "$carol_bar" != *'/admin/content/ritrovo-access/editorial'* ]]; then
     ok "editor_alice's admin bar has Editorial queue (ritrovo_access's tap_menu, parent /admin/content), and it is 200; viewer_carol's has none"
 else
     bad "the Editorial queue entry is missing from editor_alice's admin bar, does not open, or shows to viewer_carol"
@@ -1150,7 +1150,7 @@ for stage_pair in incoming:0193a5a0-0000-7000-8000-000000000002 curated:0193a5a0
         continue
     fi
     hidden_title="$(sql_text "select title from item where id='$hidden_id'")"
-    server_hits="$(curl -s -G "$BASE/api/search" --data-urlencode "q=$hidden_title")"
+    server_hits="$(curl -s -G "$BASE/api/v1/search" --data-urlencode "q=$hidden_title")"
     if printf '%s' "$server_hits" | grep -q "$hidden_id"; then
         bad "anonymous server search returns the $stage_name conference \"$hidden_title\""
     else
@@ -1508,7 +1508,7 @@ else
         local code
         for _ in $(seq 1 40); do
             member_page="$(curl -s -b "$viewer_jar" "$BASE/item/$COMMENT_CONF")"
-            code="$(curl -s -b "$viewer_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/api/item/$COMMENT_CONF/comments" \
+            code="$(curl -s -b "$viewer_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/item/$COMMENT_CONF/comments" \
                 --data-urlencode "_token=$(comment_form_field "$member_page" _token)" \
                 --data-urlencode "_form_build_id=$(comment_form_field "$member_page" _form_build_id)" \
                 --data "parent_id=$1" \
@@ -1578,7 +1578,7 @@ head_ "subscriptions"
 # token, because a view tap is given none (FRICTION.md,
 # G-VIEW-TAP-HAS-NO-CSRF-TOKEN). A plain form post; no JavaScript.
 viewer_uid="$(sql "SELECT id FROM users WHERE name = 'viewer_carol'")"
-SUBS_PATH="/user/$viewer_uid/subscriptions"
+SUBS_PATH="/subscriptions/$viewer_uid"
 
 subs_anon="$(code "$SUBS_PATH")"
 if [ "$subs_anon" = "401" ]; then
@@ -1624,7 +1624,7 @@ esac
 
 # One member's list is not another's.
 other_uid="$(sql "SELECT id FROM users WHERE name = 'editor_alice'")"
-subs_other="$(code_with "$viewer_jar" "/user/$other_uid/subscriptions")"
+subs_other="$(code_with "$viewer_jar" "/subscriptions/$other_uid")"
 if [ "$subs_other" = "403" ]; then
     ok "another member's subscription list is 403"
 else
@@ -1754,15 +1754,15 @@ else
     fi
     carol_front="$(curl -s -b "$viewer_jar" "$BASE/" | tr '\n' ' ')"
     carol_tile="$(printf '%s' "$carol_front" | grep -o 'tile--my_subscriptions.*' | sed 's#</div> </div>.*##')"
-    if [[ "$carol_tile" == *"/user/$carol_uid/subscriptions"* ]] && [[ "$carol_tile" != *"/user/$alice_uid/"* ]]; then
+    if [[ "$carol_tile" == *"/subscriptions/$carol_uid"* ]] && [[ "$carol_tile" != *"/subscriptions/$alice_uid"* ]]; then
         ok "each member's tile is their own (viewer_carol's links her list, not editor_alice's)"
     else
         bad "viewer_carol's My Subscriptions tile is not her own"
     fi
 
     # bob chooses the daily digest on his own page.
-    bob_page="$(curl -s -b "$publisher_jar" "$BASE/user/$bob_uid/subscriptions")"
-    curl -s -b "$publisher_jar" -o /dev/null -X POST "$BASE/user/$bob_uid/subscriptions/preference" \
+    bob_page="$(curl -s -b "$publisher_jar" "$BASE/subscriptions/$bob_uid")"
+    curl -s -b "$publisher_jar" -o /dev/null -X POST "$BASE/subscriptions/$bob_uid/preference" \
         --data-urlencode "_token=$(token_from "$bob_page")" --data "mode=daily"
     if [ "$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '$bob_uid'")" = "daily" ]; then
         ok "publisher_bob chooses the daily digest on his subscriptions page"
@@ -1781,7 +1781,7 @@ else
     # 37.6: carol comments.
     for _ in $(seq 1 40); do
         page="$(curl -s -b "$viewer_jar" "$BASE/item/$NOTIFY_CONF")"
-        posted="$(curl -s -b "$viewer_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/api/item/$NOTIFY_CONF/comments" \
+        posted="$(curl -s -b "$viewer_jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/item/$NOTIFY_CONF/comments" \
             --data-urlencode "_token=$(notice_comment_field "$page" _token)" \
             --data-urlencode "_form_build_id=$(notice_comment_field "$page" _form_build_id)" \
             --data "parent_id=" --data-urlencode "body=$NOTICE_BODY")"
@@ -1968,7 +1968,7 @@ fi
 # served to an editor. Anonymous is 401 rather than 403 for the same reason as
 # the editorial screen above: the kernel answers a plugin route's permission
 # gate with UNAUTHORIZED when there is no session at all.
-QUEUE_PATH="/admin/content/translations"
+QUEUE_PATH="/admin/content/ritrovo-translate/translations"
 q_anon="$(code "$QUEUE_PATH")"
 q_viewer="$(code_with "$viewer_jar" "$QUEUE_PATH")"
 q_editor="$(code_with "$editor_jar" "$QUEUE_PATH")"
@@ -2051,9 +2051,27 @@ fi
 head_ "the JSON API"
 
 # docs/API.md, checked against the running site. /api/v1/conferences is a URL
-# alias onto the listing's own gather; /api/v1/conferences/{id} and
-# /api/v1/topics are ritrovo_importer's; /api/v1/search is the kernel's. Every
-# request here is anonymous unless it says otherwise.
+# alias onto the listing's own gather and /api/v1/search is the kernel's, both
+# asked anonymously here unless it says otherwise. One conference and the topic
+# tree are ritrovo_importer's tools at /api/v1/tools/{name}, which the kernel
+# answers only for a signed in member or an API token.
+CONFERENCE_TOOL="ritrovo_importer_conference_get"
+TOPICS_TOOL="ritrovo_importer_topics_list"
+csrf_of() { curl -s -b "$1" "$BASE/user/profile" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p' | head -1; }
+# Call a tool with a member's session: the answer, then its status on a line of
+# its own. $1 is the cookie jar, $2 the tool, $3 the input. The kernel's CSRF
+# token is single use, so each call reads a fresh one.
+tool_as() {
+    curl -s -w '\n%{http_code}' -b "$1" -X POST "$BASE/api/v1/tools/$2" \
+        -H 'Content-Type: application/json' -H "X-CSRF-Token: $(csrf_of "$1")" -d "$3"
+}
+# The same with an API token, or anonymously when $1 is empty.
+tool_with_token() {
+    curl -s -w '\n%{http_code}' -X POST "$BASE/api/v1/tools/$2" \
+        -H 'Content-Type: application/json' ${1:+-H "Authorization: Bearer $1"} -d "$3"
+}
+# A refusal without the request id the kernel stamps on every one.
+refusal_of() { printf '%s' "$1" | sed 's/"request_id":"[^"]*"/"request_id":""/'; }
 LIVE_STAGE="0193a5a0-0000-7000-8000-000000000001"
 INCOMING_STAGE="0193a5a0-0000-7000-8000-000000000002"
 total_of() { printf '%s' "$1" | grep -o '"total":[0-9]*' | head -1 | sed 's/.*://'; }
@@ -2126,11 +2144,13 @@ else
     else
         bad "?stage=Incoming answered $(total_of "$staged") conference(s) to an anonymous caller, want Live's $api_total without $hidden_id"
     fi
-    hidden_code="$(code "/api/v1/conferences/$hidden_id")"
-    if [ "$hidden_code" = "404" ]; then
-        ok "/api/v1/conferences/{id} is 404 for that Incoming conference"
+    hidden_answer="$(tool_as "$viewer_jar" "$CONFERENCE_TOOL" "{\"id\":\"$hidden_id\"}")"
+    missing_answer="$(tool_as "$viewer_jar" "$CONFERENCE_TOOL" '{"id":"00000000-0000-0000-0000-00000000dead"}')"
+    if [ "${hidden_answer##*$'\n'}" = "404" ] && [[ "$hidden_answer" == *'"code":"not_found"'* ]] \
+        && [ "$(refusal_of "$hidden_answer")" = "$(refusal_of "$missing_answer")" ]; then
+        ok "$CONFERENCE_TOOL answers a member the same 404 not_found for that Incoming conference and for an id nothing has"
     else
-        bad "/api/v1/conferences/$hidden_id answered $hidden_code, expected 404"
+        bad "$CONFERENCE_TOOL tells an Incoming conference from a missing one: $(refusal_of "$hidden_answer" | head -c 160) / $(refusal_of "$missing_answer" | head -c 160)"
     fi
 fi
 
@@ -2170,28 +2190,62 @@ fi
 # One conference, with its public fields and nothing an editor wrote.
 noted_id="$(sql "select id from item where type='conference' and status=1 and stage_id='$LIVE_STAGE' and coalesce(fields->>'field_editor_notes','') <> '' limit 1")"
 if [ -n "$noted_id" ]; then
-    one="$(curl -s "$BASE/api/v1/conferences/$noted_id")"
-    one_code="$(code "/api/v1/conferences/$noted_id")"
-    if [ "$one_code" = "200" ] && printf '%s' "$one" | grep -q '"stage":"live"' && printf '%s' "$one" | grep -q "\"id\":\"$noted_id\""; then
-        ok "/api/v1/conferences/{id} serves a Live conference"
+    one_answer="$(tool_as "$viewer_jar" "$CONFERENCE_TOOL" "{\"id\":\"$noted_id\"}")"
+    one_code="${one_answer##*$'\n'}"
+    if [ "$one_code" = "200" ] && [[ "$one_answer" == *'"stage":"live"'* ]] && [[ "$one_answer" == *"\"id\":\"$noted_id\""* ]]; then
+        ok "$CONFERENCE_TOOL serves a member a Live conference"
     else
-        bad "/api/v1/conferences/$noted_id answered $one_code: $(printf '%s' "$one" | head -c 120)"
+        bad "$CONFERENCE_TOOL for $noted_id answered $one_code: $(printf '%s' "$one_answer" | head -c 160)"
     fi
-    if printf '%s' "$one" | grep -q 'field_editor_notes'; then
-        bad "/api/v1/conferences/$noted_id carries the editor's notes"
+    if [ "$one_code" != "200" ] || [[ "$one_answer" == *field_editor_notes* ]]; then
+        bad "$CONFERENCE_TOOL for $noted_id carries the editor's notes, or nothing to look for them in"
     else
         ok "and leaves out the editor's notes it has"
     fi
 fi
-bad_id_code="$(code "/api/v1/conferences/not-a-uuid")"
-if [ "$bad_id_code" = "404" ]; then ok "/api/v1/conferences/not-a-uuid is 404"; else bad "/api/v1/conferences/not-a-uuid answered $bad_id_code"; fi
-
-topics_body="$(curl -s "$BASE/api/v1/topics")"
-topic_tags="$(sql "select count(*) from category_tag where category_id='topics'")"
-if [ "$(total_of "$topics_body")" = "$topic_tags" ] && printf '%s' "$topics_body" | grep -q '"children":\[{'; then
-    ok "/api/v1/topics returns all $topic_tags topics as a tree"
+bad_id_answer="$(tool_as "$viewer_jar" "$CONFERENCE_TOOL" '{"id":"not-a-uuid"}')"
+if [ "$(refusal_of "$bad_id_answer")" = "$(refusal_of "${missing_answer:-}")" ]; then
+    ok "and an id that is not a uuid gets that same 404"
 else
-    bad "/api/v1/topics did not return the $topic_tags topics nested: $(printf '%s' "$topics_body" | head -c 120)"
+    bad "$CONFERENCE_TOOL for not-a-uuid answered $(printf '%s' "$bad_id_answer" | head -c 160)"
+fi
+
+topics_answer="$(tool_as "$viewer_jar" "$TOPICS_TOOL" '{}')"
+topic_tags="$(sql "select count(*) from category_tag where category_id='topics'")"
+topic_ids="$(printf '%s' "$topics_answer" | grep -o '"id":"[0-9a-f-]*"' | sort -u | wc -l | tr -d ' ')"
+if [ "$(total_of "$topics_answer")" = "$topic_tags" ] && [ "$topic_ids" = "$topic_tags" ] && printf '%s' "$topics_answer" | grep -q '"children":\[{'; then
+    ok "$TOPICS_TOOL returns all $topic_tags topics as a tree"
+else
+    bad "$TOPICS_TOOL did not return the $topic_tags topics nested: $(printf '%s' "$topics_answer" | head -c 160)"
+fi
+
+tools_listed="$(curl -s -b "$viewer_jar" "$BASE/api/v1/tools")"
+if [[ "$tools_listed" == *"\"$CONFERENCE_TOOL\""* ]] && [[ "$tools_listed" == *"\"$TOPICS_TOOL\""* ]]; then
+    ok "/api/v1/tools lists both of Ritrovo's read tools to a member"
+else
+    bad "/api/v1/tools does not list Ritrovo's read tools: $(printf '%s' "$tools_listed" | head -c 160)"
+fi
+anon_tool="$(tool_with_token "" "$TOPICS_TOOL" '{}')"
+if [ "${anon_tool##*$'\n'}" = "401" ]; then
+    ok "an anonymous call to a tool is refused (401)"
+else
+    bad "an anonymous call to $TOPICS_TOOL answered ${anon_tool##*$'\n'}, expected 401"
+fi
+
+# The addresses these pages and operations had before the kernel reserved them
+# answer 404, to the administrator too: the kernel redirects neither /admin,
+# /api nor a path with a member's id in it.
+old_left=""
+for old in /admin/content/editorial /admin/content/conferences /admin/config/importer \
+    /admin/content/translations "/user/$viewer_uid/subscriptions" \
+    "/api/v1/conferences/${noted_id:-x}" /api/v1/topics; do
+    old_code="$(code_as_admin "$old")"
+    [ "$old_code" = "404" ] || old_left="$old_left $old=$old_code"
+done
+if [ -z "$old_left" ]; then
+    ok "the seven addresses that moved are 404"
+else
+    bad "addresses that moved still answer something else:$old_left"
 fi
 
 # Search is the kernel's, Live only. A seeded Live conference is found; an
@@ -2212,12 +2266,11 @@ if [ -n "$hidden_id" ]; then
     fi
 fi
 
-# Tokens. A token from /api/tokens authenticates a request on its own, with no
+# Tokens. A token from /api/v1/tokens authenticates a request on its own, with no
 # session: GET /api/v1/tokens answers 401 to nobody and to a made-up bearer, and
 # 200 to the issued one (G-API-TOKENS-NEVER-AUTHENTICATE, fixed on the pinned
 # kernel). The kernel's CSRF token is single-use, so the revoke reads a fresh
 # one, and the token is revoked whatever the checks found.
-csrf_of() { curl -s -b "$1" "$BASE/user/profile" | sed -n 's/.*name="csrf-token" content="\([^"]*\)".*/\1/p' | head -1; }
 token_json="$(curl -s -b "$editor_jar" -X POST "$BASE/api/v1/tokens" -H 'Content-Type: application/json' -H "X-CSRF-Token: $(csrf_of "$editor_jar")" -d '{"name":"verify-demo"}')"
 api_token="$(printf '%s' "$token_json" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
 token_id="$(printf '%s' "$token_json" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
@@ -2230,6 +2283,12 @@ if [ -n "$api_token" ] && [ -n "$token_id" ]; then
         ok "the token authenticates on its own: /api/v1/tokens is 200 with it, 401 without and 401 with a forged one"
     else
         bad "token authentication: issued $bearer_code, none $none_code, forged $forged_code (want 200, 401, 401)"
+    fi
+    token_topics="$(tool_with_token "$api_token" "$TOPICS_TOOL" '{}')"
+    if [ "${token_topics##*$'\n'}" = "200" ] && [ "$(total_of "$token_topics")" = "$topic_tags" ]; then
+        ok "and calls $TOPICS_TOOL with no session"
+    else
+        bad "$TOPICS_TOOL with the token answered $(printf '%s' "$token_topics" | tail -c 160)"
     fi
     revoke_code="$(curl -s -o /dev/null -w '%{http_code}' -b "$editor_jar" -X DELETE -H "X-CSRF-Token: $(csrf_of "$editor_jar")" "$BASE/api/v1/tokens/$token_id")"
     if [ "$revoke_code" = "204" ]; then
@@ -2257,12 +2316,6 @@ else
     ok "an anonymous POST to /api/v1/gather/query is refused ($adhoc_code) and returns no editors' notes"
 fi
 rm -f "/tmp/verify-demo-adhoc.$$"
-
-openapi_paths="$(curl -s "$BASE/api/v1/openapi.json" | grep -o '"/api/v1/[a-z/{}]*"' | sort -u | tr '\n' ' ')"
-case "$openapi_paths" in
-    *'"/api/v1/conferences/{id}"'*'"/api/v1/topics"'*) ok "/api/v1/openapi.json lists Ritrovo's plugin routes" ;;
-    *) bad "/api/v1/openapi.json lists none of Ritrovo's plugin routes (G-OPENAPI-IS-A-STATIC-LIST)" ;;
-esac
 
 # The cache counters count (G-CACHE-METRICS-NEVER-COUNT, fixed on the pinned
 # kernel): after every conference page read above, the item cache has hits.
@@ -2378,13 +2431,13 @@ else
 fi
 
 # Similar conferences (STATUS 31.11): the kernel's semantic_similarity gather
-# over pgvector. The demo's Postgres carries pgvector, so the kernel made its
-# embedding table; every conference page links to the page (the main menu's link
+# over pgvector, which trovato_semantic answers. The demo's Postgres carries
+# pgvector, so that plugin's migration made its embedding table; every conference page links to the page (the main menu's link
 # is checked with the others); and
 # with no OpenAI key the page answers with no rows and no error. With a key each
 # request is an embedding call, so the rows are not checked here.
 if [ "$(sql "select to_regclass('item_embeddings') is not null")" = "t" ]; then
-    ok "the demo Postgres has pgvector: the kernel made item_embeddings"
+    ok "the demo Postgres has pgvector: item_embeddings is there"
 else
     bad "no item_embeddings table: the demo Postgres has no pgvector"
 fi
