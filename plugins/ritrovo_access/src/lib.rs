@@ -40,16 +40,13 @@ use trovato_sdk::types::MenuRoute;
 /// The Incoming stage: imported, unreviewed. `demo/config/stage.*.yml`.
 const INCOMING_STAGE: &str = "0193a5a0-0000-7000-8000-000000000002";
 
-/// The Curated stage: reviewed, awaiting publication.
-const CURATED_STAGE: &str = "0193a5a0-0000-7000-8000-000000000003";
-
-/// The Live stage: public. The one stage the kernel knows by name, so the SDK
-/// exports it and this plugin does not redeclare it.
-const LIVE_STAGE: &str = LIVE_STAGE_UUID;
-
-/// Machine name of each internal stage, as the access tap is told it.
+/// Machine name of each internal stage, as the access tap is told it and as
+/// `host::save_item` takes it.
 const INCOMING: &str = "incoming";
 const CURATED: &str = "curated";
+
+/// Machine name of the public stage.
+const LIVE: &str = "live";
 
 // ─── The permission substitution ─────────────────────────────────────
 
@@ -298,17 +295,6 @@ pub fn tap_menu() -> Vec<MenuRoute> {
     ]
 }
 
-/// The `changed` timestamp, written by the database rather than by this plugin.
-///
-/// Not a parameter, and deliberately not `SystemTime::now()`. A plugin compiled
-/// for `wasm32-wasip1` that reads the clock imports `clock_time_get`, which the
-/// kernel's linker does not provide: the module then fails to instantiate, and
-/// every tap on it fails with "failed to instantiate plugin", naming neither the
-/// import nor the reason (`G-NO-CLOCK-AND-NO-DIAGNOSIS`). Taking the time from
-/// Postgres avoids the import altogether, and is the better answer anyway: the
-/// row's other timestamps come from the same clock.
-const CHANGED_NOW: &str = "extract(epoch from now())::bigint";
-
 // ═══ The demo's editorial users ══════════════════════════════════════
 
 // The demo's editorial users (editor_alice, publisher_bob, viewer_carol) used to
@@ -395,8 +381,15 @@ pub fn tap_cron(_input: CronInput) -> serde_json::Value {
     }
 
     let (to_live, to_curated) = seed_split(upcoming);
-    let published = promote_soonest(INCOMING_STAGE, LIVE_STAGE, to_live);
-    let curated = promote_soonest(INCOMING_STAGE, CURATED_STAGE, to_curated);
+    let soonest = soonest_on_incoming(to_live + to_curated);
+    let (live, queue) = soonest.split_at(soonest.len().min(to_live as usize));
+    // The workflow has no move from Incoming straight to Live, for the seed as
+    // for anyone: a conference is curated, then published.
+    let published = live
+        .iter()
+        .filter(|id| move_to(id, CURATED) && move_to(id, LIVE))
+        .count();
+    let curated = queue.iter().filter(|id| move_to(id, CURATED)).count();
 
     if let Err(code) = host::variables_set(SEED_FLAG, "1") {
         // The seed has already run; failing to record that would run it again
@@ -480,38 +473,59 @@ fn count_upcoming_on_stage(stage_uuid: &str) -> i64 {
         .unwrap_or(0)
 }
 
-/// Move the soonest upcoming conferences from one stage to another.
+/// The soonest upcoming conferences on Incoming, at most `limit`.
 ///
 /// "Soonest upcoming" rather than "first N": a demo whose front page is full of
-/// conferences that finished two years ago is a worse demo. Conferences with no
-/// start date sort last and are not picked while dated ones remain.
-fn promote_soonest(from_uuid: &str, to_uuid: &str, limit: i64) -> u64 {
-    host::execute_raw(
-        &format!(
-            "UPDATE item SET stage_id = $1::uuid, changed = {CHANGED_NOW} \
-             WHERE id IN ( \
-               SELECT id FROM item \
-               WHERE type = 'conference' \
-                 AND stage_id = $2::uuid \
-                 AND fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') \
-               ORDER BY fields->>'field_start_date' \
-               LIMIT $3 \
-             )"
-        ),
-        &[
-            serde_json::json!(to_uuid),
-            serde_json::json!(from_uuid),
-            serde_json::json!(limit),
-        ],
-    )
-    .unwrap_or_else(|code| {
-        host::log(
-            "error",
-            "ritrovo_access",
-            &format!("demo seed promote failed: host error {code}"),
-        );
-        0
-    })
+/// conferences that finished two years ago is a worse demo.
+fn soonest_on_incoming(limit: i64) -> Vec<String> {
+    let rows = host::query_raw(
+        "SELECT id::text AS id FROM item \
+         WHERE type = 'conference' \
+           AND stage_id = $1::uuid \
+           AND fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') \
+         ORDER BY fields->>'field_start_date', id \
+         LIMIT $2",
+        &[serde_json::json!(INCOMING_STAGE), serde_json::json!(limit)],
+    );
+    match rows {
+        Ok(json) => serde_json::from_str::<Vec<serde_json::Value>>(&json)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| Some(row.get("id")?.as_str()?.to_string()))
+            .collect(),
+        Err(code) => {
+            host::log(
+                "error",
+                "ritrovo_access",
+                &format!("demo seed could not read Incoming: host error {code}"),
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Move one conference to a stage through the kernel's item service, as an
+/// editor's move goes: the workflow decides it, it writes a revision, and the
+/// other plugins' item taps fire. In cron the writer is the kernel's `system`
+/// account, whose role holds the permissions the workflow names.
+fn move_to(id: &str, stage: &str) -> bool {
+    let saved = host::save_item(&serde_json::json!({
+        "id": id,
+        "stage": stage,
+        "log": format!("Demo seed: moved to {stage}"),
+    }));
+    match saved {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(code) => {
+            host::log(
+                "error",
+                "ritrovo_access",
+                &format!("demo seed could not move {id} to {stage}: host error {code}"),
+            );
+            false
+        }
+    }
 }
 
 #[cfg(test)]

@@ -312,13 +312,47 @@ pub fn dispatcher(name: &'static str) -> Arc<TapDispatcher> {
 
 /// Request services with the given outbound client. The client is the test's
 /// choice, which is what lets [`FixtureServer`] stand in for the internet.
+///
+/// They carry an item service, as every tap the kernel dispatches has
+/// (`crates/kernel/src/cron/mod.rs`, `CronService::set_item_service`), so a
+/// plugin's `item-api` calls work here as they do there.
 pub fn services(
+    pool: &PgPool,
+    disp: &Arc<TapDispatcher>,
+    http: reqwest::Client,
+) -> RequestServices {
+    let services = services_without_items(pool, disp, http);
+    services.set_item_service(&background_items(pool, disp));
+    services
+}
+
+fn services_without_items(
     pool: &PgPool,
     disp: &Arc<TapDispatcher>,
     http: reqwest::Client,
 ) -> RequestServices {
     RequestServices::for_background(pool.clone(), None, None, http)
         .with_plugin_runtime(disp.runtime().clone())
+}
+
+/// The item service background work writes through. One per binary, kept here
+/// because the services that name it hold it weakly.
+pub fn background_items(pool: &PgPool, disp: &Arc<TapDispatcher>) -> Arc<ItemService> {
+    static ITEMS: OnceLock<Arc<ItemService>> = OnceLock::new();
+    ITEMS
+        .get_or_init(|| {
+            let services = services_without_items(pool, disp, offline_client());
+            let items = Arc::new(ItemService::new(
+                pool.clone(),
+                disp.clone(),
+                services.clone(),
+                Duration::from_secs(60),
+                Arc::new(trovato_kernel::metrics::Metrics::new()),
+            ));
+            services.set_item_service(&items);
+            items
+        })
+        .clone()
 }
 
 /// An outbound client that cannot reach anything: every connection is refused.

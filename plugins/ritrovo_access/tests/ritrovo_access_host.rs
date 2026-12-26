@@ -1808,6 +1808,23 @@ fn the_demo_seed_waits_for_the_import_and_then_seeds_a_small_feed() {
             }
         };
         assert_eq!(on_stage(CURATED_STAGE).await, 2);
+        // Each move went through the item service: it wrote a revision on the
+        // stage it moved to. Six were curated and then published, two curated.
+        let moves: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT r.log, count(*) FROM item_revision r JOIN item i ON i.id = r.item_id \
+             WHERE i.type = 'conference' AND r.log LIKE 'Demo seed:%' GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            moves,
+            [
+                ("Demo seed: moved to curated".to_string(), 8),
+                ("Demo seed: moved to live".to_string(), 6)
+            ],
+            "the seed's moves wrote no revisions of their own"
+        );
         assert_eq!(
             on_stage(INCOMING_STAGE).await,
             1,
@@ -1858,8 +1875,9 @@ fn use_stages_is_granted_to_the_roles_that_edit_and_to_no_other() {
 }
 
 /// D18. "Editorial queue", a `tap_menu` link with `parent("/admin/content")`
-/// to the kernel's content list filtered to Incoming, is in the admin bar of an editor, who may open it, and the link opens; a
-/// member, who may not, has no admin bar entry for it. Ritrovo's `page.html`
+/// to the kernel's content list filtered to Incoming, is in the admin bar of an
+/// editor, who may open it, and the link opens; a member, who may not, has no
+/// admin bar entry for it. Ritrovo's `page.html`
 /// draws `menus_by_parent["/admin/content"]` (Trovato `0c0f5a2`) in its admin
 /// bar. Both accounts are deleted before the test ends.
 #[test]
