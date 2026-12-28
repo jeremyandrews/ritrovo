@@ -101,11 +101,11 @@ done
 echo "    up"
 
 # A plugin the kernel refuses to load does not stop the site: it comes up without
-# it, and says so in its log. A demo without one of its plugins is not the demo.
-missing="$(compose exec -T trovato ./trovato plugin list 2>/dev/null | grep '^ritrovo_.*(not on disk)' || true)"
-if [ -n "$missing" ]; then
-    echo "error: the kernel did not load every Ritrovo plugin:" >&2
-    printf '%s\n' "$missing" >&2
+# it, and says so in its log. A demo without one of its plugins is not the demo,
+# and neither is one that cannot say which it has.
+if ! plugins="$(compose exec -T trovato ./trovato plugin list 2>/dev/null | "$ROOT/scripts/ritrovo-plugins.sh")"; then
+    echo "error: not every Ritrovo plugin is enabled and loaded:" >&2
+    printf '%s\n' "${plugins:-no answer from trovato plugin list}" >&2
     compose logs trovato 2>&1 | grep -i "plugin 'ritrovo_\|failed to load plugin" | tail -10 >&2 || true
     exit 1
 fi

@@ -22,9 +22,16 @@ fn row(name: &str, status: &str) -> String {
 }
 
 fn state(list: &str) -> String {
+    let (passed, out) = run("plugin-state.sh", &["trovato_ai"], list);
+    assert!(passed, "plugin-state.sh failed");
+    out
+}
+
+/// What a script of `scripts/` says to a plugin list, and whether it passed.
+fn run(script: &str, args: &[&str], list: &str) -> (bool, String) {
     let mut child = Command::new("bash")
-        .arg(repo_root().join("scripts/plugin-state.sh"))
-        .arg("trovato_ai")
+        .arg(repo_root().join("scripts").join(script))
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -37,15 +44,8 @@ fn state(list: &str) -> String {
         .write_all(list.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "plugin-state.sh failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout)
-        .unwrap()
-        .trim_end()
-        .to_string()
+    let said = String::from_utf8(out.stdout).unwrap();
+    (out.status.success(), said.trim_end().to_string())
 }
 
 #[test]
@@ -87,6 +87,85 @@ fn no_list_at_all_reads_unknown() {
     assert_eq!(
         state("Error: could not connect to the database\n"),
         "unknown"
+    );
+}
+
+/// The kernel lists a plugin it refused to load as enabled, with this at the end.
+fn refused_row(name: &str) -> String {
+    format!(
+        "{name:<20} {:<12} {:<14} {:<13} ? (not on disk)\n",
+        "1.0.0", "enabled", "?"
+    )
+}
+
+#[test]
+fn a_plugin_the_kernel_did_not_load_does_not_read_enabled() {
+    assert_eq!(
+        state(&format!("{HEADER}{}", refused_row("trovato_ai"))),
+        "not on disk"
+    );
+}
+
+const RITROVO: [&str; 6] = [
+    "ritrovo_access",
+    "ritrovo_cfp",
+    "ritrovo_forms",
+    "ritrovo_importer",
+    "ritrovo_notify",
+    "ritrovo_translate",
+];
+
+/// All six have to be there: one left out, switched off, never installed or
+/// refused by the kernel fails, and so does no list at all.
+#[test]
+fn the_demo_s_plugins_pass_only_when_all_six_are_enabled_and_loaded() {
+    let with = |last: &str| -> String {
+        let rows: String = RITROVO[..5]
+            .iter()
+            .map(|name| row(name, "enabled"))
+            .collect();
+        format!("{HEADER}{rows}{last}")
+    };
+    let last = RITROVO[5];
+    let (passed, said) = run("ritrovo-plugins.sh", &[], &with(&row(last, "enabled")));
+    assert!(passed, "{said}");
+    let expected: Vec<String> = RITROVO
+        .iter()
+        .map(|name| format!("{name}: enabled"))
+        .collect();
+    assert_eq!(said, expected.join("\n"));
+
+    for (row, state) in [
+        (row(last, "disabled"), "disabled"),
+        (row(last, "not installed"), "not installed"),
+        (refused_row(last), "not on disk"),
+        (String::new(), "absent"),
+    ] {
+        let (passed, said) = run("ritrovo-plugins.sh", &[], &with(&row));
+        assert!(!passed, "{state} passed");
+        assert!(said.ends_with(&format!("{last}: {state}")), "{said}");
+    }
+    let (passed, said) = run("ritrovo-plugins.sh", &[], "Error: no database\n");
+    assert!(!passed, "no list passed: {said}");
+}
+
+/// Both demo scripts ask it, and neither takes a list that did not come for a
+/// pass.
+#[test]
+fn the_demo_scripts_ask_for_all_six() {
+    let read =
+        |name: &str| std::fs::read_to_string(repo_root().join("scripts").join(name)).unwrap();
+    let serve = read("serve-demo.sh");
+    assert!(
+        serve.contains("if ! plugins=\"$(compose exec -T trovato ./trovato plugin list 2>/dev/null | \"$ROOT/scripts/ritrovo-plugins.sh\")\"; then"),
+        "serve-demo.sh does not stop on a plugin that is not there"
+    );
+    let verify = read("verify-demo.sh");
+    let section = &verify[verify.find("head_ \"plugins\"").unwrap()..];
+    let section = &section[..section.find("head_ \"front page\"").unwrap()];
+    assert!(
+        section.contains("ps -q trovato") && section.contains("scripts/ritrovo-plugins.sh\")"),
+        "{section}"
     );
 }
 

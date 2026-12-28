@@ -515,13 +515,14 @@ fn each_conference_renders_its_language_badge_and_switcher() {
     });
 }
 
-fn queue_request() -> String {
+fn queue_request(page: usize) -> String {
+    let page = page.to_string();
     serde_json::json!({
         "callback": "translation_queue",
         "method": "GET",
         "path": "/admin/content/ritrovo-translate/translations",
         "params": {},
-        "query": {},
+        "query": {"page": page},
         "body": "",
         "user_id": "00000000-0000-0000-0000-000000000000",
         "authenticated": true,
@@ -534,12 +535,20 @@ async fn queue_html(
     pool: &PgPool,
     disp: &std::sync::Arc<trovato_kernel::tap::TapDispatcher>,
 ) -> String {
+    queue_page(pool, disp, 1).await
+}
+
+async fn queue_page(
+    pool: &PgPool,
+    disp: &std::sync::Arc<trovato_kernel::tap::TapDispatcher>,
+    page: usize,
+) -> String {
     let out = host::dispatch(
         pool,
         disp,
         PLUGIN,
         "tap_page",
-        &queue_request(),
+        &queue_request(page),
         host::background(pool).await,
         host::offline_client(),
     )
@@ -619,6 +628,163 @@ fn the_queue_lists_what_needs_translating_and_drops_what_the_kernel_saved() {
         );
         assert!(html.contains(&italian.id.to_string()), "{html}");
         assert!(html.contains("data-total=\"1\""), "{html}");
+    });
+}
+
+/// The conferences waiting for a translation as SQL over the kernel's tables has
+/// them, which is what the queue read before those tables were closed: by start
+/// date, then title as the database sorts it, then id.
+const IN_ORDER: &str = "\
+SELECT i.id::text, i.title FROM item i \
+WHERE i.type = 'conference' \
+  AND COALESCE(i.fields->>'field_start_date', '') >= to_char(now(), 'YYYY-MM-DD') \
+  AND NOT EXISTS ( \
+    SELECT 1 FROM item_translation t \
+    WHERE t.item_id = i.id \
+      AND t.language = CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END) \
+  AND NOT EXISTS ( \
+    SELECT 1 FROM ritrovo_translation_draft d \
+    WHERE $1 AND d.item_id = i.id \
+      AND d.language = CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END) \
+ORDER BY i.fields->>'field_start_date', i.title, i.id";
+
+async fn in_order(pool: &PgPool, undrafted_only: bool) -> Vec<(String, String)> {
+    sqlx::query_as(IN_ORDER)
+        .bind(undrafted_only)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Every page of the queue, and the conferences cron drafts next, are in the
+/// database's own order whatever the titles hold, over more conferences on one
+/// day than a page or a `query` call has. Some are ones no tap told the plugin
+/// of, as `trovato config import` writes them.
+#[test]
+fn the_queue_and_the_drafts_follow_the_database_s_order() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        let recorder = drafting_with_scripted_provider(&pool).await;
+        let disp = host::dispatcher(PLUGIN);
+        let items = host::items(&pool, &disp);
+        let names = [
+            "Zeta",
+            "zeta",
+            "\u{c9}cole",
+            "ecole",
+            "\u{d8}redev",
+            "Oredev",
+            "\u{141}\u{f3}d\u{17a} JUG",
+            "Lodz",
+            "C++ Days",
+            "C Days",
+            "c-days",
+            ".NET Conf",
+            "NET Conf",
+            "3D Web",
+            "30 Days",
+            "@Scale",
+            "Scale",
+            "\u{df}eta",
+            "ss eta",
+            "\u{201c}Quoted\u{201d}",
+            "Quoted",
+            "O'Reilly",
+            "OReilly",
+            "a b",
+            "ab",
+            "\u{0434}\u{0435}\u{0432}",
+            "\u{65e5}\u{672c}",
+            "Zeta",
+        ];
+        // Made from the last title to the first, so the ids run against them.
+        for n in (0..140).rev() {
+            let name = names[n % names.len()];
+            let title = if n < names.len() {
+                name.to_string()
+            } else {
+                format!("{name} {}", n / 30)
+            };
+            let day = if n % 7 == 0 {
+                "2099-02-01"
+            } else {
+                "2099-03-01"
+            };
+            let stage = (n % 3 == 0).then_some(host::INCOMING_STAGE);
+            let fields = serde_json::json!({"field_start_date": day});
+            host::create_conference(&pool, &items, &title, stage, fields).await;
+        }
+        let live: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM item WHERE type = 'conference' AND stage_id::text = $1 ORDER BY id LIMIT 4",
+        )
+        .bind(trovato_kernel::models::stage::LIVE_STAGE_ID.to_string())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // Unknown to the index; renamed and moved to another day behind its back.
+        for (sql, id) in [
+            (
+                "DELETE FROM ritrovo_translate_conference WHERE item_id = $1",
+                live[0],
+            ),
+            ("UPDATE item SET title = 'Aardvark' WHERE id = $1", live[1]),
+            (
+                "UPDATE item SET fields = fields || '{\"field_start_date\": \"2099-02-15\"}' WHERE id = $1",
+                live[2],
+            ),
+        ] {
+            sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+        }
+
+        let expected = in_order(&pool, false).await;
+        assert_eq!(expected.len(), 141, "and the one the setup made");
+        for (n, some) in expected.chunks(50).enumerate() {
+            let html = queue_page(&pool, &disp, n + 1).await;
+            assert!(html.contains("data-total=\"141\""), "{html}");
+            let shown: Vec<&str> = html
+                .split("<tr data-item=\"")
+                .skip(1)
+                .map(|row| row.split('"').next().unwrap())
+                .collect();
+            let ids: Vec<&str> = some.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(shown, ids, "page {}", n + 1);
+        }
+        assert!(!queue_page(&pool, &disp, 4).await.contains("data-item"));
+
+        // The first has a draft into its other language, the second only one into
+        // a language it is not to be translated into.
+        for (id, language) in [(&expected[0].0, "it"), (&expected[1].0, "en")] {
+            sqlx::query(
+                "INSERT INTO ritrovo_translation_draft (item_id, language, title, fields, model, created) \
+                 VALUES ($1::uuid, $2, 'Bozza', '{}', 'm', 0)",
+            )
+            .bind(id)
+            .bind(language)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let next = in_order(&pool, true).await;
+        assert_eq!(next[0], expected[1]);
+        for _ in 0..3 {
+            recorder.push(
+                trovato_kernel::services::ai_tools::scripted_provider::Scripted::ok(
+                    ai::anthropic_reply(r#"{"title": "Bozza", "description": ""}"#, 10, 10),
+                ),
+            );
+        }
+        ai::set_fake_keys();
+        let ran = cron_as(&pool, host::background(&pool).await).await;
+        ai::unset_keys();
+        switch_drafting_off(&pool).await;
+        assert_eq!(ran["drafted"], 3, "{ran}");
+        let left = in_order(&pool, true).await;
+        assert_eq!(left, next[3..], "cron did not draft the first three");
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
     });
 }
 

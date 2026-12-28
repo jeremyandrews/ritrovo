@@ -17,6 +17,7 @@
 //! The provider sits behind [`Translator`], so the tests drive the whole
 //! drafting path with a mock and no model is ever called from a test.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use trovato_sdk::host;
@@ -150,22 +151,38 @@ fn description_text(value: Option<&serde_json::Value>) -> String {
 /// The next [`PER_CYCLE`] conferences waiting for a translation that have no
 /// draft yet, soonest first.
 fn candidates() -> Result<Vec<Source>, i32> {
+    let drafts: HashSet<(String, String)> = crate::waiting::every_row(&serde_json::json!({
+        "base_table": crate::queue::DRAFTS,
+        "fields": [{"field_name": "item_id"}, {"field_name": "language"}],
+        "sorts": [
+            {"field": "item_id", "direction": "asc"},
+            {"field": "language", "direction": "asc"},
+        ],
+    }))?
+    .iter()
+    .filter_map(|row| {
+        Some((
+            row["item_id"].as_str()?.to_string(),
+            row["language"].as_str()?.to_string(),
+        ))
+    })
+    .collect();
+    // What a conference is drafted into depends on its language. One with a draft
+    // into both needs no reading to know that it has one.
+    let drafted = |id: &str, into: &str| drafts.contains(&(id.to_string(), into.to_string()));
     let mut found = Vec::new();
     for one in crate::waiting::all()? {
         if found.len() == PER_CYCLE {
             break;
         }
+        if drafted(&one.id, crate::OTHER_LANGUAGE) && drafted(&one.id, crate::DEFAULT_LANGUAGE) {
+            continue;
+        }
         let Some(item) = host::get_item(&one.id)? else {
             continue;
         };
         let language = crate::waiting::own_language(&item);
-        let drafts = host::db::select(&serde_json::json!({
-            "table": crate::queue::DRAFTS,
-            "columns": ["item_id"],
-            "where": {"item_id": one.id, "language": crate::target_language(&language)},
-            "limit": 1,
-        }))?;
-        if drafts.is_empty() {
+        if !drafted(&one.id, crate::target_language(&language)) {
             found.push(Source {
                 id: one.id,
                 title: item.title,

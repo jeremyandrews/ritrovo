@@ -1014,6 +1014,57 @@ fn applying_a_proposal_changes_only_the_conference_it_was_made_for() {
     });
 }
 
+/// What is kept of a proposal is only what Apply needs: its row goes when it is
+/// applied, and one too old to be applied goes when the next is made.
+#[test]
+fn a_proposal_is_forgotten_once_it_is_applied_or_too_old() {
+    serial(async {
+        let f = assistant_fixture().await;
+        let (editor, _) = f.app.login_as_new_member(&["editor"]).await;
+        sqlx::query("DELETE FROM ritrovo_cfp_proposal")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        for days in [89, 91] {
+            sqlx::query(
+                "INSERT INTO ritrovo_cfp_proposal (proposal_id, conference, created) \
+                 VALUES (gen_random_uuid(), $1, $2)",
+            )
+            .bind(f.live.id)
+            .bind(host::now() - days * 86_400)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
+        let ages = async || -> Vec<i64> {
+            sqlx::query_scalar(
+                "SELECT (extract(epoch FROM now())::bigint - created) / 86400 \
+                   FROM ritrovo_cfp_proposal ORDER BY created",
+            )
+            .fetch_all(&f.pool)
+            .await
+            .unwrap()
+        };
+
+        let conversation = open_conversation(f.app, &editor, f.live.id).await;
+        let events = ask_for_date(&f, &editor, conversation, f.live.id, &f.corrected).await;
+        let proposal = events
+            .iter()
+            .find(|e| e["type"] == "proposal")
+            .unwrap_or_else(|| panic!("{events:?}"))["proposal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(ages().await, [89, 0]);
+
+        let apply = format!("/api/v1/assistant/{conversation}/proposals/{proposal}/apply");
+        let applied = post_json(f.app, &apply, serde_json::json!({}), &editor).await;
+        assert_eq!(applied.status, 200, "{}", applied.body);
+        assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.corrected);
+        assert_eq!(ages().await, [89], "an applied proposal is still kept");
+    });
+}
+
 /// A day its month does not have is no date: no proposal is made for it, long
 /// before the conference ends as it may be.
 #[test]

@@ -4162,9 +4162,10 @@ against the user and the conference, so a wrong one is refused.
 says which it has: `crates/wit/kernel.wit` has no call for it, and the `language`
 table is closed.
 
-**Impact for Ritrovo.** `ritrovo_importer` finds out by saving, and remembers the
-answer (`plugins/ritrovo_importer/src/lib.rs`, `Languages`). A language added to the
-site reaches a conference already imported only after a new one in that language.
+**Impact for Ritrovo.** `ritrovo_importer` finds out by saving, once for each language in
+each batch (`plugins/ritrovo_importer/src/lib.rs`, `Languages`), and learns the default
+from an item saved without one. An update refused for its language looks like any
+other failed update, so it costs two more statements to tell them apart.
 
 **Recommendation.** A read of the site's languages and its default, beside `variables`.
 

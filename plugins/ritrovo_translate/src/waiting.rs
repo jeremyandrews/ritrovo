@@ -13,7 +13,9 @@
 //! conferences (`migrations/002_conference_index.sql`, kept by [`index`]), and
 //! `query` over Live, which also has the conferences `trovato config import`
 //! wrote, for which the kernel fires no item tap
-//! (`crates/kernel/src/config_storage/direct.rs`, `save_item`).
+//! (`crates/kernel/src/config_storage/direct.rs`, `save_item`). What Live says is
+//! put into the index first, which holds each title too, so that the database
+//! orders the whole list.
 //!
 //! Everything said about them is the kernel's own: `visible-items` drops what
 //! the reader may not see, `list-translations` says what is translated and
@@ -25,7 +27,7 @@ use trovato_sdk::host;
 use trovato_sdk::host_errors;
 use trovato_sdk::prelude::*;
 
-/// This plugin's own table of conferences and when they start.
+/// This plugin's own table of conferences, their titles and when they start.
 const INDEX: &str = "ritrovo_translate_conference";
 
 /// The most rows one `query` call answers.
@@ -41,10 +43,12 @@ const TRANSLATIONS_AT_ONCE: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub id: String,
+    /// Its title, as the index has it.
+    pub title: String,
     pub start_date: String,
 }
 
-/// Keep the index right for one saved item. A deleted item's row goes with it,
+/// Keep the index right for one item. A deleted item's row goes with it,
 /// by the table's foreign key.
 pub fn index(item: &Item) {
     if item.item_type != "conference" {
@@ -56,12 +60,7 @@ pub fn index(item: &Item) {
         .get("field_start_date")
         .and_then(serde_json::Value::as_str);
     let kept = match start {
-        Some(start) => host::db::upsert(
-            INDEX,
-            &serde_json::json!({"item_id": id, "start_date": start}),
-            &serde_json::json!({"target": ["item_id"]}),
-        )
-        .map(|_| ()),
+        Some(start) => keep(&id, &item.title, start),
         None => host::db::delete(INDEX, &serde_json::json!({"item_id": id})).map(|_| ()),
     };
     if let Err(code) = kept {
@@ -73,49 +72,97 @@ pub fn index(item: &Item) {
     }
 }
 
-/// Every conference waiting for a translation, soonest first. Conferences that
-/// start on one day are in no order yet: that is by title, which
-/// [`crate::queue`] reads for the days it shows.
-pub fn all() -> Result<Vec<Waiting>, i32> {
-    let mut starts: HashMap<String, String> = HashMap::new();
-    let ours = serde_json::json!({
-        "base_table": INDEX,
-        "fields": [{"field_name": "item_id"}, {"field_name": "start_date"}],
-        "filters": [upcoming("start_date")],
-        "sorts": [{"field": "item_id", "direction": "asc"}],
-    });
-    let live = serde_json::json!({
+fn keep(id: &str, title: &str, start: &str) -> Result<(), i32> {
+    host::db::upsert(
+        INDEX,
+        &serde_json::json!({"item_id": id, "title": title, "start_date": start}),
+        &serde_json::json!({"target": ["item_id"]}),
+    )
+    .map(|_| ())
+}
+
+/// Every upcoming conference: its id, title and start date, by start date, then
+/// title, then id, as the database sorts text.
+fn upcoming() -> Result<Vec<[String; 3]>, i32> {
+    let mut ours = indexed()?;
+    let known: HashMap<&str, (&str, &str)> = ours
+        .iter()
+        .map(|[id, title, start]| (id.as_str(), (title.as_str(), start.as_str())))
+        .collect();
+    let live = every_row(&serde_json::json!({
         "base_table": "item",
         "item_type": "conference",
         "fields": [
             {"field_name": "id"},
+            {"field_name": "title"},
             {"field_name": "fields.field_start_date", "label": "start_date"},
         ],
-        "filters": [upcoming("fields.field_start_date")],
+        "filters": [from_today("fields.field_start_date")],
         "sorts": [{"field": "id", "direction": "asc"}],
-    });
-    for (definition, id) in [(ours, "item_id"), (live, "id")] {
-        for row in every_row(&definition)? {
-            if let (Some(id), Some(start)) = (text(&row, id), text(&row, "start_date")) {
-                starts.insert(id, start);
-            }
+    }))?;
+    let mut behind = false;
+    for row in &live {
+        if let (Some(id), Some(title), Some(start)) =
+            (text(row, "id"), text(row, "title"), text(row, "start_date"))
+            && known.get(id.as_str()) != Some(&(title.as_str(), start.as_str()))
+        {
+            keep(&id, &title, &start)?;
+            behind = true;
         }
     }
+    if behind {
+        ours = indexed()?;
+    }
+    Ok(ours)
+}
 
-    let mut ids: Vec<String> = starts.keys().cloned().collect();
-    ids.sort_unstable();
-    let mut visible = Vec::new();
+/// What the index has of [`upcoming`].
+fn indexed() -> Result<Vec<[String; 3]>, i32> {
+    let rows = every_row(&serde_json::json!({
+        "base_table": INDEX,
+        "fields": [
+            {"field_name": "item_id"}, {"field_name": "title"}, {"field_name": "start_date"},
+        ],
+        "filters": [from_today("start_date")],
+        "sorts": [
+            {"field": "start_date", "direction": "asc"},
+            {"field": "title", "direction": "asc"},
+            {"field": "item_id", "direction": "asc"},
+        ],
+    }))?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some([
+                text(row, "item_id")?,
+                text(row, "title")?,
+                text(row, "start_date")?,
+            ])
+        })
+        .collect())
+}
+
+/// Every conference waiting for a translation, in the order of [`upcoming`].
+pub fn all() -> Result<Vec<Waiting>, i32> {
+    let upcoming = upcoming()?;
+    let ids: Vec<String> = upcoming.iter().map(|[id, _, _]| id.clone()).collect();
+    let mut visible = HashSet::new();
     for some in ids.chunks(VISIBLE_AT_ONCE) {
         visible.extend(host::visible_items(some, "view")?);
     }
 
     let mut translated: HashMap<String, HashSet<String>> = HashMap::new();
-    for some in visible.chunks(TRANSLATIONS_AT_ONCE) {
+    let seen: Vec<[String; 3]> = upcoming
+        .into_iter()
+        .filter(|[id, _, _]| visible.contains(id))
+        .collect();
+    let ids: Vec<String> = seen.iter().map(|[id, _, _]| id.clone()).collect();
+    for some in ids.chunks(TRANSLATIONS_AT_ONCE) {
         translations(some, &mut translated)?;
     }
 
     let mut waiting = Vec::new();
-    for id in visible {
+    for [id, title, start_date] in seen {
         let into = translated.get(&id);
         let has = |language: &str| into.is_some_and(|into| into.contains(language));
         // Translated into Italian: done, because only an Italian conference is
@@ -132,10 +179,12 @@ pub fn all() -> Result<Vec<Waiting>, i32> {
         {
             continue;
         }
-        let start_date = starts.get(&id).cloned().unwrap_or_default();
-        waiting.push(Waiting { id, start_date });
+        waiting.push(Waiting {
+            id,
+            title,
+            start_date,
+        });
     }
-    waiting.sort_unstable_by(|a, b| (&a.start_date, &a.id).cmp(&(&b.start_date, &b.id)));
     Ok(waiting)
 }
 
@@ -147,26 +196,32 @@ pub fn own_language(item: &Item) -> String {
 }
 
 /// The filter "today or later" on a date field.
-fn upcoming(field: &str) -> serde_json::Value {
+fn from_today(field: &str) -> serde_json::Value {
     serde_json::json!({
         "field": field, "operator": "greater_or_equal", "value": "current_date",
     })
 }
 
-/// Every row of a definition sorted by an id, read page by page by where the
-/// last one ended, so that a row written meanwhile moves none past the reader.
-fn every_row(definition: &serde_json::Value) -> Result<Vec<serde_json::Value>, i32> {
-    let id = definition["sorts"][0]["field"].as_str().unwrap_or("id");
+/// Every row of a definition whose ascending sorts end in an id, read page by
+/// page by where the last one ended, so that a row written meanwhile moves none
+/// past the reader.
+pub fn every_row(definition: &serde_json::Value) -> Result<Vec<serde_json::Value>, i32> {
+    let sorts: Vec<&str> = definition["sorts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|sort| sort["field"].as_str())
+        .collect();
+    let ends_at = |rows: &[serde_json::Value]| -> Option<Vec<serde_json::Value>> {
+        let last = rows.last()?;
+        Some(sorts.iter().map(|field| last[*field].clone()).collect())
+    };
     let mut rows: Vec<serde_json::Value> = Vec::new();
     loop {
+        let before = ends_at(&rows);
         let mut definition = definition.clone();
-        if let (Some(last), Some(filters)) = (
-            rows.last().and_then(|row| text(row, id)),
-            definition["filters"].as_array_mut(),
-        ) {
-            filters.push(serde_json::json!({
-                "field": id, "operator": "greater_than", "value": last,
-            }));
+        if let Some(last) = &before {
+            definition["filter_groups"] = after(&sorts, last);
         }
         let page = host::query(&definition, &serde_json::json!({"per_page": QUERY_PAGE}))?;
         // The kernel stopped looking before the page was full: what is missing
@@ -174,17 +229,39 @@ fn every_row(definition: &serde_json::Value) -> Result<Vec<serde_json::Value>, i
         if page.access_capped {
             return Err(host_errors::ERR_QUERY_BOUND);
         }
-        // A page that does not move past the last one would be asked for forever.
-        let before = rows.last().and_then(|row| text(row, id));
-        let ends = page.items.last().and_then(|row| text(row, id));
+        let stood_still = page.items.is_empty() || ends_at(&page.items) == before;
         rows.extend(page.items);
         if !page.has_next {
             return Ok(rows);
         }
-        if ends.is_none() || ends <= before {
+        // A page that does not move past the last one would be asked for forever.
+        if stood_still {
             return Err(host_errors::ERR_QUERY_BOUND);
         }
     }
+}
+
+/// The rows that sort after `last`, the values of `sorts` in the last row read:
+/// for each of them, one that comes before it is greater, or it is no less, and
+/// the last of all, the id, is greater.
+fn after(sorts: &[&str], last: &[serde_json::Value]) -> serde_json::Value {
+    let than = |n: usize, operator: &str| serde_json::json!({"field": sorts[n], "operator": operator, "value": last[n]});
+    (0..sorts.len())
+        .map(|n| {
+            let mut any: Vec<serde_json::Value> = (0..n)
+                .map(|earlier| than(earlier, "greater_than"))
+                .collect();
+            any.push(than(
+                n,
+                if n + 1 == sorts.len() {
+                    "greater_than"
+                } else {
+                    "greater_or_equal"
+                },
+            ));
+            serde_json::json!({"conjunction": "or", "filters": any})
+        })
+        .collect()
 }
 
 /// Note the languages each of `ids` is translated into. Translations carry their

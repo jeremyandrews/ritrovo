@@ -16,10 +16,7 @@
 //! is not worth an editor's time. The target is [`crate::target_language`] of
 //! the item's own `language` column, which is what the kernel's screen compares
 //! against when it refuses a translation into an item's own language. The
-//! selection is [`crate::waiting`]; this module sorts it, cuts the page and
-//! draws it.
-
-use std::ops::Range;
+//! selection is [`crate::waiting`]; this module cuts the page and draws it.
 
 use trovato_sdk::host;
 use trovato_sdk::prelude::*;
@@ -71,88 +68,37 @@ pub struct Draft {
 
 /// Read one page of the queue: the rows and the total across all pages.
 ///
-/// The order is by start date, then title, then id. Only the days the page
-/// touches need their titles read to know which rows are on it.
+/// The order is by start date, then title, then id; only the page's own
+/// conferences are read.
 pub fn load(page: usize) -> Result<(Vec<Row>, usize), i32> {
     let waiting = crate::waiting::all()?;
     let total = waiting.len();
-    let days: Vec<&str> = waiting.iter().map(|w| w.start_date.as_str()).collect();
-    let Some((read, shown)) = window(&days, page) else {
-        return Ok((Vec::new(), total));
-    };
-
-    let mut items = Vec::new();
-    for one in &waiting[read] {
-        // Gone or withdrawn since the list was read: the next look has it right.
-        if let Some(item) = host::get_item(&one.id)? {
-            items.push((one, item));
-        }
-    }
-    items.sort_by_cached_key(|(one, item)| {
-        (
-            one.start_date.clone(),
-            title_key(&item.title),
-            one.id.clone(),
-        )
-    });
+    let shown = waiting
+        .into_iter()
+        .skip(page.saturating_sub(1).saturating_mul(PAGE_SIZE))
+        .take(PAGE_SIZE);
 
     let mut rows = Vec::new();
-    for (one, item) in items.into_iter().skip(shown.start).take(shown.len()) {
+    for one in shown {
+        // Gone or withdrawn since the list was read: the next look has it right.
+        let Some(item) = host::get_item(&one.id)? else {
+            continue;
+        };
+        // Renamed where no tap told the index: the next look has it in its place.
+        if item.title != one.title {
+            crate::waiting::index(&item);
+        }
         let language = crate::waiting::own_language(&item);
         rows.push(Row {
             draft: draft_of(&one.id, crate::target_language(&language))?,
-            id: one.id.clone(),
+            id: one.id,
             title: item.title,
             language,
-            start_date: one.start_date.clone(),
+            start_date: one.start_date,
             stage_id: item.stage_id.to_string(),
         });
     }
     Ok((rows, total))
-}
-
-/// Which of `days`, the start dates of everything waiting in order, a page needs
-/// read: the whole of each day it touches. And where the page's own rows are
-/// within that. `None` when the page is past the end.
-fn window(days: &[&str], page: usize) -> Option<(Range<usize>, Range<usize>)> {
-    let first = page.max(1).checked_sub(1)?.checked_mul(PAGE_SIZE)?;
-    let last = days.len().min(first.saturating_add(PAGE_SIZE));
-    let (opens, closes) = (days.get(first)?, days.get(last.checked_sub(1)?)?);
-    let from = days.partition_point(|day| day < opens);
-    let to = days.partition_point(|day| day <= closes);
-    Some((from..to, first - from..last - from))
-}
-
-/// How a title sorts: letters without regard to case or the accents of the
-/// languages Ritrovo reads, after digits, after everything else, and then lower
-/// case first. That is the order PostgreSQL gave the queue in the demo's
-/// `en_US.utf8`, where its rows used to be sorted.
-fn title_key(title: &str) -> (Vec<(u8, char)>, Vec<bool>) {
-    let mut letters = Vec::new();
-    let mut capitals = Vec::new();
-    for c in title.chars() {
-        capitals.push(c.is_uppercase());
-        for c in c.to_lowercase() {
-            let plain = match c {
-                'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-                'ç' => 'c',
-                'è' | 'é' | 'ê' | 'ë' => 'e',
-                'ì' | 'í' | 'î' | 'ï' => 'i',
-                'ñ' => 'n',
-                'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
-                'ù' | 'ú' | 'û' | 'ü' => 'u',
-                'ý' | 'ÿ' => 'y',
-                other => other,
-            };
-            let class = if plain.is_alphabetic() {
-                2
-            } else {
-                u8::from(plain.is_numeric())
-            };
-            letters.push((class, plain));
-        }
-    }
-    (letters, capitals)
 }
 
 /// The model's draft of one conference in one language, if there is one.
@@ -352,32 +298,6 @@ mod tests {
         );
         let without = draft(&serde_json::json!({"title": "D", "fields": {}, "model": "m"}));
         assert_eq!(without.description, "");
-    }
-
-    /// A page reads whole days, so the titles that decide which rows of a day it
-    /// shows are all there to be compared.
-    #[test]
-    fn a_page_reads_the_whole_of_every_day_it_touches() {
-        let mut days = vec!["2027-01-01"; 30];
-        days.extend(vec!["2027-01-02"; 40]);
-        days.extend(vec!["2027-01-03"; 60]);
-        assert_eq!(window(&days, 1), Some((0..70, 0..50)));
-        assert_eq!(window(&days, 2), Some((30..130, 20..70)));
-        assert_eq!(window(&days, 3), Some((70..130, 30..60)));
-        assert_eq!(window(&days, 4), None);
-        assert_eq!(window(&days, usize::MAX), None);
-        assert_eq!(window(&[], 1), None);
-    }
-
-    /// `ORDER BY title` in `en_US.utf8`, which is where the queue was sorted.
-    #[test]
-    fn titles_sort_as_the_database_sorted_them() {
-        let mut titles = ["Zeta", "École", "beta", "ab", "Alpha", "a-b", "Ab", "3D"];
-        titles.sort_by_cached_key(|title| title_key(title));
-        assert_eq!(
-            titles,
-            ["3D", "a-b", "ab", "Ab", "Alpha", "beta", "École", "Zeta"]
-        );
     }
 
     #[test]

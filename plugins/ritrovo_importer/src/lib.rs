@@ -103,19 +103,14 @@ const STATE_HISTORICAL_QUEUED: &str = "historical_import_queued";
 const STATE_HISTORICAL_LANDED: &str = "historical_import_landed";
 
 /// State key holding when the last cron call that rendered the tiles began, in
-/// Unix seconds. `scripts/serve-demo.sh` waits for one that began after the
+/// Unix seconds: a call that stored every tile, unchanged ones included, and the
+/// topic names search reads. `scripts/serve-demo.sh` waits for one that began after the
 /// configuration was imported.
 const STATE_TILES_RENDERED: &str = "tiles_rendered";
 
-/// Prefix of the state keys for what is known of a language: `"language.{code}"`,
-/// holding [`SITE_LANGUAGE`] or [`REFUSED_LANGUAGE`]. See [`Languages`].
-const STATE_LANGUAGE_PREFIX: &str = "language";
-
-/// The site has this language.
-const SITE_LANGUAGE: &str = "site";
-
-/// The kernel refused an item in this language.
-const REFUSED_LANGUAGE: &str = "refused";
+/// State key holding the site's default language, as the kernel last gave it to
+/// an item saved without one. See [`Languages`].
+const STATE_DEFAULT_LANGUAGE: &str = "default_language";
 
 /// State key tracking the topic offset for round-robin scheduling.
 const STATE_TOPIC_OFFSET: &str = "topic_offset";
@@ -745,7 +740,15 @@ pub fn tap_cron(input: CronInput) -> serde_json::Value {
     let search = search_text::refresh();
     // And the tiles, which are views of the same data (see `tiles`).
     let tiles = tiles::refresh();
-    save_state(STATE_TILES_RENDERED, &began.to_string());
+    if search_text::succeeded(&search) && tiles::succeeded(&tiles) {
+        save_state(STATE_TILES_RENDERED, &began.to_string());
+    } else {
+        host::log(
+            "warn",
+            PLUGIN_NAME,
+            &format!("the tiles are not all up to date: {search} {tiles}"),
+        );
+    }
 
     if !should_import(now) {
         return serde_json::json!({"status": "skipped", "reason": "too_soon", "search_text": search, "tiles": tiles});
@@ -974,7 +977,7 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
     let Some(existing) = load_existing_conferences(&source_ids) else {
         return Err(record_batch_failure(&topic, year, "conferences_unreadable"));
     };
-    let mut languages = Languages::load();
+    let mut languages = Languages::default();
 
     let mut imported = 0u64;
     let mut updated = 0u64;
@@ -1303,57 +1306,70 @@ fn existing_conference(row: &serde_json::Value) -> Option<ExistingConference> {
     })
 }
 
-/// What is known of the languages an item of this site may be in.
+/// What one batch finds out of the languages an item of this site may be in.
 ///
 /// The kernel's `language` table is closed to plugins (Trovato `e1ee4726`) and no
-/// host interface lists the languages. The kernel does say, of one item, that its
-/// language is not the site's: `save-item` refuses it, and an update of the
-/// column breaks its foreign key. So a save states the language, does without it
-/// when that is what was wrong, and the answer is kept in `ritrovo_state`.
+/// host interface lists the languages or names the default one. The kernel does
+/// say, of one item, that its language is not the site's: `save-item` refuses it,
+/// and an update of the column breaks its foreign key. So a save states the
+/// language, and does without it when that is what was wrong.
 ///
-/// Every new conference asks again, so a language added to the site is taken up
-/// by the next new conference in it, and by that language's other conferences on
-/// the import after.
+/// A refusal is kept for the batch and no longer: an update that fails says only
+/// that it failed, and a language may be added to the site at any time, so each
+/// batch asks again.
+#[derive(Default)]
 struct Languages {
-    /// `language.*` in `ritrovo_state`, by code: whether the site has it.
-    known: HashMap<String, bool>,
-    /// Refused to a new conference of this batch, so not worth asking again.
-    refused_now: Vec<String>,
+    /// Refused in this batch, so not worth asking again.
+    refused: Vec<String>,
+    /// The site's default language, once looked for: `None` inside when nothing
+    /// says what it is.
+    default: Option<Option<String>>,
 }
 
 impl Languages {
-    fn load() -> Self {
-        let rows: Vec<serde_json::Value> = host::query_raw(
-            "SELECT name, value FROM ritrovo_state WHERE name LIKE 'language.%'",
-            &[],
-        )
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
-        let known = rows
-            .iter()
-            .filter_map(|row| {
-                let code = row.get("name")?.as_str()?.split_once('.')?.1;
-                Some((
-                    code.to_string(),
-                    row.get("value")?.as_str()? == SITE_LANGUAGE,
-                ))
-            })
-            .collect();
-        Self {
-            known,
-            refused_now: Vec::new(),
+    fn refuses(&self, code: &str) -> bool {
+        self.refused.iter().any(|refused| refused == code)
+    }
+
+    fn refuse(&mut self, code: &str) {
+        if !self.refuses(code) {
+            self.refused.push(code.to_string());
         }
     }
 
-    /// Keep what the kernel said of `code`, writing only what is new.
-    fn learn(&mut self, code: &str, has: bool) {
-        if self.known.insert(code.to_string(), has) != Some(has) {
-            save_state(
-                &format!("{STATE_LANGUAGE_PREFIX}.{code}"),
-                if has { SITE_LANGUAGE } else { REFUSED_LANGUAGE },
-            );
+    /// Keep the language the kernel gave an item saved without one, which is the
+    /// site's default, writing it only when it is new.
+    fn learn_default(&mut self, code: &str) {
+        if self.default.as_ref().and_then(Option::as_deref) == Some(code) {
+            return;
         }
+        if load_state_str(STATE_DEFAULT_LANGUAGE).as_deref() != Some(code) {
+            save_state(STATE_DEFAULT_LANGUAGE, code);
+        }
+        self.default = Some(Some(code.to_string()));
+    }
+
+    /// The site's default language: what the kernel last gave an item saved
+    /// without one, else what most conferences are in that are not in their own.
+    /// `None` when there is neither to go by.
+    fn site_default(&mut self) -> Option<String> {
+        self.default
+            .get_or_insert_with(|| {
+                load_state_str(STATE_DEFAULT_LANGUAGE)
+                    .filter(|code| !code.is_empty())
+                    .or_else(|| {
+                        let raw = host::query_raw(
+                            "SELECT language FROM item \
+                              WHERE type = 'conference' AND language <> fields->>'field_language' \
+                              GROUP BY language ORDER BY count(*) DESC, language LIMIT 1",
+                            &[],
+                        )
+                        .ok()?;
+                        let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).ok()?;
+                        Some(rows.first()?["language"].as_str()?.to_string())
+                    })
+            })
+            .clone()
     }
 }
 
@@ -1542,7 +1558,7 @@ fn insert_conference(
     });
     let language = fields["field_language"]
         .as_str()
-        .filter(|code| !languages.refused_now.iter().any(|refused| refused == code))
+        .filter(|code| !languages.refuses(code))
         .map(str::to_string);
     if let Some(code) = &language {
         item["language"] = serde_json::json!(code);
@@ -1558,11 +1574,14 @@ fn insert_conference(
         item.remove("language");
         saved = host::save_item(&serde_json::json!(item));
         if saved.is_ok() {
-            languages.learn(code, false);
-            languages.refused_now.push(code.clone());
+            languages.refuse(code);
         }
-    } else if let (Some(code), Ok(_)) = (&language, &saved) {
-        languages.learn(code, true);
+    }
+    if item.get("language").is_none()
+        && let Ok(Some(saved)) = &saved
+        && let Some(code) = &saved.language
+    {
+        languages.learn_default(code);
     }
 
     let code = match saved {
@@ -1645,8 +1664,9 @@ fn find_conference(source_id: &str) -> Option<ExistingConference> {
 /// topics the row holds when the update runs and the incoming ones, sorted, so
 /// the update cannot lose a topic whichever batch commits last.
 ///
-/// The item's own `language` follows `field_language` as on an insert, for a
-/// language not known to be refused (see [`Languages`]).
+/// The item's own `language` follows `field_language` as on an insert. When the
+/// site has not that language, the item keeps the one it has, or goes to the
+/// site's default if the one it has was its conference's and no longer is.
 fn update_conference(
     item_id: &str,
     conf: &ConfsTechEntry,
@@ -1656,7 +1676,7 @@ fn update_conference(
     languages: &mut Languages,
 ) -> Updated {
     let updates = build_source_fields(conf, source_id, merged_topics);
-    let update = |language: Option<&str>| {
+    let update = |language: Option<&str>, default: Option<&str>| {
         host::execute_raw(
             UPDATE_CONFERENCE_SQL,
             &[
@@ -1665,24 +1685,24 @@ fn update_conference(
                 serde_json::json!(updates.to_string()),
                 serde_json::json!(item_id),
                 serde_json::json!(language),
+                serde_json::json!(default),
             ],
         )
     };
 
     let language = updates["field_language"]
         .as_str()
-        .filter(|code| languages.known.get(*code) != Some(&false));
-    let mut written = update(language);
-    if let Some(code) = language {
-        if written.is_ok() {
-            languages.learn(code, true);
-        } else {
-            // Its language, or the database. If it can be written without the
-            // language, it was the language.
-            written = update(None);
-            if written.is_ok() {
-                languages.learn(code, false);
-            }
+        .filter(|code| !languages.refuses(code));
+    let mut written = match language {
+        Some(code) => update(Some(code), None),
+        None => update(None, languages.site_default().as_deref()),
+    };
+    if let (Some(code), Err(_)) = (language, &written) {
+        // Its language, or the database: the error does not say. If it can be
+        // written without the language and still not with it, it was the language.
+        written = update(None, languages.site_default().as_deref());
+        if written.is_ok() && update(Some(code), None).is_err() {
+            languages.refuse(code);
         }
     }
 

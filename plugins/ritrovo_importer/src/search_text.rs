@@ -81,6 +81,13 @@ pub fn refresh() -> serde_json::Value {
     serde_json::json!({ "topic_names_written": written })
 }
 
+/// Whether what [`refresh`] answered is a value that is up to date.
+pub fn succeeded(answer: &serde_json::Value) -> bool {
+    answer["topic_names_written"]
+        .as_i64()
+        .is_some_and(|n| n >= 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

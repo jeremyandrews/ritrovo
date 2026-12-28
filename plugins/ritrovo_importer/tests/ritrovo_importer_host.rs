@@ -553,6 +553,7 @@ fn a_conference_update_keeps_topics_another_batch_added_since_it_read_them() {
             .bind(stale.to_string())
             .bind(id.to_string())
             .bind("en")
+            .bind("en")
             .execute(&pool)
             .await
             .unwrap();
@@ -830,8 +831,9 @@ fn a_conference_is_recorded_in_its_language_only_if_the_site_has_it() {
         }
 
         // The feed corrects a language: to one the site has not, and back. The
-        // second is tried on an update alone, with nothing known of German.
-        sqlx::query("DELETE FROM ritrovo_state WHERE name LIKE 'language.%'")
+        // second is tried on an update alone, with the site's default language not
+        // written down: the other two say what it is.
+        sqlx::query("DELETE FROM ritrovo_state WHERE name = 'default_language'")
             .execute(&pool)
             .await
             .unwrap();
@@ -849,6 +851,211 @@ fn a_conference_is_recorded_in_its_language_only_if_the_site_has_it() {
             .execute(&pool)
             .await
             .unwrap();
+    });
+}
+
+/// A site's languages change, and a write can fail for reasons of its own, so
+/// nothing a batch concludes about a language outlives it: an update that failed
+/// once still stores the language, and a language added to the site reaches the
+/// conferences already there when they are next imported, with no new one needed.
+#[test]
+fn a_language_is_asked_of_the_site_again_by_every_batch() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let own = async |title: &str| -> String {
+            sqlx::query_scalar("SELECT language FROM item WHERE title = $1")
+                .bind(title)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let import = async |conferences: serde_json::Value| {
+            let report = import_batch(&pool, conferences).await;
+            assert_eq!(report["status"], "ok", "{report}");
+        };
+        import(serde_json::json!([
+            held_in("Quoll Uno", "EN"),
+            held_in("Quoll Due", "EN"),
+            held_in("Quoll Drei", "DE"),
+        ]))
+        .await;
+
+        // The feed now says Italian. The first write of all fails; then, of the
+        // second conference's, every one that states a language.
+        for sql in [
+            "CREATE SEQUENCE quoll_writes",
+            "CREATE FUNCTION quoll_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+               IF nextval('quoll_writes') = 1 \
+                  OR (NEW.title = 'Quoll Due' AND NEW.language = 'it') THEN \
+                 RAISE EXCEPTION 'a passing failure'; \
+               END IF; \
+               RETURN NEW; END $$",
+            "CREATE TRIGGER quoll_fails BEFORE UPDATE ON item \
+               FOR EACH ROW EXECUTE FUNCTION quoll_fails()",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let italian = serde_json::json!([held_in("Quoll Uno", "IT"), held_in("Quoll Due", "IT")]);
+        import(italian.clone()).await;
+        for sql in [
+            "DROP TRIGGER quoll_fails ON item",
+            "DROP FUNCTION quoll_fails()",
+            "DROP SEQUENCE quoll_writes",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        assert_eq!(
+            own("Quoll Uno").await,
+            "it",
+            "a failure that passed was taken for an answer"
+        );
+        assert_eq!(own("Quoll Due").await, "en");
+        import(italian).await;
+        assert_eq!(
+            own("Quoll Due").await,
+            "it",
+            "one batch's conclusion was kept"
+        );
+
+        assert_eq!(own("Quoll Drei").await, "en", "the site has no German");
+        sqlx::query("INSERT INTO language (id, label) VALUES ('de', 'Deutsch')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        import(serde_json::json!([held_in("Quoll Drei", "DE")])).await;
+        assert_eq!(own("Quoll Drei").await, "de");
+
+        for sql in [
+            "DELETE FROM item WHERE type = 'conference'",
+            "DELETE FROM language WHERE id = 'de'",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+    });
+}
+
+/// What a conference falls back to is the site's own default language, whatever
+/// it is: a site need not have English.
+#[test]
+fn a_conference_in_no_site_language_is_in_the_site_s_default() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let default_is = async |code: &str| {
+            for sql in [
+                "UPDATE language SET is_default = false WHERE is_default",
+                "UPDATE language SET is_default = true WHERE id = $1",
+            ] {
+                let query = sqlx::query(sql);
+                let query = if sql.contains("$1") {
+                    query.bind(code)
+                } else {
+                    query
+                };
+                query.execute(&pool).await.unwrap();
+            }
+        };
+        let own = async || -> String {
+            sqlx::query_scalar("SELECT language FROM item WHERE title = 'Quoll Uno'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let import = async |name: &str, held: &str| {
+            let report = import_batch(&pool, serde_json::json!([held_in(name, held)])).await;
+            assert_eq!(report["status"], "ok", "{report}");
+        };
+        default_is("it").await;
+
+        // With nothing to say what the default is, the item keeps a language the
+        // site has.
+        import("Quoll Uno", "EN").await;
+        assert_eq!(own().await, "en");
+        import("Quoll Uno", "DE").await;
+        assert_eq!(own().await, "en");
+
+        // A new conference in no site language gets the default, and with it known
+        // an existing one goes there too.
+        import("Quoll Nuovo", "DE").await;
+        let fresh: String =
+            sqlx::query_scalar("SELECT language FROM item WHERE title = 'Quoll Nuovo'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(fresh, "it");
+        import("Quoll Uno", "EN").await;
+        import("Quoll Uno", "DE").await;
+        assert_eq!(own().await, "it");
+
+        default_is("en").await;
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    });
+}
+
+/// A conference of the feed, held in the language `locales` names.
+fn held_in(name: &str, locales: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "url": "https://lingua-quoll.example",
+        "startDate": "2027-03-01",
+        "endDate": "2027-03-02",
+        "city": "Bolzano",
+        "country": "Italy",
+        "locales": locales,
+    })
+}
+
+/// `tiles_rendered` is what the demo waits for before it is called ready, so it
+/// is written only by a cron call that stored every tile and the topic names
+/// search reads. One that could not leaves the last mark where it was.
+#[test]
+fn a_cron_call_that_could_not_render_everything_does_not_say_it_did() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let marked = async || {
+            count(
+                &pool,
+                "SELECT count(*) FROM ritrovo_state WHERE name = 'tiles_rendered'",
+            )
+            .await
+        };
+        // Not a day since the last import, so cron fetches nothing.
+        sqlx::query(
+            "INSERT INTO ritrovo_state (name, value) \
+             VALUES ('last_import', EXTRACT(EPOCH FROM NOW())::bigint::text)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (what, broken, mended) in [
+            (
+                "a tile's query",
+                "ALTER TABLE category_tag RENAME COLUMN slug TO slug_away",
+                "ALTER TABLE category_tag RENAME COLUMN slug_away TO slug",
+            ),
+            (
+                "a tile's write",
+                "ALTER TABLE ritrovo_importer_tile RENAME TO ritrovo_importer_tile_away",
+                "ALTER TABLE ritrovo_importer_tile_away RENAME TO ritrovo_importer_tile",
+            ),
+            (
+                "the topic names",
+                "ALTER TABLE category_tag_hierarchy RENAME TO category_tag_hierarchy_away",
+                "ALTER TABLE category_tag_hierarchy_away RENAME TO category_tag_hierarchy",
+            ),
+        ] {
+            sqlx::query(broken).execute(&pool).await.unwrap();
+            let report = run_cron(&pool).await;
+            sqlx::query(mended).execute(&pool).await.unwrap();
+            assert_eq!(marked().await, 0, "{what} failed: {report}");
+        }
+        let report = run_cron(&pool).await;
+        assert_eq!(marked().await, 1, "{report}");
     });
 }
 

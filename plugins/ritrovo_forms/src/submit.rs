@@ -24,8 +24,8 @@
 //!   `b1da3ab8` (`G-FILE-NO-HOST-API`, fixed), and step 2 has no field for one
 //!   yet. The review step says so rather than leaving a reader wondering.
 //! - **Topics** are collected on step 2 as a list of checkboxes, one per term
-//!   of the `topics` category, read from this plugin's copy of it
-//!   ([`topic_saved`]). `field_topics` is a `CategoryReference` (STATUS 29.1), so
+//!   of the `topics` category, read from the kernel through `query`
+//!   ([`load_topics`]). `field_topics` is a `CategoryReference` (STATUS 29.1), so
 //!   it is stored as the kernel stores one: a JSON array of tag uuid strings.
 //!   Every posted id is checked against the category here, so that a wrong one
 //!   is an answer on step 2 and not a refusal of the finished conference.
@@ -531,7 +531,7 @@ fn confirm(request: &ApiRequest, draft: &str) -> ApiResponse {
         return page_with_status(422, 1, draft, &answers, &errors, request);
     }
 
-    let Some(item_id) = create(&answers) else {
+    let Some(item_id) = create(&request.user_id, &answers) else {
         host::log(
             "error",
             "ritrovo_forms",
@@ -684,7 +684,7 @@ fn store(user_id: &str, draft: &str, step: i16, answers: &Answers) -> Option<Str
 /// Version 4, from the kernel's CSPRNG. The draft id is a capability — it names
 /// a row somebody can continue — so it has to be unguessable as well as unique,
 /// which rules out anything derived from a counter or a clock.
-fn new_uuid() -> Option<String> {
+pub(crate) fn new_uuid() -> Option<String> {
     let hex = host::crypto_random_bytes(16).ok()?;
     if hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -726,7 +726,11 @@ fn discard(user_id: &str, draft: &str) {
 /// site default otherwise, as `ritrovo_importer` writes it: the translation
 /// queue reads it to pick a target. The kernel refuses a language the site does
 /// not have as a value it cannot read, so that refusal is asked again without.
-fn create(answers: &Answers) -> Option<String> {
+///
+/// The submission is written down before it is saved, and not saved when it
+/// cannot be: the submitter keeps the draft and is asked to try again.
+fn create(user_id: &str, answers: &Answers) -> Option<String> {
+    let arrival = crate::arrival::expect(user_id, &answers.name)?;
     let mut conference = serde_json::json!({
         "type": "conference",
         "title": answers.name,
@@ -743,7 +747,7 @@ fn create(answers: &Answers) -> Option<String> {
     match saved {
         Ok(Some(item)) => {
             let id = item.id.to_string();
-            crate::arrival::send(&id);
+            crate::arrival::send(&arrival, &id);
             Some(id)
         }
         Ok(None) => None,

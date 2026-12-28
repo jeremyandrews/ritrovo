@@ -465,13 +465,16 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
                 "fields": fields,
                 "log": log,
             })) {
-                Ok(Some(_)) => ToolResponse::output_with_summary(
-                    serde_json::json!({
-                        "conference": item.id.to_string(),
-                        "cfp_end_date": date,
-                    }),
-                    format!("CFP end date of {} is now {date}", item.title),
-                ),
+                Ok(Some(_)) => {
+                    forget_proposal(request);
+                    ToolResponse::output_with_summary(
+                        serde_json::json!({
+                            "conference": item.id.to_string(),
+                            "cfp_end_date": date,
+                        }),
+                        format!("CFP end date of {} is now {date}", item.title),
+                    )
+                }
                 Ok(None) => ToolResponse::not_found("the conference no longer exists"),
                 Err(code) => ToolResponse::failed(
                     "internal",
@@ -487,6 +490,12 @@ const CONVERSATIONS: &str = "ritrovo_cfp_conversation";
 
 /// This plugin's own record of which conference each proposal is for.
 const PROPOSALS: &str = "ritrovo_cfp_proposal";
+
+/// How long a proposal nobody applied is remembered, in seconds: 90 days. The
+/// kernel offers one for 7 unless the site says otherwise
+/// (`tools.proposal_expiry_days`); one offered for longer than this can no longer
+/// be applied and has to be asked for again.
+const PROPOSAL_KEPT: u64 = 90 * 86_400;
 
 /// Why a call that names another conversation's conference is refused.
 const ANOTHER: &str =
@@ -542,7 +551,8 @@ fn may_name(request: &ToolRequest, conference: &str) -> Result<(), &'static str>
 }
 
 /// Write down which conference a proposal is for, so that Apply can hold it to
-/// that. A Describe that stores no proposal has none to write.
+/// that, and let go of those too old to be applied. A Describe that stores no
+/// proposal has none to write.
 fn note_proposal(request: &ToolRequest, conference: &str) -> Result<(), i32> {
     let Some(proposal) = request.proposal_id.as_deref() else {
         return Ok(());
@@ -551,8 +561,35 @@ fn note_proposal(request: &ToolRequest, conference: &str) -> Result<(), i32> {
         PROPOSALS,
         &serde_json::json!({"proposal_id": proposal, "conference": conference}),
         &serde_json::json!({"target": ["proposal_id"]}),
-    )
-    .map(|_| ())
+    )?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let old = serde_json::json!([
+        {"field": "created", "op": "<", "value": now.saturating_sub(PROPOSAL_KEPT)},
+    ]);
+    if let Err(code) = host::db::delete(PROPOSALS, &old) {
+        not_forgotten(code);
+    }
+    Ok(())
+}
+
+/// Let go of a proposal that was applied: the kernel applies one once.
+fn forget_proposal(request: &ToolRequest) {
+    if let Some(proposal) = request.proposal_id.as_deref()
+        && let Err(code) =
+            host::db::delete(PROPOSALS, &serde_json::json!({"proposal_id": proposal}))
+    {
+        not_forgotten(code);
+    }
+}
+
+fn not_forgotten(code: i32) {
+    host::log(
+        "warn",
+        "ritrovo_cfp",
+        &format!("a finished proposal could not be cleared: host error {code}"),
+    );
 }
 
 /// The one line a proposal card shows.

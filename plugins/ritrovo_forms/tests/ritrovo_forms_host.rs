@@ -756,6 +756,7 @@ fn an_anonymous_visitor_cannot_reach_the_submission_form() {
 fn the_kernel_still_refuses_a_member_s_create_on_incoming() {
     serial(async {
         let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
         host::import_demo_config(&pool).await;
         host::create_demo_users(&pool).await;
         clear_conferences(&pool).await;
@@ -865,6 +866,142 @@ fn a_submission_no_timer_moved_is_hidden_until_cron_moves_it() {
             .await
             .unwrap();
         assert_eq!(left, 0, "a submission is still written down as arriving");
+        clear_conferences(&pool).await;
+    });
+}
+
+/// A submission that cannot be written down is not saved: nothing would be sure
+/// to move it. The member keeps the draft, and it goes through afterwards.
+#[test]
+fn a_submission_that_cannot_be_written_down_is_refused_and_keeps_its_draft() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        clear_conferences(&pool).await;
+        let app = host::app().await;
+        let (cookies, _) = app.login_as_new_member(&[]).await;
+        let conferences = async || -> i64 {
+            sqlx::query_scalar("SELECT count(*) FROM item WHERE type = 'conference'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        let (draft, token) = submit_to_review(app, &cookies, "Kept+Conf").await;
+        sqlx::query("ALTER TABLE ritrovo_forms_arrival RENAME TO ritrovo_forms_arrival_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let refused = confirm(app, &cookies, &draft, &token).await;
+        sqlx::query("ALTER TABLE ritrovo_forms_arrival_away RENAME TO ritrovo_forms_arrival")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(refused.status, 500, "{}", refused.body);
+        assert!(
+            refused.body.contains("Please try again"),
+            "{}",
+            refused.body
+        );
+        assert_eq!(
+            conferences().await,
+            0,
+            "it was saved with nobody to move it"
+        );
+
+        let done = confirm(app, &cookies, &draft, &token).await;
+        assert_eq!(done.status, 200, "{}", done.body);
+        assert_eq!(conferences().await, 1);
+        clear_conferences(&pool).await;
+    });
+}
+
+/// A request that ended between saving the conference and naming it leaves a row
+/// with no conference. Cron finds it by its member, title and time, moves that one
+/// and no other, and lets go of a row whose save never happened.
+#[test]
+fn cron_finds_a_submission_whose_request_ended_before_it_was_named() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        clear_conferences(&pool).await;
+        let app = host::app().await;
+        let (cookies, _) = app.login_as_new_member(&[]).await;
+        let (other, _) = app.login_as_new_member(&[]).await;
+        for (jar, name) in [
+            (&cookies, "Tom+%26+Ana%27s+%3CConf%3E"),
+            (&other, "Tom+%26+Ana%27s+%3CConf%3E"),
+            (&cookies, "Other+Conf"),
+        ] {
+            submit(app, jar, name).await;
+        }
+        let sweep = async || {
+            let disp = host::dispatcher(PLUGIN);
+            host::json(
+                &host::dispatch(
+                    &pool,
+                    &disp,
+                    PLUGIN,
+                    "tap_cron",
+                    &serde_json::json!({"timestamp": host::now()}).to_string(),
+                    host::background(&pool).await,
+                    host::offline_client(),
+                )
+                .await,
+            )
+        };
+        let run = async |sql: &'static str| {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        };
+        // Only the first member's first conference is left written down, unnamed.
+        run("DELETE FROM scheduled_timer WHERE owner = 'ritrovo_forms'").await;
+        run(
+            "DELETE FROM ritrovo_forms_arrival WHERE title = 'Other Conf' OR user_id <> \
+             (SELECT author_id FROM item WHERE title = 'Other Conf')",
+        )
+        .await;
+        run("UPDATE ritrovo_forms_arrival SET item_id = NULL").await;
+        // One whose save failed.
+        run(
+            "INSERT INTO ritrovo_forms_arrival (id, user_id, title, created) \
+             SELECT gen_random_uuid(), user_id, 'Never Saved Conf', created - 700 \
+               FROM ritrovo_forms_arrival",
+        )
+        .await;
+
+        let waiting = async || -> Vec<String> {
+            sqlx::query_scalar("SELECT title FROM ritrovo_forms_arrival ORDER BY title")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let first = sweep().await;
+        assert_eq!(first["left"], 0, "{first}");
+        assert_eq!(
+            waiting().await,
+            ["Tom & Ana's <Conf>"],
+            "a request that may still be running was taken for dead, or a dead one kept"
+        );
+
+        run("UPDATE ritrovo_forms_arrival SET created = created - 700").await;
+        let second = sweep().await;
+        assert_eq!(
+            (&second["moved"], &second["left"]),
+            (&1.into(), &0.into()),
+            "{second}"
+        );
+        assert!(waiting().await.is_empty());
+        let moved: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT i.title, i.author_id = o.author_id FROM item i, item o \
+              WHERE o.title = 'Other Conf' AND i.stage_id::text = $1",
+        )
+        .bind(host::INCOMING_STAGE)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(moved, [("Tom & Ana's <Conf>".to_string(), true)]);
         clear_conferences(&pool).await;
     });
 }
@@ -1114,6 +1251,13 @@ fn going_back_to_step_one_keeps_the_answers_and_the_draft() {
 
 /// Submit a conference with nothing but the answers it needs.
 async fn submit(app: &host::App, cookies: &str, name: &str) {
+    let (draft, review) = submit_to_review(app, cookies, name).await;
+    let done = confirm(app, cookies, &draft, &review).await;
+    assert_eq!(done.status, 200, "{}", done.body);
+}
+
+/// The first two steps. Returns the draft and the review page's token.
+async fn submit_to_review(app: &host::App, cookies: &str, name: &str) -> (String, String) {
     let start = app.get(SUBMIT, cookies).await;
     let step2 = app
         .post_form(
@@ -1134,14 +1278,18 @@ async fn submit(app: &host::App, cookies: &str, name: &str) {
             cookies,
         )
         .await;
-    let done = app
-        .post_form(
-            SUBMIT,
-            &format!("_token={}&step=3&draft={draft}", token(&review.body)),
-            cookies,
-        )
-        .await;
-    assert_eq!(done.status, 200, "{}", done.body);
+    let token = token(&review.body).to_string();
+    (draft.to_string(), token)
+}
+
+/// The third step.
+async fn confirm(app: &host::App, cookies: &str, draft: &str, token: &str) -> host::Response {
+    app.post_form(
+        SUBMIT,
+        &format!("_token={token}&step=3&draft={draft}"),
+        cookies,
+    )
+    .await
 }
 
 /// Run the kernel's timer scheduler, as a server does, until this plugin's

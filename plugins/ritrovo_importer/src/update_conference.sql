@@ -12,7 +12,7 @@ UPDATE item SET
   language = CASE
     WHEN $5::text IS NOT NULL THEN $5::text
     WHEN language = fields->>'field_language'
-     AND language <> $3::jsonb->>'field_language' THEN 'en'
+     AND language <> $3::jsonb->>'field_language' THEN COALESCE($6::text, language)
     ELSE language
   END
 WHERE id = $4::uuid

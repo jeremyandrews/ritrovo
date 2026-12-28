@@ -448,7 +448,9 @@ not put it on Incoming, though: a create there is a move from Live, which the
 workflow gives to a publisher (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`). So a
 timer due at once moves it, as the kernel's `system` account
 (`plugins/ritrovo_forms/src/arrival.rs`). The submission is noted in
-`ritrovo_forms_arrival` first, and cron moves whatever a timer did not.
+`ritrovo_forms_arrival` before the save, and is not saved when that fails, so cron can
+move whatever a timer did not: also a conference whose request ended before its id was
+noted, which cron finds by its author, title and time once ten minutes have passed.
 
 ### The confirmation states the moderation expectation
 

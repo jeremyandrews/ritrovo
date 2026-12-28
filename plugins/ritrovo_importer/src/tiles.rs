@@ -300,7 +300,7 @@ fn recent_comments() -> Option<String> {
 }
 
 /// Write one tile's body if it changed. Returns whether a row was written.
-fn store(machine_name: &str, body: &str) -> bool {
+fn store(machine_name: &str, body: &str) -> Result<bool, i32> {
     host::execute_raw(
         "INSERT INTO ritrovo_importer_tile AS kept (name, body, created, changed) \
          VALUES ($1, $2, EXTRACT(EPOCH FROM NOW())::bigint, EXTRACT(EPOCH FROM NOW())::bigint) \
@@ -309,7 +309,6 @@ fn store(machine_name: &str, body: &str) -> bool {
         &[serde_json::json!(machine_name), serde_json::json!(body)],
     )
     .map(|n| n > 0)
-    .unwrap_or(false)
 }
 
 /// The tiles this module keeps, by the machine names `demo/config/tile.*.yml`
@@ -325,8 +324,8 @@ pub const TILES: [&str; 4] = [
     "recent_comments",
 ];
 
-/// Re-render every tile. Reports, per tile, `"written"`, `"unchanged"` or
-/// `"query failed"`; a failure leaves that tile's last body in place.
+/// Re-render every tile. Reports, per tile, `"written"`, `"unchanged"`,
+/// `"query failed"` or `"write failed"`; a failure leaves that tile's last body in place.
 pub fn refresh() -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for name in TILES {
@@ -336,14 +335,22 @@ pub fn refresh() -> serde_json::Value {
             "topic_cloud" => topic_cloud(),
             _ => recent_comments(),
         };
-        let state = match body {
-            Some(body) if store(name, &body) => "written",
-            Some(_) => "unchanged",
+        let state = match body.map(|body| store(name, &body)) {
+            Some(Ok(true)) => "written",
+            Some(Ok(false)) => "unchanged",
+            Some(Err(_)) => "write failed",
             None => "query failed",
         };
         out.insert(name.to_string(), serde_json::json!(state));
     }
     serde_json::Value::Object(out)
+}
+
+/// Whether every tile [`refresh`] reports on is up to date.
+pub fn succeeded(answer: &serde_json::Value) -> bool {
+    TILES
+        .iter()
+        .all(|name| matches!(answer[*name].as_str(), Some("written" | "unchanged")))
 }
 
 #[cfg(test)]

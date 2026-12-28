@@ -11,10 +11,17 @@ CREATE TABLE IF NOT EXISTS ritrovo_cfp_conversation (
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     conference UUID NOT NULL REFERENCES item(id) ON DELETE CASCADE,
     reference TEXT NOT NULL,
-    PRIMARY KEY (user_id, conference)
+    PRIMARY KEY (user_id, conference),
+    UNIQUE (user_id, reference)
 );
 
+-- A proposal's row goes when it is applied, or with its conference, or once it is
+-- too old for the kernel to still offer it.
 CREATE TABLE IF NOT EXISTS ritrovo_cfp_proposal (
     proposal_id UUID PRIMARY KEY,
-    conference UUID NOT NULL REFERENCES item(id) ON DELETE CASCADE
+    conference UUID NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+    created BIGINT NOT NULL DEFAULT extract(epoch FROM now())::bigint
 );
+
+CREATE INDEX IF NOT EXISTS idx_ritrovo_cfp_proposal_created
+    ON ritrovo_cfp_proposal (created);

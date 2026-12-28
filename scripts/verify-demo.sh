@@ -86,29 +86,24 @@ head_ "plugins"
 # `plugin list` reads the same plugin_status rows the kernel loads from, and it
 # runs inside the container, so it sees the real search path — including whether
 # the overlay won it. Only reachable through the compose stack, so a manual
-# install gets a note here instead of five failures it cannot fix.
+# install gets a note here instead of six failures it cannot fix. With the stack
+# running, a list that does not come is a failure of its own.
 # It also names, under "Plugin routes not served", every plugin route the kernel
 # skipped, and says "not checked" when it could not tell.
 plugin_output="$(cd "$ROOT" && docker compose -f "$COMPOSE_FILE" exec -T trovato \
     ./trovato plugin list 2>&1)"
-plugin_list="$(printf '%s\n' "$plugin_output" | grep '^ritrovo_')"
-if [ -z "$plugin_list" ]; then
+stack="$(cd "$ROOT" && docker compose -f "$COMPOSE_FILE" ps -q trovato 2>/dev/null)"
+if [ -z "$stack" ]; then
     note "skipped: needs the $COMPOSE_FILE stack. Check by hand with"
-    note "\`trovato plugin list | grep ritrovo_\`"
+    note "\`trovato plugin list | scripts/ritrovo-plugins.sh\`"
 else
-    for plugin in ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritrovo_notify ritrovo_translate; do
-        line="$(printf '%s\n' "$plugin_list" | grep "^$plugin ")"
-        # A plugin the kernel refused (a manifest naming a closed table, say) is
-        # still enabled in the database: the kernel says so at start and serves the
-        # site without it. The list then says "(not on disk)".
-        if [[ "$line" == *"not on disk"* ]]; then
-            bad "$plugin is enabled and the kernel did not load it: $line"
-        elif [[ "$line" == *enabled* ]]; then
-            ok "$(printf '%s' "$line" | awk '{printf "%-20s %-8s %s", $1, $2, $3}')"
+    while IFS=': ' read -r plugin state; do
+        if [ "$state" = "enabled" ]; then
+            ok "$plugin is enabled and loaded"
         else
-            bad "$plugin is not enabled (got: ${line:-nothing})"
+            bad "$plugin is not enabled and loaded: $state"
         fi
-    done
+    done < <(printf '%s\n' "$plugin_output" | "$ROOT/scripts/ritrovo-plugins.sh")
     skipped_routes="$(printf '%s\n' "$plugin_output" | grep -E '^ +ritrovo_.* skipped|^Plugin routes not checked')"
     if [ -z "$skipped_routes" ]; then
         ok "\`trovato plugin list\` shows no skipped route for a Ritrovo plugin"

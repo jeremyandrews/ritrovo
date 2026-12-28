@@ -33,16 +33,44 @@ fn plugin_dir(plugin: &str) -> PathBuf {
         .join(plugin)
 }
 
-/// Every file under `dir` whose name ends in `.rs` or `.sql`.
+/// Every `.rs` and `.sql` file of a plugin that is the plugin's own code: not its
+/// tests, nor its migrations, which the kernel runs as itself. Most is under
+/// `src`, and a file kept beside it can be compiled in as well.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            sources(&path, out);
+            if !["migrations", "tests", "target"]
+                .iter()
+                .any(|not| path.ends_with(not))
+            {
+                sources(&path, out);
+            }
         } else if path.extension().is_some_and(|e| e == "rs" || e == "sql") {
             out.push(path);
         }
     }
+}
+
+/// The files `file` names by a path of its own (`include_str!`, `#[path]`) that
+/// are there and were not found yet.
+fn included(file: &Path, plugin: &Path, known: &[PathBuf]) -> Vec<PathBuf> {
+    if file.extension().is_none_or(|e| e != "rs") {
+        return Vec::new();
+    }
+    strings(&fs::read_to_string(file).unwrap())
+        .iter()
+        .filter(|name| name.ends_with(".sql") || name.ends_with(".rs"))
+        // `concat!(env!("CARGO_MANIFEST_DIR"), "/queries/x.sql")` is one too.
+        .flat_map(|name| {
+            [
+                file.parent().unwrap().join(name),
+                plugin.join(name.trim_start_matches('/')),
+            ]
+        })
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| !known.contains(path))
+        .collect()
 }
 
 /// The text of each string literal in Rust source, comments left out and a
@@ -80,7 +108,8 @@ fn strings(source: &str) -> Vec<String> {
                         Some((_, '\n')) => {
                             while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
                         }
-                        Some((_, 'n' | 't')) => text.push(' '),
+                        Some((_, 'n')) => text.push('\n'),
+                        Some((_, 't')) => text.push(' '),
                         Some((_, c)) => text.push(c),
                         None => {}
                     },
@@ -119,16 +148,36 @@ fn filled(text: &str) -> String {
     out
 }
 
+/// SQL without what it opens with that says nothing: space, comments, brackets.
+fn bare(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        let end = if text.starts_with("--") {
+            text.find('\n')
+        } else if text.starts_with("/*") {
+            text.find("*/").map(|at| at + 2)
+        } else {
+            return text;
+        };
+        text = &text[end.unwrap_or(text.len())..];
+    }
+}
+
 /// Whether a string is a statement: it begins as one, and is not a sentence that
 /// happens to ("Select a topic"), which no parser takes for SQL.
 fn is_statement(text: &str) -> bool {
-    let first = text.split_whitespace().next().unwrap_or("");
-    let verbs = ["SELECT", "INSERT", "UPDATE", "DELETE", "WITH"];
-    verbs.contains(&first)
+    let words: Vec<&str> = bare(text).split_whitespace().collect();
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let verbs = [
+        "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "MERGE", "TABLE", "VALUES",
+    ];
+    verbs.contains(first)
         || verbs.contains(&first.to_ascii_uppercase().as_str())
-            && [" from ", " into ", " set "]
+            && words
                 .iter()
-                .any(|word| text.to_lowercase().contains(word))
+                .any(|word| ["from", "into", "set"].contains(&word.to_lowercase().as_str()))
 }
 
 /// What the kernel would say to this statement from this plugin, as the host
@@ -210,9 +259,13 @@ fn no_plugin_names_a_table_the_kernel_closed_to_it() {
             }
         }
         let mut files = Vec::new();
-        sources(&dir.join("src"), &mut files);
+        let dir = dir.canonicalize().unwrap();
+        sources(&dir, &mut files);
         assert!(!files.is_empty(), "{plugin} has no source");
-        for file in files {
+        let mut next = 0;
+        while let Some(file) = files.get(next).cloned() {
+            next += 1;
+            files.extend(included(&file, &dir, &files));
             let (read, refused) = refusals(&file, &policy);
             statements += read;
             found.extend(refused);
@@ -249,6 +302,39 @@ fn only_the_importer_reaches_a_kernel_table() {
         };
         assert_eq!(open, expected, "{plugin}");
     }
+}
+
+/// SQL kept in a file is read wherever the plugin keeps it: beside `src`, or
+/// outside the plugin and named by a path.
+#[test]
+fn a_statement_in_a_file_of_its_own_is_read() {
+    let root = std::env::temp_dir().join(format!("closed-tables-{}", std::process::id()));
+    let plugin = root.join("plugin");
+    for dir in ["src", "queries", "migrations", "tests"] {
+        fs::create_dir_all(plugin.join(dir)).unwrap();
+    }
+    for (file, text) in [
+        (
+            "plugin/src/lib.rs",
+            r#"const A: &str = include_str!("../../shared.sql"); // "../../unused.sql""#,
+        ),
+        ("plugin/queries/beside.sql", "SELECT 1"),
+        ("plugin/migrations/001.sql", "SELECT 1"),
+        ("plugin/tests/host.rs", ""),
+        ("shared.sql", "SELECT 1"),
+        ("unused.sql", "SELECT 1"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let root = root.canonicalize().unwrap();
+    let plugin = root.join("plugin");
+    let mut files = Vec::new();
+    sources(&plugin, &mut files);
+    files.sort();
+    let lib = plugin.join("src/lib.rs");
+    assert_eq!(files, [plugin.join("queries/beside.sql"), lib.clone()]);
+    assert_eq!(included(&lib, &plugin, &files), [root.join("shared.sql")]);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// The check fails on what it is there for.
@@ -289,18 +375,36 @@ raw_sql = true
         let d = "SELECT lo_import('x')";
         let e = "Select a topic from the list"; let f = "SELECT id FROM own";
         let g = json!({"base_table": "item"}); let h = '"';
+        let i = "
+            -- which languages
+            select id
+              from language
+        ";
+        let j = "/* one */ -- two\n update url_alias\n set x = 1";
     "##;
     let refused: Vec<String> = strings(source)
         .iter()
         .filter(|s| is_statement(s))
         .filter_map(|s| refusal(&filled(s), &policy))
         .collect();
-    for (at, named) in ["item", "comment", "tile", "lo_import"].iter().enumerate() {
+    for (at, named) in [
+        "item",
+        "comment",
+        "tile",
+        "lo_import",
+        "language",
+        "url_alias",
+    ]
+    .iter()
+    .enumerate()
+    {
         assert!(
             refused.get(at).is_some_and(|why| why.contains(named)),
             "{named}: {refused:?}"
         );
     }
+
+    assert_eq!(refused.len(), 6, "{refused:?}");
 
     let no_raw_sql = own.replace("raw_sql = true", "");
     let info = PluginInfo::parse_str(&no_raw_sql, path).unwrap();
