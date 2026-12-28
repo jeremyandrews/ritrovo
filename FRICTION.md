@@ -246,7 +246,7 @@ entries, at the end of the findings: `G-BLOCKS-TEXT-IS-NOT-SEARCHED` (Medium) an
 
 **A47, 2026-12-28, Trovato `main` at `d20723d6`.** The kernel closed its tables to
 plugins (`e1ee4726`), made comments items and gave plugin calls limits. Every plugin
-moved to host interfaces and tables of its own. Three new entries, at the end of the
+moved to host interfaces and tables of its own. Four new entries, at the end of the
 findings: `G-TOOL-CALL-HIDES-ITS-CONVERSATION` (Medium),
 `G-NO-HOST-CALL-LISTS-THE-SITE-S-LANGUAGES` (Low),
 `G-QUERY-FROM-CRON-READS-LIVE-ALONE` (Medium) and
