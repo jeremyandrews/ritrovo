@@ -44,6 +44,10 @@
 # and by no role that cannot edit what is on those stages; `ritrovo_access`'s
 # `use_stages_is_granted_to_the_roles_that_edit_and_to_no_other` holds the
 # grant to that.
+# `create {type} content`, one line for each content type: the kernel dropped its
+# one `create content` (Trovato 4f8be6cb), which had let this role create an item
+# of any of these five types. A type added later is an administrator's to create
+# until a line for it is added here.
 id: 0193a5a0-0002-7000-8000-000000000003
 machine_name: publisher
 label: publisher
@@ -54,7 +58,11 @@ permissions:
 - access content
 - search content
 - use stages
-- create content
+- create blog content
+- create conference content
+- create landing_page content
+- create page content
+- create speaker content
 - edit own content
 - edit any content
 - view incoming conferences

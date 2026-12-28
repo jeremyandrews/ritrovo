@@ -146,13 +146,16 @@ pub async fn point_shipped_providers_at(pool: &PgPool, base_url: &str) {
 /// Request services the way a server builds them for a tap: with the kernel's
 /// AI provider and budget services, which [`crate::host::services`] leaves out.
 pub fn services(pool: &PgPool, disp: &Arc<TapDispatcher>) -> RequestServices {
-    RequestServices::for_background(
+    let services = RequestServices::for_background(
         pool.clone(),
         Some(Arc::new(AiProviderService::new(pool.clone()))),
         Some(Arc::new(AiTokenBudgetService::new(pool.clone()))),
         crate::host::offline_client(),
     )
-    .with_plugin_runtime(disp.runtime().clone())
+    .with_plugin_runtime(disp.runtime().clone());
+    services.set_item_service(&crate::host::background_items(pool, disp));
+    services.set_gather_service(&crate::host::background_gather(pool, disp));
+    services
 }
 
 /// An Anthropic Messages API answer carrying `text`, the shape the provider

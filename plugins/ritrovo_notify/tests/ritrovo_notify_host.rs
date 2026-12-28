@@ -67,7 +67,7 @@ fn hidden(html: &str, name: &str) -> String {
 /// How many rows the kernel's table holds for this member and item.
 async fn rows(pool: &sqlx::PgPool, user_id: Uuid, item_id: Uuid) -> i64 {
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM user_subscriptions WHERE user_id = $1 AND item_id = $2",
+        "SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE user_id = $1 AND item_id = $2",
     )
     .bind(user_id)
     .bind(item_id)
@@ -102,7 +102,8 @@ fn the_kernel_installs_enables_and_loads_the_module() {
         // builds this plugin's linker from that list and refuses a module that
         // imports anything else. The list is derived from the import section
         // rather than from reading the source: `db` and `logging` as before,
-        // and since A12b `user-api` (the view tap's viewer, a commenter's
+        // since A47 `item-api` and `query` (the conferences and comments, which
+        // SQL used to read), and since A12b `user-api` (the view tap's viewer, a commenter's
         // name), `queue` (a notice per subscriber), `mail` (the notices) and
         // `variables` (the site URL links in a mail start with).
         assert_eq!(
@@ -112,7 +113,16 @@ fn the_kernel_installs_enables_and_loads_the_module() {
                 .as_ref()
                 .map(|c| c.host_interfaces.clone())
                 .unwrap_or_default(),
-            ["db", "logging", "user-api", "queue", "mail", "variables"]
+            [
+                "db",
+                "item-api",
+                "logging",
+                "mail",
+                "query",
+                "queue",
+                "user-api",
+                "variables"
+            ]
         );
     });
 }
@@ -133,6 +143,7 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
             [
                 "migrations/001_create_pending_notifications.sql",
                 "migrations/002_create_preference_and_digest_marker.sql",
+                "migrations/003_own_subscriptions.sql",
             ]
         );
         assert_eq!(host::applied_migrations(&pool, PLUGIN).await, first);
@@ -259,11 +270,11 @@ fn the_declared_permission_is_stored_where_the_kernel_looks() {
 
 /// Subscribe, then unsubscribe, through the real routes as a real member.
 ///
-/// The row is read back from `user_subscriptions`, the kernel's own table, which
+/// The row is read back from `ritrovo_notify_subscription`, the kernel's own table, which
 /// is the half of step 3's first decision that had to be proved rather than
 /// argued: the database policy admits a kernel table a plugin did not create.
 #[test]
-fn a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_kernels_table() {
+fn a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_plugins_table() {
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -315,7 +326,7 @@ fn a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_kernels_table()
         assert_eq!(
             rows(&pool, uid, conference.id).await,
             1,
-            "the row did not land in user_subscriptions"
+            "the row did not land in ritrovo_notify_subscription"
         );
 
         // The list now names it, and offers Unsubscribe instead.
@@ -467,12 +478,13 @@ fn an_anonymous_visitor_sees_no_control_and_cannot_post_to_the_endpoint() {
             posted.status,
             posted.body
         );
-        let total: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM user_subscriptions WHERE item_id = $1")
-                .bind(conference.id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE item_id = $1",
+        )
+        .bind(conference.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(total, 0, "an anonymous post wrote a subscription");
 
         sqlx::query("DELETE FROM item WHERE id = $1")
@@ -536,12 +548,13 @@ fn a_subscription_to_something_that_is_not_a_published_conference_is_refused() {
             );
         }
 
-        let total: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM user_subscriptions WHERE user_id = $1")
-                .bind(uid)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE user_id = $1",
+        )
+        .bind(uid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(total, 0, "a refused subscription still wrote a row");
 
         sqlx::query("DELETE FROM item WHERE id = $1")
@@ -630,12 +643,14 @@ fn a_conference_not_on_live_cannot_be_subscribed_to_and_is_not_listed() {
         // One subscription to a Live conference and one kept from before the
         // curated conference was pulled back: only the Live one is listed.
         for item in [&live, &curated] {
-            sqlx::query("INSERT INTO user_subscriptions (user_id, item_id) VALUES ($1, $2)")
-                .bind(uid)
-                .bind(item.id)
-                .execute(&pool)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO ritrovo_notify_subscription (user_id, item_id) VALUES ($1, $2)",
+            )
+            .bind(uid)
+            .bind(item.id)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
         let page = app.get(&list_path(uid), &cookies).await;
         assert_eq!(page.status, 200, "{}", page.body);
@@ -646,7 +661,7 @@ fn a_conference_not_on_live_cannot_be_subscribed_to_and_is_not_listed() {
             page.body
         );
 
-        sqlx::query("DELETE FROM user_subscriptions WHERE user_id = $1")
+        sqlx::query("DELETE FROM ritrovo_notify_subscription WHERE user_id = $1")
             .bind(uid)
             .execute(&pool)
             .await
@@ -659,7 +674,7 @@ fn a_conference_not_on_live_cannot_be_subscribed_to_and_is_not_listed() {
                 .unwrap();
         }
         let leftover: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM user_subscriptions WHERE user_id = $1) \
+            "SELECT (SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE user_id = $1) \
                   + (SELECT COUNT(*) FROM item WHERE id = ANY($2))",
         )
         .bind(uid)
@@ -789,18 +804,24 @@ fn a_member_posts_a_comment_on_a_conference_and_a_reply_nests_under_it() {
             .state
             .comments_if_enabled()
             .expect("comments are enabled")
-            .list_for_item(conference.id)
+            .thread(
+                conference.id,
+                trovato_kernel::content::comment_kind::ThreadOrder::OldestFirst,
+                None,
+                50,
+            )
             .await
-            .expect("read the thread");
+            .expect("read the thread")
+            .comments;
         assert_eq!(thread.len(), 2, "{thread:?}");
-        assert_eq!(thread[0].depth, 0);
+        assert_eq!(thread[0].comment.depth, 0);
         assert_eq!(
-            thread[1].depth, 1,
+            thread[1].comment.depth, 1,
             "the reply is not nested under its parent"
         );
-        assert_eq!(thread[1].parent_id, Some(parent));
-        assert!(thread[0].body.contains("A first comment"));
-        assert!(thread[1].body.contains("A threaded reply"));
+        assert_eq!(thread[1].comment.parent_id, Some(parent));
+        assert!(thread[0].comment.body.contains("A first comment"));
+        assert!(thread[1].comment.body.contains("A threaded reply"));
 
         sqlx::query("DELETE FROM item WHERE id = $1")
             .bind(conference.id)
@@ -961,7 +982,7 @@ async fn queued_for(pool: &sqlx::PgPool, item_id: Uuid) -> Vec<serde_json::Value
 
 /// Subscribe a member directly, for a test that is not about the toggle.
 async fn subscribe(pool: &sqlx::PgPool, uid: Uuid, item_id: Uuid) {
-    sqlx::query("INSERT INTO user_subscriptions (user_id, item_id) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO ritrovo_notify_subscription (user_id, item_id) VALUES ($1, $2)")
         .bind(uid)
         .bind(item_id)
         .execute(pool)
@@ -977,7 +998,7 @@ async fn prefer_daily(pool: &sqlx::PgPool, uid: Uuid) {
         .unwrap();
 }
 
-/// A published comment, through the kernel's own model.
+/// A comment, through the kernel's comment service.
 async fn comment(
     pool: &sqlx::PgPool,
     item_id: Uuid,
@@ -985,21 +1006,49 @@ async fn comment(
     body: &str,
     status: i16,
 ) -> serde_json::Value {
-    let comment = trovato_kernel::models::Comment::create(
-        pool,
-        trovato_kernel::models::CreateComment {
-            item_id,
-            parent_id: None,
-            author_id: author,
-            subject: None,
-            body: body.to_string(),
-            body_format: Some("plain_text".to_string()),
-            status: Some(status),
-        },
-    )
-    .await
-    .unwrap();
+    let comment = host::quiet_comments(pool)
+        .create(
+            trovato_kernel::models::CreateComment {
+                item_id,
+                parent_id: None,
+                author_id: author,
+                subject: None,
+                body: body.to_string(),
+                body_format: Some("plain_text".to_string()),
+                status: Some(status),
+            },
+            &host::background(pool).await,
+        )
+        .await
+        .unwrap();
     serde_json::to_value(&comment).unwrap()
+}
+
+/// Unpublish a conference's comments, as a moderator does, where the plugin's
+/// jobs read them.
+async fn unpublish_comments(pool: &sqlx::PgPool, item_id: Uuid) {
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM comment WHERE item_id = $1")
+        .bind(item_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert!(!ids.is_empty(), "no comment to unpublish");
+    let services = host::services(pool, &host::dispatcher(PLUGIN), host::offline_client());
+    let comments = trovato_kernel::services::comment::CommentService::new(pool.clone(), services);
+    for id in ids {
+        comments
+            .update(
+                id,
+                trovato_kernel::models::UpdateComment {
+                    status: Some(0),
+                    ..Default::default()
+                },
+                &host::background(pool).await,
+            )
+            .await
+            .unwrap()
+            .expect("the comment is there");
+    }
 }
 
 /// Remove everything a test made: its accounts and everything that hangs off
@@ -1014,11 +1063,6 @@ async fn clean_up(pool: &sqlx::PgPool, users: &[Uuid], items: &[Uuid]) {
             .await
             .unwrap();
         sqlx::query("DELETE FROM pending_notifications WHERE item_id = $1")
-            .bind(item)
-            .execute(pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM comment WHERE item_id = $1")
             .bind(item)
             .execute(pool)
             .await
@@ -1040,9 +1084,9 @@ async fn clean_up(pool: &sqlx::PgPool, users: &[Uuid], items: &[Uuid]) {
             "DELETE FROM pending_notifications WHERE user_id = $1",
             "DELETE FROM ritrovo_notify_digest_sent WHERE user_id = $1",
             "DELETE FROM ritrovo_notify_preference WHERE user_id = $1",
-            "DELETE FROM user_subscriptions WHERE user_id = $1",
+            "DELETE FROM ritrovo_notify_subscription WHERE user_id = $1",
             "DELETE FROM user_mail_preference WHERE user_id = $1",
-            "DELETE FROM comment WHERE author_id = $1",
+            "DELETE FROM item WHERE type = 'comment' AND author_id = $1",
         ] {
             sqlx::query(statement)
                 .bind(user)
@@ -1068,7 +1112,7 @@ async fn leftovers(pool: &sqlx::PgPool, users: &[Uuid], items: &[Uuid]) -> i64 {
     let item_text: Vec<String> = items.iter().map(Uuid::to_string).collect();
     sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM users WHERE id = ANY($1)) \
-              + (SELECT count(*) FROM user_subscriptions WHERE user_id = ANY($1) OR item_id = ANY($2)) \
+              + (SELECT count(*) FROM ritrovo_notify_subscription WHERE user_id = ANY($1) OR item_id = ANY($2)) \
               + (SELECT count(*) FROM pending_notifications WHERE user_id = ANY($1) OR item_id = ANY($2)) \
               + (SELECT count(*) FROM ritrovo_notify_digest_sent WHERE user_id = ANY($1)) \
               + (SELECT count(*) FROM ritrovo_notify_preference WHERE user_id = ANY($1)) \
@@ -1567,7 +1611,7 @@ fn an_unpublished_comment_or_a_conference_off_live_queues_nothing() {
             &pool,
             &items,
             "Incoming Comment Conf",
-            Some(host::INCOMING_STAGE),
+            None,
             serde_json::json!({}),
         )
         .await;
@@ -1582,6 +1626,14 @@ fn an_unpublished_comment_or_a_conference_off_live_queues_nothing() {
             dispatch_with_mail(&pool, &email, "tap_comment_insert", &held.to_string()).await;
         assert!(output.contains(r#""queued":0"#), "{output}");
         let hidden_stage = comment(&pool, incoming.id, author, "on an internal stage", 1).await;
+        // The kernel takes no comment on an internal stage, so this one was made
+        // before its conference went back to one.
+        sqlx::query("UPDATE item SET stage_id = $1::uuid WHERE id = $2")
+            .bind(host::INCOMING_STAGE)
+            .bind(incoming.id)
+            .execute(&pool)
+            .await
+            .unwrap();
         let output = dispatch_with_mail(
             &pool,
             &email,
@@ -1680,11 +1732,7 @@ fn the_worker_mails_each_comment_members_now_and_stores_the_digest_members_notic
         assert_eq!(stored, 1);
 
         // A job whose comment has since been unpublished says nothing.
-        sqlx::query("UPDATE comment SET status = 0 WHERE item_id = $1")
-            .bind(conference.id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        unpublish_comments(&pool, conference.id).await;
         let output =
             dispatch_with_mail(&pool, &email, "tap_queue_worker", &jobs[0].to_string()).await;
         assert!(output.contains("dropped"), "{output}");
@@ -1908,7 +1956,10 @@ async fn drain(
     // kernel's other queues, and opening one does not connect.
     let redis = redis::Client::open(host::redis_url()).unwrap();
     let mut cron = trovato_kernel::cron::CronService::new(redis, pool.clone());
-    cron.set_tap_dispatcher(host::dispatcher(PLUGIN));
+    let disp = host::dispatcher(PLUGIN);
+    cron.set_item_service(host::background_items(pool, &disp));
+    cron.set_gather_service(host::background_gather(pool, &disp));
+    cron.set_tap_dispatcher(disp);
     cron.set_email_service(email);
     let cron = Arc::new(cron);
     let mut total = trovato_kernel::cron::QueueDrainStats::default();
@@ -2173,15 +2224,19 @@ fn a_failed_digest_read_keeps_every_notice_and_only_its_own_days_claim() {
         let reader_address = address_of(&pool, reader).await;
 
         // The read fails: subscriptions cannot be read for a moment.
-        sqlx::query("ALTER TABLE user_subscriptions RENAME TO user_subscriptions_away")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "ALTER TABLE ritrovo_notify_subscription RENAME TO ritrovo_notify_subscription_away",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
-        sqlx::query("ALTER TABLE user_subscriptions_away RENAME TO user_subscriptions")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "ALTER TABLE ritrovo_notify_subscription_away RENAME TO ritrovo_notify_subscription",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(mail_to(&pool, &reader_address).await.is_empty());
         let unsent: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pending_notifications \

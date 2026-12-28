@@ -583,7 +583,7 @@ as it is posted (the default), or one daily digest.
 `::a_visitor_sees_a_sign_in_link_and_no_subscribe_control`,
 `::the_toggle_is_refused_off_live`,
 `::a_member_chooses_the_daily_digest_on_their_subscriptions_page`,
-`::a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_kernels_table`,
+`::a_member_subscribes_and_unsubscribes_and_the_row_lands_in_the_plugins_table`,
 `::the_list_is_the_members_own_and_another_members_is_refused`,
 `::an_anonymous_visitor_sees_no_control_and_cannot_post_to_the_endpoint`.
 

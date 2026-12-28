@@ -35,6 +35,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use trovato_kernel::content::ItemService;
+use trovato_kernel::gather::{
+    CategoryService, GatherAccessConfig, GatherConfig, GatherExtensionRegistry, GatherService,
+};
 use trovato_kernel::plugin::{PluginConfig, PluginRuntime};
 use trovato_kernel::tap::{RequestServices, RequestState, TapDispatcher, TapRegistry, UserContext};
 
@@ -313,9 +316,9 @@ pub fn dispatcher(name: &'static str) -> Arc<TapDispatcher> {
 /// Request services with the given outbound client. The client is the test's
 /// choice, which is what lets [`FixtureServer`] stand in for the internet.
 ///
-/// They carry an item service, as every tap the kernel dispatches has
-/// (`crates/kernel/src/cron/mod.rs`, `CronService::set_item_service`), so a
-/// plugin's `item-api` calls work here as they do there.
+/// They carry an item service and a gather service, as every tap the kernel
+/// dispatches has (`crates/kernel/src/cron/mod.rs`, `background_services`), so a
+/// plugin's `item-api` and `query` calls work here as they do there.
 pub fn services(
     pool: &PgPool,
     disp: &Arc<TapDispatcher>,
@@ -323,7 +326,34 @@ pub fn services(
 ) -> RequestServices {
     let services = services_without_items(pool, disp, http);
     services.set_item_service(&background_items(pool, disp));
+    services.set_gather_service(&background_gather(pool, disp));
     services
+}
+
+/// The gather service background work lists with. One per binary, for the same
+/// reason as [`background_items`].
+pub fn background_gather(pool: &PgPool, disp: &Arc<TapDispatcher>) -> Arc<GatherService> {
+    static GATHER: OnceLock<Arc<GatherService>> = OnceLock::new();
+    GATHER
+        .get_or_init(|| {
+            let ttl = Duration::from_secs(60);
+            let metrics = Arc::new(trovato_kernel::metrics::Metrics::new());
+            let gather = GatherService::new(
+                pool.clone(),
+                CategoryService::new(pool.clone(), ttl, metrics.clone()),
+                Arc::new(GatherExtensionRegistry::new()),
+                GatherConfig {
+                    ttl,
+                    max_page_size: 100,
+                    access: GatherAccessConfig::default(),
+                },
+                None,
+                metrics,
+            );
+            gather.set_item_service(background_items(pool, disp));
+            gather
+        })
+        .clone()
 }
 
 fn services_without_items(
@@ -389,6 +419,30 @@ pub async fn dispatch(
         .await
         .unwrap_or_else(|| panic!("{plugin} did not answer {tap}"))
         .output
+}
+
+/// The kernel's comment service, over an item service with no plugin loaded: a
+/// comment made here is stored as any comment is and tells no plugin, so a test
+/// that hands the plugin its `tap_comment_insert` itself is the only one that does.
+pub fn quiet_comments(pool: &PgPool) -> trovato_kernel::services::comment::CommentService {
+    static ITEMS: OnceLock<(Arc<ItemService>, RequestServices)> = OnceLock::new();
+    let (_, services) = ITEMS.get_or_init(|| {
+        let runtime =
+            Arc::new(PluginRuntime::new(&PluginConfig::default()).expect("create runtime"));
+        let registry = Arc::new(TapRegistry::from_plugins(&runtime));
+        let none = Arc::new(TapDispatcher::new(runtime, registry));
+        let services = services_without_items(pool, &none, offline_client());
+        let items = Arc::new(ItemService::new(
+            pool.clone(),
+            none,
+            services.clone(),
+            Duration::from_secs(60),
+            Arc::new(trovato_kernel::metrics::Metrics::new()),
+        ));
+        services.set_item_service(&items);
+        (items, services)
+    });
+    trovato_kernel::services::comment::CommentService::new(pool.clone(), services.clone())
 }
 
 /// An `ItemService` wired to the plugin's dispatcher, so creating, viewing and
@@ -517,6 +571,22 @@ pub async fn register_declared_permissions(pool: &PgPool) {
             "trovato_content_translation".to_string(),
             serde_json::json!([
                 {"name": "translate content", "description": "Translate content"},
+            ])
+            .to_string(),
+        ),
+        // The kernel derives these two from content types that plugins of the
+        // kernel image declare, and this overlay does not carry those plugins.
+        (
+            "trovato_blog".to_string(),
+            serde_json::json!([
+                {"name": "create blog content", "description": "Create blog posts"},
+            ])
+            .to_string(),
+        ),
+        (
+            "trovato_page_builder".to_string(),
+            serde_json::json!([
+                {"name": "create landing_page content", "description": "Create landing pages"},
             ])
             .to_string(),
         ),
@@ -1096,7 +1166,7 @@ impl App {
     /// ever logs in as an administrator cannot tell a working permission from a
     /// bypassed one. Every authenticated user additionally holds whatever the
     /// `authenticated` role grants, which is where `view own profile` and
-    /// `create content` come from; `demo/config` has to be imported for those to
+    /// `create conference content` come from; `demo/config` has to be imported for those to
     /// exist.
     ///
     /// Roles are named as `demo/config` names them: `"editor"`, `"publisher"`,
