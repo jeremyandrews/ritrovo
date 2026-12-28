@@ -75,6 +75,7 @@ fn the_migration_runs_and_creates_the_profile_table() {
             vec![
                 "migrations/001_create_ritrovo_profile.sql".to_string(),
                 "migrations/002_create_ritrovo_form_state.sql".to_string(),
+                "migrations/003_topics_and_arrivals.sql".to_string(),
             ],
             "the kernel records a migration under the path the manifest lists"
         );
@@ -499,6 +500,8 @@ fn the_three_steps_in_order_create_one_incoming_conference_with_every_field() {
             .await;
         assert_eq!(done.status, 200, "{}", done.body);
         assert!(done.body.contains("not on the site yet"), "{}", done.body);
+        // What sends it to Incoming, a moment later.
+        fire_timers(&pool).await;
 
         // One conference, on Incoming, authored by the submitter, with the
         // answers as fields the edit form can read back.
@@ -546,8 +549,7 @@ fn the_three_steps_in_order_create_one_incoming_conference_with_every_field() {
             serde_json::json!("https://example.org/cfp")
         );
         assert_eq!(fields["field_topics"], serde_json::json!([rust]));
-        // Written by the form, since a raw insert passes no presave tap: an
-        // English description is English, and the item's own language says so.
+        // An English description is English, and the item's own language says so.
         assert_eq!(fields["field_language"], serde_json::json!("en"));
         let language: Option<String> =
             sqlx::query_scalar("SELECT language FROM item WHERE type = 'conference'")
@@ -715,7 +717,7 @@ fn a_submission_step_without_a_token_is_refused() {
 
 /// An anonymous visitor cannot reach the form, and is not redirected to log in.
 ///
-/// The gate is the route's `create content` permission, checked by the kernel
+/// The gate is the route's `create conference content` permission, checked by the kernel
 /// before dispatch, which is what story 36.4 asks for. The redirect the story
 /// also asks for is **not available**: a plugin route cannot set a response
 /// header, so nothing in this path can send a `Location`. See FRICTION.md,
@@ -745,11 +747,11 @@ fn an_anonymous_visitor_cannot_reach_the_submission_form() {
     });
 }
 
-/// Why the submission form writes its conference with raw SQL.
+/// Why a submission reaches Incoming in two steps ([`arrival`] in the plugin).
 ///
-/// Both of the item API's gates refuse a member: the permission to create the
-/// type, and the workflow, which reads a create on Incoming as a move there from
-/// Live. **If this starts failing, the form can use `host::save_item`.**
+/// A member may create a conference, which is the first step, and the workflow
+/// reads a create on Incoming as a move there from Live, which a member may not
+/// make. **If this starts failing, the form can create on Incoming itself.**
 #[test]
 fn the_kernel_still_refuses_a_member_s_create_on_incoming() {
     serial(async {
@@ -761,11 +763,8 @@ fn the_kernel_still_refuses_a_member_s_create_on_incoming() {
         let member = host::visitor_named(&pool, "viewer_carol").await;
 
         assert!(
-            !items
-                .may_create_type("conference", &member, false)
-                .await
-                .unwrap(),
-            "the item API lets a member create a conference"
+            items.may_create_type("conference", &member).await.unwrap(),
+            "a member may not create a conference, so the form cannot save one"
         );
         let refused = items
             .create(
@@ -795,6 +794,78 @@ fn the_kernel_still_refuses_a_member_s_create_on_incoming() {
                 .await
                 .unwrap();
         assert_eq!(left, 0);
+    });
+}
+
+/// Until it is on Incoming a submission is on no public page, and cron moves one
+/// whose timer never fired. One an editor has already dealt with is left alone.
+#[test]
+fn a_submission_no_timer_moved_is_hidden_until_cron_moves_it() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        clear_conferences(&pool).await;
+        let app = host::app().await;
+        let (cookies, _) = app.login_as_new_member(&[]).await;
+        let (other, _) = app.login_as_new_member(&[]).await;
+
+        submit(app, &cookies, "Waiting+Conf").await;
+        submit(app, &cookies, "Published+Conf").await;
+        sqlx::query("DELETE FROM scheduled_timer WHERE owner = $1")
+            .bind(PLUGIN)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM item WHERE title = 'Waiting Conf'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for jar in ["", other.as_str()] {
+            let page = app.get(&format!("/item/{id}"), jar).await;
+            assert_ne!(page.status, 200, "a stranger was shown it: {}", page.body);
+        }
+        sqlx::query("UPDATE item SET status = 1 WHERE title = 'Published Conf'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let disp = host::dispatcher(PLUGIN);
+        let swept = host::json(
+            &host::dispatch(
+                &pool,
+                &disp,
+                PLUGIN,
+                "tap_cron",
+                &serde_json::json!({"timestamp": host::now()}).to_string(),
+                host::background(&pool).await,
+                host::offline_client(),
+            )
+            .await,
+        );
+        assert_eq!(swept["left"], 0, "{swept}");
+        let stages: Vec<(String, String)> = sqlx::query_as(
+            "SELECT title, stage_id::text FROM item WHERE type = 'conference' ORDER BY title",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stages,
+            [
+                (
+                    "Published Conf".to_string(),
+                    trovato_kernel::models::stage::LIVE_STAGE_ID.to_string()
+                ),
+                ("Waiting Conf".to_string(), host::INCOMING_STAGE.to_string()),
+            ]
+        );
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM ritrovo_forms_arrival")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "a submission is still written down as arriving");
+        clear_conferences(&pool).await;
     });
 }
 
@@ -864,8 +935,8 @@ fn a_cfp_closing_after_the_conference_is_refused_on_step_two() {
 /// The CFP switch is the kernel's conditional-field rule on this form too
 /// (STATUS 36.3): with the box unticked the CFP inputs are not kept, whatever
 /// was posted for them, as `visible_when` keeps a hidden field out of a save.
-/// And a topic is checked against the `topics` category, because this form's
-/// insert is raw SQL that the kernel's CategoryReference check never sees.
+/// And a topic is checked against the `topics` category on the step that asks
+/// for it.
 #[test]
 fn with_the_cfp_switch_off_no_cfp_is_kept_and_a_topic_must_be_a_term() {
     serial(async {
@@ -1039,6 +1110,72 @@ fn going_back_to_step_one_keeps_the_answers_and_the_draft() {
                 .unwrap();
         assert_eq!(step, 2, "revising step 1 made the review unreachable");
     });
+}
+
+/// Submit a conference with nothing but the answers it needs.
+async fn submit(app: &host::App, cookies: &str, name: &str) {
+    let start = app.get(SUBMIT, cookies).await;
+    let step2 = app
+        .post_form(
+            SUBMIT,
+            &format!(
+                "_token={}&step=1&draft=&name={name}\
+                 &start_date=2099-05-01&end_date=2099-05-03&country=Italy",
+                token(&start.body)
+            ),
+            cookies,
+        )
+        .await;
+    let draft = draft_id(&step2.body);
+    let review = app
+        .post_form(
+            SUBMIT,
+            &format!("_token={}&step=2&draft={draft}", token(&step2.body)),
+            cookies,
+        )
+        .await;
+    let done = app
+        .post_form(
+            SUBMIT,
+            &format!("_token={}&step=3&draft={draft}", token(&review.body)),
+            cookies,
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.body);
+}
+
+/// Run the kernel's timer scheduler, as a server does, until this plugin's
+/// timers have fired.
+async fn fire_timers(pool: &sqlx::PgPool) {
+    let disp = host::dispatcher(PLUGIN);
+    let redis = redis::Client::open(host::redis_url()).unwrap();
+    let mut cron = trovato_kernel::cron::CronService::new(redis, pool.clone());
+    cron.set_item_service(host::background_items(pool, &disp));
+    cron.set_gather_service(host::background_gather(pool, &disp));
+    cron.set_tap_dispatcher(disp);
+    let timers = std::sync::Arc::new(trovato_kernel::timer::TimerService::new(
+        pool.clone(),
+        Some(std::sync::Arc::new(cron)),
+    ));
+    timers.set_owner_scope(Some(vec![PLUGIN.to_string()]));
+    let stop = tokio_util::sync::CancellationToken::new();
+    let running = tokio::spawn(timers.run_scheduler(stop.clone()));
+    let mut waiting = 1;
+    for _ in 0..200 {
+        waiting =
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM scheduled_timer WHERE owner = $1")
+                .bind(PLUGIN)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if waiting == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    stop.cancel();
+    running.await.unwrap();
+    assert_eq!(waiting, 0, "a timer of the plugin's has not finished");
 }
 
 /// Nothing to do with this plugin should survive between tests.

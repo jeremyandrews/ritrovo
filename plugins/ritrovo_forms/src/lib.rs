@@ -45,14 +45,15 @@
 //! Everything goes through [`web::escape`] or [`web::paragraphs`].
 
 use trovato_sdk::prelude::*;
-use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute};
+use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute, TermEventData, TimerInput};
 
+mod arrival;
 mod dates;
 /// The language detector `ritrovo_translate` runs in `tap_item_presave`, compiled
-/// into this crate as well: a submitted conference is written by raw SQL and
-/// never reaches a presave tap (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`), so the
-/// form detects its language itself. Shared by path, as `ritrovo_importer`
-/// shares it; the plugins have no common crate.
+/// into this crate as well: the form also gives a conference its own `language`,
+/// which no presave tap can set, and says the same of it with `ritrovo_translate`
+/// switched off. Shared by path, as `ritrovo_importer` shares it; the plugins
+/// have no common crate.
 #[path = "../../ritrovo_translate/src/detect.rs"]
 #[allow(dead_code)]
 mod detect;
@@ -72,13 +73,14 @@ const MEMBER: &str = "view own profile";
 
 /// The permission the submission form is gated on.
 ///
-/// `create content` is a kernel permission granted to the `authenticated`
-/// role and to no anonymous one, which is exactly what story 36.4 asks for
-/// ("`create content` permission required; anonymous users redirected to
-/// login"). The redirect is the half that is not built: the kernel checks the
-/// permission before this plugin is asked, so an anonymous visitor gets 401
-/// rather than the login form.
-const SUBMITTER: &str = "create content";
+/// The kernel's own permission to create a conference, which the submission is
+/// saved with. `demo/config` grants it to the `authenticated` role and to no
+/// anonymous one, which is what story 36.4 asks for ("`create content`
+/// permission required; anonymous users redirected to login"; the kernel has one
+/// such permission per type since Trovato e1ee4726). The redirect is the half
+/// that is not built: the kernel checks the permission before this plugin is
+/// asked, so an anonymous visitor gets 401 rather than the login form.
+const SUBMITTER: &str = "create conference content";
 
 /// Register the routes.
 ///
@@ -122,6 +124,43 @@ pub fn tap_page(request: ApiRequest) -> ApiResponse {
         "submit_post" => submit::post(&request),
         other => ApiResponse::error(404, &format!("no such callback: {other}")),
     }
+}
+
+/// Move one submission to Incoming, a moment after it was saved. See [`arrival`].
+///
+/// An `error` in the answer is what makes the kernel try the timer again.
+#[plugin_tap]
+pub fn tap_timer(input: TimerInput) -> serde_json::Value {
+    let Some(id) = input.payload["item_id"].as_str() else {
+        return serde_json::json!({"status": "nothing named"});
+    };
+    match arrival::land(id) {
+        Ok(()) => serde_json::json!({"status": "ok"}),
+        Err(code) => serde_json::json!({
+            "error": format!("submission {id} could not be moved to Incoming: host error {code}"),
+        }),
+    }
+}
+
+/// Move the submissions a timer did not. See [`arrival::sweep`].
+#[plugin_tap]
+pub fn tap_cron(_input: CronInput) -> serde_json::Value {
+    let (moved, left) = arrival::sweep();
+    serde_json::json!({"status": "ok", "moved": moved, "left": left})
+}
+
+/// A new topic, for the form's list. See [`submit::topic_saved`].
+#[plugin_tap]
+pub fn tap_categories_term_insert(term: TermEventData) -> serde_json::Value {
+    submit::topic_saved(&term);
+    serde_json::json!({})
+}
+
+/// A topic renamed or moved, for the form's list. See [`submit::topic_saved`].
+#[plugin_tap]
+pub fn tap_categories_term_update(term: TermEventData) -> serde_json::Value {
+    submit::topic_saved(&term);
+    serde_json::json!({})
 }
 
 #[cfg(test)]

@@ -24,13 +24,14 @@
 //!   `b1da3ab8` (`G-FILE-NO-HOST-API`, fixed), and step 2 has no field for one
 //!   yet. The review step says so rather than leaving a reader wondering.
 //! - **Topics** are collected on step 2 as a list of checkboxes, one per term
-//!   of the `topics` category, read from the kernel's tag tables. `field_topics`
-//!   is a `CategoryReference` (STATUS 29.1), so it is stored as the kernel
-//!   stores one: a JSON array of tag uuid strings. The insert below is raw SQL
-//!   and the kernel's value check never sees it, so every posted id is checked
-//!   against the category here first. Checkboxes rather than the kernel's tag
-//!   autocomplete because this form must work with JavaScript off, and the
-//!   autocomplete is a script over a hidden input.
+//!   of the `topics` category, read from this plugin's copy of it
+//!   ([`topic_saved`]). `field_topics` is a `CategoryReference` (STATUS 29.1), so
+//!   it is stored as the kernel stores one: a JSON array of tag uuid strings.
+//!   Every posted id is checked against the category here, so that a wrong one
+//!   is an answer on step 2 and not a refusal of the finished conference.
+//!   Checkboxes rather than the kernel's tag autocomplete because this form must
+//!   work with JavaScript off, and the autocomplete is a script over a hidden
+//!   input.
 //! - **The CFP switch.** Step 2 asks "this conference has a call for papers"
 //!   first, and the two CFP inputs follow it in a wrapper carrying the same
 //!   `data-visible-when-*` attributes the kernel's conditional fields use, so
@@ -41,14 +42,14 @@
 //!   again, so there it is simply a visible part of the form. The rule is the
 //!   kernel's either way: with the box unticked the CFP values are not stored,
 //!   whatever was posted.
-//! - **Landing on Incoming.** The insert binds `stage_id` in its own SQL. The
-//!   kernel's item service creates on a stage for whoever may move items there,
-//!   and a member may not (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`). The
-//!   cost is real: a raw insert fires no item taps, so this submission's dates
-//!   are checked here, by this form, rather than by `ritrovo_cfp`'s presave tap.
+//! - **Landing on Incoming.** The kernel's item service creates on a stage for
+//!   whoever may move items there, and a member may not
+//!   (`G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`). So the member's own save
+//!   leaves the conference unpublished, and [`crate::arrival`] moves it.
 
 use trovato_sdk::host;
-use trovato_sdk::types::{ApiRequest, ApiResponse};
+use trovato_sdk::host_errors;
+use trovato_sdk::types::{ApiRequest, ApiResponse, TermEventData};
 
 use crate::dates;
 use crate::web;
@@ -58,11 +59,6 @@ pub const PATH: &str = "/conferences/submit";
 
 /// Which form the state rows belong to.
 const FORM_ID: &str = "conference_submission";
-
-/// The Incoming stage, as `demo/config/stage.*.yml` identifies it. The same
-/// constant `ritrovo_access` and `ritrovo_importer` carry, for the same reason:
-/// there is no host call that resolves a stage by machine name.
-const INCOMING_STAGE: &str = "0193a5a0-0000-7000-8000-000000000002";
 
 /// Longest description accepted, in characters.
 const MAX_DESCRIPTION: usize = 5_000;
@@ -327,8 +323,7 @@ pub fn step2_errors(answers: &Answers) -> Vec<String> {
 }
 
 /// Whether every chosen topic is a term of the `topics` category, given the
-/// terms that are. Checked here because the insert is raw SQL, which the
-/// kernel's CategoryReference value check never sees.
+/// terms that are. Checked here so that step 2 can say it.
 pub fn topics_are_known(answers: &Answers, known: &[Topic]) -> bool {
     if answers.topics.is_empty() {
         return true;
@@ -346,22 +341,50 @@ pub struct Topic {
     pub path: String,
 }
 
-/// Every term of the `topics` category, ordered by its path, from the kernel's
-/// own tag tables. `None` if they cannot be read: a step that needs them then
-/// refuses and stores nothing, rather than taking "no topics" for an answer.
+/// The category whose terms the form lists.
+const TOPICS: &str = "topics";
+
+/// Keep this plugin's copy of a term of the `topics` category, which the kernel
+/// has just told it was written. A deleted term's row goes with it, by the
+/// table's foreign key.
+pub fn topic_saved(term: &TermEventData) {
+    if term.category != TOPICS {
+        return;
+    }
+    let kept = host::db::upsert(
+        "ritrovo_forms_topic",
+        &serde_json::json!({
+            "id": term.id,
+            "label": term.label,
+            "parents": term.parent_ids,
+        }),
+        &serde_json::json!({"target": ["id"]}),
+    );
+    if let Err(code) = kept {
+        host::log(
+            "error",
+            "ritrovo_forms",
+            &format!(
+                "could not keep the topic {} ({}): host error {code}",
+                term.id, term.label
+            ),
+        );
+    }
+}
+
+/// Every term of the `topics` category, ordered by its path, from this plugin's
+/// copy. `None` if they cannot be read: a step that needs them then refuses and
+/// stores nothing, rather than taking "no topics" for an answer.
 fn load_topics() -> Option<Vec<Topic>> {
     let raw = host::query_raw(
         "WITH RECURSIVE tree AS ( \
-           SELECT t.id, t.label::text AS path \
-           FROM category_tag t \
-           WHERE t.category_id = 'topics' \
-             AND NOT EXISTS (SELECT 1 FROM category_tag_hierarchy h \
-                             WHERE h.tag_id = t.id AND h.parent_id IS NOT NULL) \
+           SELECT t.id, t.label AS path \
+           FROM ritrovo_forms_topic t \
+           WHERE t.parents = '[]'::jsonb \
            UNION ALL \
            SELECT c.id, tree.path || ' › ' || c.label \
            FROM tree \
-           JOIN category_tag_hierarchy h ON h.parent_id = tree.id \
-           JOIN category_tag c ON c.id = h.tag_id AND c.category_id = 'topics' \
+           JOIN ritrovo_forms_topic c ON c.parents @> to_jsonb(tree.id::text) \
          ) \
          SELECT id::text AS id, path FROM tree ORDER BY path",
         &[],
@@ -535,7 +558,7 @@ fn confirm(request: &ApiRequest, draft: &str) -> ApiResponse {
         return page_with_status(422, 1, draft, &answers, &errors, request);
     }
 
-    let Some(item_id) = create_incoming(&request.user_id, &answers) else {
+    let Some(item_id) = create(&answers) else {
         host::log(
             "error",
             "ritrovo_forms",
@@ -717,47 +740,49 @@ fn discard(user_id: &str, draft: &str) {
     );
 }
 
-/// Create the conference on the Incoming stage, authored by the submitter.
+/// Create the conference, authored by the submitter, and send it to Incoming.
+/// Returns its id.
 ///
-/// A raw insert rather than `host::save_item`, because the kernel refuses the
-/// submitter that call: it wants `create conference content`, which would also
-/// open the kernel's own conference form to every member, and a create on
-/// Incoming is a move there from Live, which wants a workflow transition the
-/// submitter may make (`crates/kernel/src/host/item.rs`, `may_create_type`;
-/// `crates/kernel/src/content/item_service.rs`, `create_inner` and `may_move`).
-/// `the_kernel_still_refuses_a_member_s_create_on_incoming` fails on the day it
-/// does not. The cost is that no item tap fires and no revision is written.
-/// FRICTION.md, `G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE`.
+/// It is the submitter who saves it, through the kernel's item service, as the
+/// kernel's own form would: their `create conference content` decides it, it has
+/// a revision, and the other plugins' item taps see it. `status` 0 keeps it from
+/// the public site until an editor has read it, whichever stage it is on. See
+/// [`crate::arrival`] for the stage.
 ///
 /// The item's own `language` is the detected one when the site offers it and the
-/// site default otherwise, as `ritrovo_importer` writes it: the column is a
-/// foreign key onto the kernel's `language` table, and the translation queue
-/// reads it to pick a target.
-///
-/// `status = 0`: unpublished as well as unreviewed. The stage is what keeps it
-/// off the public site, and the status is a second answer to the same question
-/// from the kernel's own model, so a site that has not configured stages still
-/// does not show a stranger's submission.
-fn create_incoming(user_id: &str, answers: &Answers) -> Option<String> {
-    let id = new_uuid()?;
-    let inserted = host::execute_raw(
-        "INSERT INTO item (id, type, title, status, author_id, stage_id, created, changed, fields, language) \
-         VALUES ($1::uuid, 'conference', $2, 0, $3::uuid, $4::uuid, \
-                 EXTRACT(EPOCH FROM NOW())::bigint, EXTRACT(EPOCH FROM NOW())::bigint, \
-                 $5::jsonb, \
-                 COALESCE( \
-                   (SELECT id FROM language WHERE id = $5::jsonb->>'field_language'), \
-                   (SELECT id FROM language WHERE is_default ORDER BY weight LIMIT 1), \
-                   'en'))",
-        &[
-            serde_json::json!(id),
-            serde_json::json!(answers.name),
-            serde_json::json!(user_id),
-            serde_json::json!(INCOMING_STAGE),
-            serde_json::json!(answers.to_fields().to_string()),
-        ],
-    );
-    matches!(inserted, Ok(1)).then_some(id)
+/// site default otherwise, as `ritrovo_importer` writes it: the translation
+/// queue reads it to pick a target. The kernel refuses a language the site does
+/// not have as a value it cannot read, so that refusal is asked again without.
+fn create(answers: &Answers) -> Option<String> {
+    let mut conference = serde_json::json!({
+        "type": "conference",
+        "title": answers.name,
+        "status": 0,
+        "fields": answers.to_fields(),
+        "language": answers.language(),
+        "log": "Submitted at /conferences/submit",
+    });
+    let mut saved = host::save_item(&conference);
+    if matches!(saved, Err(host_errors::ERR_PARAM_DESERIALIZE)) {
+        conference.as_object_mut()?.remove("language");
+        saved = host::save_item(&conference);
+    }
+    match saved {
+        Ok(Some(item)) => {
+            let id = item.id.to_string();
+            crate::arrival::send(&id);
+            Some(id)
+        }
+        Ok(None) => None,
+        Err(code) => {
+            host::log(
+                "error",
+                "ritrovo_forms",
+                &format!("the kernel did not save a submission: host error {code}"),
+            );
+            None
+        }
+    }
 }
 
 // ─── The pages ───────────────────────────────────────────────────────

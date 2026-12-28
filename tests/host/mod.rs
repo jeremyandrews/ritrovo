@@ -294,12 +294,13 @@ pub async fn replay_migrations_raw(pool: &PgPool, name: &str) {
     }
 }
 
+static DISPATCHER: OnceLock<(&'static str, Arc<TapDispatcher>)> = OnceLock::new();
+
 /// A dispatcher over exactly one compiled plugin, loaded from the overlay.
 ///
 /// One per binary: each wasmtime runtime reserves a large slab of address space,
 /// and a runtime per test would exhaust it long before it exhausted anything else.
 pub fn dispatcher(name: &'static str) -> Arc<TapDispatcher> {
-    static DISPATCHER: OnceLock<(&'static str, Arc<TapDispatcher>)> = OnceLock::new();
     let (loaded, disp) = DISPATCHER.get_or_init(|| {
         let mut runtime = PluginRuntime::new(&PluginConfig::default()).expect("create runtime");
         runtime
@@ -475,7 +476,16 @@ pub fn items(pool: &PgPool, disp: &Arc<TapDispatcher>) -> ItemService {
 /// with nothing written — so a test that needs any of it gets all of it.
 ///
 /// Idempotent: the importer upserts.
+///
+/// A plugin this binary has loaded is told of the category terms it writes, as
+/// `trovato config import` tells the enabled ones.
 pub async fn import_demo_config(pool: &PgPool) {
+    if let Some((_, disp)) = DISPATCHER.get() {
+        trovato_kernel::gather::term_taps::connect(
+            disp.clone(),
+            services(pool, disp, offline_client()),
+        );
+    }
     register_declared_permissions(pool).await;
 
     let storage = trovato_kernel::config_storage::DirectConfigStorage::new(pool.clone());
@@ -916,7 +926,7 @@ async fn disable_ritrovo_plugins_except(pool: &PgPool, keep: &[&str]) {
 
 /// Install and enable the named plugins and record their `tap_install` as done,
 /// so building the `AppState` loads them without firing any install tap.
-pub async fn prepare_app_database(pool: &PgPool, plugins: &[&str]) {
+pub async fn prepare_app_database(pool: &PgPool, plugins: &[&'static str]) {
     // Disable every Ritrovo plugin this app does not ask for, FIRST.
     //
     // `app()` builds a real AppState, which runs the migrations of whatever the
@@ -931,6 +941,10 @@ pub async fn prepare_app_database(pool: &PgPool, plugins: &[&str]) {
     //
     // Naming the set positively rather than hoping the database is clean.
     disable_ritrovo_plugins_except(pool, plugins).await;
+    if let [only] = plugins {
+        // Loaded before anything is imported, so it hears of the terms.
+        dispatcher(only);
+    }
     for name in plugins {
         install_and_enable(pool, name)
             .await

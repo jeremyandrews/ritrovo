@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_forms"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5032,6 +5032,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-sessions",
  "trovato-kernel",
