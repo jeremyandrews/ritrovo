@@ -1309,32 +1309,51 @@ fn existing_conference(row: &serde_json::Value) -> Option<ExistingConference> {
 /// What one batch finds out of the languages an item of this site may be in.
 ///
 /// The kernel's `language` table is closed to plugins (Trovato `e1ee4726`) and no
-/// host interface lists the languages or names the default one. The kernel does
-/// say, of one item, that its language is not the site's: `save-item` refuses it,
-/// and an update of the column breaks its foreign key. So a save states the
-/// language, and does without it when that is what was wrong.
+/// host interface lists the languages or names the default one. `save-item` does
+/// say whether the site has a language, before it looks at anything else of a new
+/// item, so [`Self::has`] asks it with one that cannot be saved.
 ///
-/// A refusal is kept for the batch and no longer: an update that fails says only
-/// that it failed, and a language may be added to the site at any time, so each
-/// batch asks again.
+/// An answer is kept for the batch and no longer, because a language may be added
+/// to the site at any time.
 #[derive(Default)]
 struct Languages {
-    /// Refused in this batch, so not worth asking again.
-    refused: Vec<String>,
+    /// Whether the site has each language this batch asked of.
+    asked: HashMap<String, bool>,
     /// The site's default language, once looked for: `None` inside when nothing
     /// says what it is.
     default: Option<Option<String>>,
 }
 
 impl Languages {
-    fn refuses(&self, code: &str) -> bool {
-        self.refused.iter().any(|refused| refused == code)
-    }
-
-    fn refuse(&mut self, code: &str) {
-        if !self.refuses(code) {
-            self.refused.push(code.to_string());
+    /// Whether the site has this language. `Err` when the kernel could not say.
+    ///
+    /// The conference it asks with starts on no date, which the kernel refuses
+    /// (`crates/kernel/src/host/item.rs`, `write_error_code`) after it has looked
+    /// the language up and before it writes anything.
+    fn has(&mut self, code: &str) -> Result<bool, i32> {
+        if let Some(has) = self.asked.get(code) {
+            return Ok(*has);
         }
+        let has = match host::save_item(&serde_json::json!({
+            "type": "conference",
+            "title": "Which languages the site has",
+            "status": 0,
+            "language": code,
+            "fields": {"field_start_date": "no date", "field_end_date": "no date"},
+        })) {
+            Err(host_errors::ERR_ITEM_INVALID_FIELDS) => true,
+            Err(host_errors::ERR_PARAM_DESERIALIZE) => false,
+            Err(code) => return Err(code),
+            // A site whose conferences need no dates saved it after all.
+            Ok(saved) => {
+                if let Some(item) = saved {
+                    host::delete_item(&item.id.to_string())?;
+                }
+                true
+            }
+        };
+        self.asked.insert(code.to_string(), has);
+        Ok(has)
     }
 
     /// Keep the language the kernel gave an item saved without one, which is the
@@ -1371,6 +1390,17 @@ impl Languages {
             })
             .clone()
     }
+}
+
+/// Storing it anyway would leave it in the wrong language for good.
+fn languages_unknown(name: &str, code: i32) {
+    host::log(
+        "error",
+        PLUGIN_NAME,
+        &format!(
+            "could not store '{name}': the site's languages could not be read: host error {code}"
+        ),
+    );
 }
 
 /// Build the JSONB fields map for a conference (shared by insert and update).
@@ -1556,27 +1586,18 @@ fn insert_conference(
         "stage": INCOMING_STAGE,
         "log": "Imported from confs.tech",
     });
-    let language = fields["field_language"]
-        .as_str()
-        .filter(|code| !languages.refuses(code))
-        .map(str::to_string);
-    if let Some(code) = &language {
-        item["language"] = serde_json::json!(code);
+    let held_in = fields["field_language"].as_str().unwrap_or_default();
+    match languages.has(held_in) {
+        Ok(true) => item["language"] = serde_json::json!(held_in),
+        Ok(false) => {}
+        Err(code) => {
+            languages_unknown(&conf.name, code);
+            return Inserted::Failed;
+        }
     }
     item["fields"] = fields;
 
-    let mut saved = host::save_item(&item);
-    // `save-item` answers this for a request it cannot read and for a language
-    // the site does not have; only the second goes away with the language.
-    if let (Some(code), Err(host_errors::ERR_PARAM_DESERIALIZE)) = (&language, &saved)
-        && let Some(item) = item.as_object_mut()
-    {
-        item.remove("language");
-        saved = host::save_item(&serde_json::json!(item));
-        if saved.is_ok() {
-            languages.refuse(code);
-        }
-    }
+    let saved = host::save_item(&item);
     if item.get("language").is_none()
         && let Ok(Some(saved)) = &saved
         && let Some(code) = &saved.language
@@ -1676,35 +1697,26 @@ fn update_conference(
     languages: &mut Languages,
 ) -> Updated {
     let updates = build_source_fields(conf, source_id, merged_topics);
-    let update = |language: Option<&str>, default: Option<&str>| {
-        host::execute_raw(
-            UPDATE_CONFERENCE_SQL,
-            &[
-                serde_json::json!(conf.name),
-                serde_json::json!(now),
-                serde_json::json!(updates.to_string()),
-                serde_json::json!(item_id),
-                serde_json::json!(language),
-                serde_json::json!(default),
-            ],
-        )
-    };
-
-    let language = updates["field_language"]
-        .as_str()
-        .filter(|code| !languages.refuses(code));
-    let mut written = match language {
-        Some(code) => update(Some(code), None),
-        None => update(None, languages.site_default().as_deref()),
-    };
-    if let (Some(code), Err(_)) = (language, &written) {
-        // Its language, or the database: the error does not say. If it can be
-        // written without the language and still not with it, it was the language.
-        written = update(None, languages.site_default().as_deref());
-        if written.is_ok() && update(Some(code), None).is_err() {
-            languages.refuse(code);
+    let held_in = updates["field_language"].as_str().unwrap_or_default();
+    let (language, default) = match languages.has(held_in) {
+        Ok(true) => (Some(held_in), None),
+        Ok(false) => (None, languages.site_default()),
+        Err(code) => {
+            languages_unknown(&conf.name, code);
+            return Updated::Failed;
         }
-    }
+    };
+    let written = host::execute_raw(
+        UPDATE_CONFERENCE_SQL,
+        &[
+            serde_json::json!(conf.name),
+            serde_json::json!(now),
+            serde_json::json!(updates.to_string()),
+            serde_json::json!(item_id),
+            serde_json::json!(language),
+            serde_json::json!(default),
+        ],
+    );
 
     match written {
         Ok(1) => Updated::Yes,

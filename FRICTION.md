@@ -4162,10 +4162,11 @@ against the user and the conference, so a wrong one is refused.
 says which it has: `crates/wit/kernel.wit` has no call for it, and the `language`
 table is closed.
 
-**Impact for Ritrovo.** `ritrovo_importer` finds out by saving, once for each language in
-each batch (`plugins/ritrovo_importer/src/lib.rs`, `Languages`), and learns the default
-from an item saved without one. An update refused for its language looks like any
-other failed update, so it costs two more statements to tell them apart.
+**Impact for Ritrovo.** `ritrovo_importer` asks about each language once in each batch,
+by saving a conference on no date (`plugins/ritrovo_importer/src/lib.rs`,
+`Languages::has`): `save-item` looks the language up first and refuses the date after,
+so the two refusals tell it apart and nothing is written. It learns the default from
+an item saved without a language.
 
 **Recommendation.** A read of the site's languages and its default, beside `variables`.
 

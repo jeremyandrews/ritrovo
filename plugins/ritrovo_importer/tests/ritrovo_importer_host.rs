@@ -855,8 +855,8 @@ fn a_conference_is_recorded_in_its_language_only_if_the_site_has_it() {
 }
 
 /// A site's languages change, and a write can fail for reasons of its own, so
-/// nothing a batch concludes about a language outlives it: an update that failed
-/// once still stores the language, and a language added to the site reaches the
+/// no failure is taken for "the site has not that language": the batch is tried
+/// again, and then stores it. Nor does what a batch was told outlive it: a language added to the site reaches the
 /// conferences already there when they are next imported, with no new one needed.
 #[test]
 fn a_language_is_asked_of_the_site_again_by_every_batch() {
@@ -881,13 +881,11 @@ fn a_language_is_asked_of_the_site_again_by_every_batch() {
         ]))
         .await;
 
-        // The feed now says Italian. The first write of all fails; then, of the
-        // second conference's, every one that states a language.
+        // The feed now says Italian, and the first write of all fails.
         for sql in [
             "CREATE SEQUENCE quoll_writes",
             "CREATE FUNCTION quoll_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-               IF nextval('quoll_writes') = 1 \
-                  OR (NEW.title = 'Quoll Due' AND NEW.language = 'it') THEN \
+               IF nextval('quoll_writes') = 1 THEN \
                  RAISE EXCEPTION 'a passing failure'; \
                END IF; \
                RETURN NEW; END $$",
@@ -896,8 +894,24 @@ fn a_language_is_asked_of_the_site_again_by_every_batch() {
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
-        let italian = serde_json::json!([held_in("Quoll Uno", "IT"), held_in("Quoll Due", "IT")]);
-        import(italian.clone()).await;
+        sqlx::query(
+            "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at) \
+             VALUES ('ritrovo_importer', 'ritrovo_import', $1, $2)",
+        )
+        .bind(serde_json::json!({
+            "topic": "rust",
+            "year": 2027,
+            "conferences": serde_json::json!([
+                held_in("Quoll Uno", "IT"),
+                held_in("Quoll Due", "IT"),
+            ])
+            .to_string(),
+        }))
+        .bind(host::now())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stats = drain(&pool).await;
         for sql in [
             "DROP TRIGGER quoll_fails ON item",
             "DROP FUNCTION quoll_fails()",
@@ -905,18 +919,19 @@ fn a_language_is_asked_of_the_site_again_by_every_batch() {
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
-        assert_eq!(
-            own("Quoll Uno").await,
-            "it",
-            "a failure that passed was taken for an answer"
-        );
-        assert_eq!(own("Quoll Due").await, "en");
-        import(italian).await;
-        assert_eq!(
-            own("Quoll Due").await,
-            "it",
-            "one batch's conclusion was kept"
-        );
+        assert_eq!((stats.succeeded, stats.retried), (0, 1), "{stats:?}");
+        assert_eq!(own("Quoll Uno").await, "en", "its write failed");
+        assert_eq!(own("Quoll Due").await, "it", "one failure decided for both");
+        // The kernel waits before a retry; the test does not.
+        sqlx::query(
+            "UPDATE plugin_queue SET next_attempt_at = 0 WHERE plugin_name = 'ritrovo_importer'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stats = drain(&pool).await;
+        assert_eq!(stats.succeeded, 1, "{stats:?}");
+        assert_eq!(own("Quoll Uno").await, "it");
 
         assert_eq!(own("Quoll Drei").await, "en", "the site has no German");
         sqlx::query("INSERT INTO language (id, label) VALUES ('de', 'Deutsch')")
@@ -925,6 +940,11 @@ fn a_language_is_asked_of_the_site_again_by_every_batch() {
             .unwrap();
         import(serde_json::json!([held_in("Quoll Drei", "DE")])).await;
         assert_eq!(own("Quoll Drei").await, "de");
+        assert_eq!(
+            conferences(&pool).await,
+            3,
+            "asking about a language stored something"
+        );
 
         for sql in [
             "DELETE FROM item WHERE type = 'conference'",
