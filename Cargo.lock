@@ -6770,7 +6770,7 @@ dependencies = [
 [[package]]
 name = "trovato-doc-convert"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "flate2",
  "html5ever",
@@ -6784,7 +6784,7 @@ dependencies = [
 [[package]]
 name = "trovato-image-pipeline"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "anyhow",
  "image",
@@ -6793,7 +6793,7 @@ dependencies = [
 [[package]]
 name = "trovato-kernel"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -6887,7 +6887,7 @@ dependencies = [
 [[package]]
 name = "trovato-money"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "serde",
 ]
@@ -6895,7 +6895,7 @@ dependencies = [
 [[package]]
 name = "trovato-sdk"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6907,7 +6907,7 @@ dependencies = [
 [[package]]
 name = "trovato-sdk-macros"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6917,7 +6917,7 @@ dependencies = [
 [[package]]
 name = "trovato-search-index"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0#e6aeead8b18f25dfdee0bdb591f7b1d50af4b4b0"
 dependencies = [
  "anyhow",
  "convert_case 0.6.0",
