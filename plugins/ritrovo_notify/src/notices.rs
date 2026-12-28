@@ -10,7 +10,7 @@
 //!    that posted the comment, and one job per recipient is what the kernel's
 //!    mail contract asks for (`trovato_sdk::host::mail_send_to_user`). The
 //!    kernel has no batch enqueue, so it is one `queue-push` per subscriber.
-//! 2. **`tap_queue_worker`** ([`work`]). Each job checks again, in one query,
+//! 2. **`tap_queue_worker`** ([`work`]). Each job checks again
 //!    that the comment is still published, the conference still on Live and
 //!    the member still subscribed, then either mails the member now
 //!    (preference "each comment", the default) or stores the notice in
@@ -70,9 +70,8 @@ use std::collections::HashMap;
 
 use trovato_sdk::host;
 use trovato_sdk::host_errors;
-use trovato_sdk::types::LIVE_STAGE_UUID;
 
-use crate::web;
+use crate::{subscriptions, web};
 
 /// The one kind of notice there is today. Stored in `event_type` so the table
 /// can carry a second kind (a conference's dates changing, P9) without a
@@ -86,7 +85,7 @@ const DIGEST_MEMBERS_PER_RUN: u32 = 200;
 
 /// How much of a comment body is read for an excerpt. The excerpt is 300
 /// characters of text; markup can take more than that, but not this much.
-const BODY_READ_CHARS: u32 = 4000;
+const BODY_READ_CHARS: usize = 4000;
 
 /// Day markers older than this are deleted.
 const MARKER_DAYS_KEPT: u32 = 7;
@@ -193,7 +192,7 @@ pub fn on_comment_insert(comment: &serde_json::Value) -> usize {
     if comment.get("status").and_then(serde_json::Value::as_i64) != Some(1) {
         return 0;
     }
-    if !conference_is_live(item_id) {
+    if !matches!(subscriptions::live_conference(item_id), Ok(Some(_))) {
         return 0;
     }
 
@@ -220,7 +219,7 @@ pub fn on_comment_insert(comment: &serde_json::Value) -> usize {
 /// every subscriber and the filter below takes the commenter out.
 fn subscribers(item_id: &str, author_id: &str) -> Vec<String> {
     query(
-        "SELECT user_id::text AS user_id FROM user_subscriptions WHERE item_id = $1::uuid",
+        "SELECT user_id::text AS user_id FROM ritrovo_notify_subscription WHERE item_id = $1::uuid",
         &[serde_json::json!(item_id)],
     )
     .unwrap_or_default()
@@ -344,25 +343,43 @@ pub fn work(payload: &serde_json::Value) -> Outcome {
 
 /// The comment and its conference, when the comment is published, the
 /// conference published and on Live, and the member still subscribed to it.
-/// `Ok(None)` when any of that is no longer so; `Err` when the read failed.
+/// `Ok(None)` when any of that is no longer so; `Err` when a read failed.
 fn readable(job: &Job) -> Result<Option<serde_json::Value>, i32> {
-    Ok(query(
-        "SELECT i.title, c.author_id::text AS author_id, c.subject, left(c.body, $4::int) AS body \
-         FROM comment c JOIN item i ON i.id = c.item_id \
-         WHERE c.id = $1::uuid AND c.item_id = $2::uuid AND c.status = 1 \
-           AND i.type = 'conference' AND i.status = 1 AND i.stage_id = $3::uuid \
-           AND EXISTS (SELECT 1 FROM user_subscriptions s \
-                       WHERE s.user_id = $5::uuid AND s.item_id = i.id)",
-        &[
-            serde_json::json!(job.comment_id),
-            serde_json::json!(job.item_id),
-            serde_json::json!(LIVE_STAGE_UUID),
-            serde_json::json!(BODY_READ_CHARS),
-            serde_json::json!(job.user_id),
-        ],
-    )?
-    .into_iter()
-    .next())
+    readable_comment(&job.user_id, &job.item_id, &job.comment_id)
+}
+
+/// What a notice about one comment says: the conference's `title`, and the
+/// comment's `author_id`, `subject` and `body`.
+///
+/// The queue worker and cron have nobody signed in, so the kernel reads both
+/// items as its `system` account (`item_background` in the manifest) and
+/// answers what that account may see. The recipient's own right to read them is
+/// what the checks here stand for; see "What a notice may say" above.
+fn readable_comment(
+    user_id: &str,
+    item_id: &str,
+    comment_id: &str,
+) -> Result<Option<serde_json::Value>, i32> {
+    if !subscriptions::subscribed(user_id, item_id)? {
+        return Ok(None);
+    }
+    let Some(conference) = subscriptions::live_conference(item_id)? else {
+        return Ok(None);
+    };
+    let Some(comment) =
+        host::get_item(comment_id)?.filter(|item| item.item_type == "comment" && item.status == 1)
+    else {
+        return Ok(None);
+    };
+    let body = comment.get_text("body").unwrap_or_default();
+    Ok(Some(serde_json::json!({
+        "item_id": item_id,
+        "comment_id": comment_id,
+        "title": conference.title,
+        "author_id": comment.author_id.to_string(),
+        "subject": comment.title,
+        "body": body.chars().take(BODY_READ_CHARS).collect::<String>(),
+    })))
 }
 
 // ─── 3. tap_cron ──────────────────────────────────────────────────────
@@ -475,38 +492,30 @@ fn digest_one(user_id: &str, day: &Day, site: &str) -> bool {
 
     // The taken notices, oldest first, with what each says when it is still
     // readable: the comment published, the conference on Live, the member
-    // still subscribed. One that no longer is comes back without a title and
-    // is deleted with the rest. A read that fails gives everything back.
-    let rows = match query(
-        "SELECT p.payload->>'comment_id' AS comment_id, p.item_id::text AS item_id, \
-                i.title, c.author_id::text AS author_id, c.subject, left(c.body, $4::int) AS body \
+    // still subscribed. One that no longer is says nothing and is deleted with
+    // the rest. A read that fails gives everything back.
+    let taken = query(
+        "SELECT p.payload->>'comment_id' AS comment_id, p.item_id::text AS item_id \
          FROM pending_notifications p \
-         LEFT JOIN comment c \
-                ON c.id::text = p.payload->>'comment_id' AND c.item_id = p.item_id AND c.status = 1 \
-         LEFT JOIN item i \
-                ON i.id = c.item_id AND i.type = 'conference' AND i.status = 1 \
-               AND i.stage_id = $3::uuid \
-               AND EXISTS (SELECT 1 FROM user_subscriptions s \
-                           WHERE s.user_id = p.user_id AND s.item_id = i.id) \
          WHERE p.user_id = $1::uuid AND p.sent AND p.payload->>'digest_day' = $2 \
          ORDER BY p.created",
-        &[
-            serde_json::json!(user_id),
-            serde_json::json!(day.day),
-            serde_json::json!(LIVE_STAGE_UUID),
-            serde_json::json!(BODY_READ_CHARS),
-        ],
-    ) {
-        Ok(rows) => rows,
+        &[serde_json::json!(user_id), serde_json::json!(day.day)],
+    );
+    let read: Result<Vec<serde_json::Value>, i32> = taken.and_then(|rows| {
+        rows.iter()
+            .filter_map(|row| {
+                let id = |key: &str| row.get(key)?.as_str().filter(|id| web::is_uuid(id));
+                readable_comment(user_id, id("item_id")?, id("comment_id")?).transpose()
+            })
+            .collect()
+    });
+    let readable = match read {
+        Ok(readable) => readable,
         Err(_) => {
             give_back(user_id, day);
             return false;
         }
     };
-    let readable: Vec<&serde_json::Value> = rows
-        .iter()
-        .filter(|row| row.get("title").is_some_and(|t| t.is_string()))
-        .collect();
 
     if readable.is_empty() {
         // Everything stored had stopped being readable. Nothing is sent, the
@@ -604,19 +613,6 @@ fn query(sql: &str, params: &[serde_json::Value]) -> Result<Vec<serde_json::Valu
     result
 }
 
-/// Whether `item_id` is a published conference on Live.
-fn conference_is_live(item_id: &str) -> bool {
-    query(
-        "SELECT 1 AS live FROM item WHERE id = $1::uuid AND type = 'conference' \
-         AND status = 1 AND stage_id = $2::uuid",
-        &[
-            serde_json::json!(item_id),
-            serde_json::json!(LIVE_STAGE_UUID),
-        ],
-    )
-    .is_ok_and(|rows| !rows.is_empty())
-}
-
 /// A notice from a row carrying `title`, `author_id`, `subject` and `body`.
 /// The author's name comes from `authors` when it is there, and is looked up
 /// on its own otherwise.
@@ -643,7 +639,7 @@ fn notice_from(
 }
 
 /// The public name of every author in `rows`, in one directory call.
-fn author_names(rows: &[&serde_json::Value]) -> HashMap<String, String> {
+fn author_names(rows: &[serde_json::Value]) -> HashMap<String, String> {
     let mut ids: Vec<&str> = rows
         .iter()
         .filter_map(|row| row.get("author_id")?.as_str())
