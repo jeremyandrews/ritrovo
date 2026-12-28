@@ -21,7 +21,7 @@ image rather than a release, because no release carried what Ritrovo needed
 (`kernel-release.toml`):
 
 <!-- kernel-release:begin image -->
-    ghcr.io/jeremyandrews/trovato:nightly-c7fff87
+    ghcr.io/jeremyandrews/trovato:nightly-d20723d
 <!-- kernel-release:end image -->
 
 It then completes the installer over HTTP, imports the tutorial config set,
@@ -83,7 +83,7 @@ just has fewer conferences in it than it will have. `serve-demo.sh` waits for th
 <!-- kernel-release:begin api -->
 Each plugin declares `api_version = "0.108"` in its `.info.toml`, matching the
 `KERNEL_API_VERSION` of (0, 108) at the commit the SDK is pinned to,
-`c7fff878af2378bb3c6f1c6782096e67a6d3b3b9` (Trovato 0.108.0).
+`d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3` (Trovato 0.108.0).
 <!-- kernel-release:end api -->
 
 That value lives in the manifest, not the compiled `.wasm`, and the kernel reads
@@ -162,6 +162,9 @@ export UPLOADS_DIR="/var/tmp/ritrovo-uploads"
 # 5. Import Ritrovo's configuration set BEFORE enabling the plugins — see the
 #    note below. It is the only copy: Trovato's tutorial imports this same
 #    directory (`docs/tutorial/config` was deleted from the kernel in f3daf40).
+#    Upgrading a site whose sidebar tiles are still `custom_html`: first delete
+#    those four with `trovato import`, as step 3 of scripts/demo-bootstrap.sh
+#    does; a configuration import does not change the type of a tile.
 ./target/release/trovato config import $RITROVO/demo/config --dry-run
 ./target/release/trovato config import $RITROVO/demo/config
 

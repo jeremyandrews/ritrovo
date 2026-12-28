@@ -79,7 +79,8 @@ pub fn scopes() -> Vec<AssistantScope> {
              Answer from what the tools return, never from memory, and name each \
              conference by its exact title. When the editor asks to correct this \
              conference's CFP end date, call {SET_CFP_END} once with the \
-             snapshot's Id as the conference and the date as YYYY-MM-DD: that \
+             snapshot's Id as the conference, its Conversation as the \
+             conversation and the date as YYYY-MM-DD: that \
              only proposes the change, and the editor applies it. A CFP cannot \
              close after the conference ends.",
         ))
@@ -143,6 +144,10 @@ pub fn tools() -> Vec<ToolDeclaration> {
             "required": ["conference", "date"],
             "properties": {
                 "conference": {"type": "string", "description": "The conference's Id, a UUID"},
+                "conversation": {
+                    "type": "string",
+                    "description": "In the assistant, the snapshot's Conversation, as it is written there"
+                },
                 "date": {"type": "string", "description": "The corrected date, YYYY-MM-DD"},
                 "reason": {"type": "string", "description": "Why the date is wrong, in a sentence"}
             }
@@ -187,7 +192,9 @@ pub fn context(request: &AssistantContextRequest) -> AssistantContext {
     let link = format!("/item/{id}");
     match host::get_item(&id) {
         Ok(Some(item)) => {
-            AssistantContext::new(item.title.clone(), snapshot(&item)).link("View conference", link)
+            let reference = open_reference(&request.user_id, &id);
+            AssistantContext::new(item.title.clone(), snapshot(&item, reference.as_deref()))
+                .link("View conference", link)
         }
         // The kernel has already checked the item exists and that this editor
         // may view it; reaching here means it changed in between. Say so rather
@@ -200,8 +207,35 @@ pub fn context(request: &AssistantContextRequest) -> AssistantContext {
     }
 }
 
-/// One conference, as plain lines for the model.
-fn snapshot(item: &Item) -> String {
+/// Give this person's conversation about `conference` a reference no other has,
+/// in place of an earlier conversation's. `None` when it could not be written:
+/// the assistant then answers questions and proposes nothing.
+fn open_reference(user: &str, conference: &str) -> Option<String> {
+    let kept = host::crypto_random_bytes(8).and_then(|reference| {
+        host::db::upsert(
+            CONVERSATIONS,
+            &serde_json::json!({
+                "user_id": user,
+                "conference": conference,
+                "reference": reference,
+            }),
+            &serde_json::json!({"target": ["user_id", "conference"]}),
+        )
+        .map(|_| reference)
+    });
+    kept.map_err(|code| {
+        host::log(
+            "error",
+            "ritrovo_cfp",
+            &format!("an assistant conversation got no reference: host error {code}"),
+        );
+    })
+    .ok()
+}
+
+/// One conference, as plain lines for the model, with the reference of the
+/// conversation the model is in.
+fn snapshot(item: &Item, reference: Option<&str>) -> String {
     let text = |key: &str| field_text(item.fields.get(key)).unwrap_or_else(|| "(not set)".into());
     let mut lines = vec![
         format!("Conference: {}", item.title),
@@ -216,6 +250,9 @@ fn snapshot(item: &Item) -> String {
         format!("CFP page: {}", text("field_cfp_url")),
         format!("CFP end date: {}", text("field_cfp_end_date")),
     ];
+    if let Some(reference) = reference {
+        lines.push(format!("Conversation: {reference}"));
+    }
     if let Some(complaint) = date_complaint(
         field_text(item.fields.get("field_cfp_end_date")).as_deref(),
         field_text(item.fields.get("field_end_date")).as_deref(),
@@ -389,10 +426,9 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
     let Some(item) = item else {
         return ToolResponse::not_found("the conference could not be loaded");
     };
-    if !is_the_conversation_s(request, &item.id.to_string()) {
-        return ToolResponse::invalid(
-            "this conversation is about another conference; only that one's date can be changed here",
-        );
+    let id = item.id.to_string();
+    if let Err(why) = may_name(request, &id) {
+        return ToolResponse::invalid(why);
     }
     let current = field_text(item.fields.get("field_cfp_end_date"));
     let end = field_text(item.fields.get("field_end_date"));
@@ -406,7 +442,14 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
     match request.mode {
         // Describe changes nothing: what the editor reads on the proposal card
         // is produced without the change happening.
-        ToolMode::Describe => ToolResponse::described(summary),
+        // The one thing written down is which conference the proposal is for.
+        ToolMode::Describe => match note_proposal(request, &id) {
+            Ok(()) => ToolResponse::described(summary),
+            Err(code) => ToolResponse::failed(
+                "internal",
+                format!("the proposal could not be noted (host error {code})"),
+            ),
+        },
         ToolMode::Execute => {
             let mut fields = item.fields.clone();
             fields.insert(
@@ -422,13 +465,16 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
                 "fields": fields,
                 "log": log,
             })) {
-                Ok(Some(_)) => ToolResponse::output_with_summary(
-                    serde_json::json!({
-                        "conference": item.id.to_string(),
-                        "cfp_end_date": date,
-                    }),
-                    format!("CFP end date of {} is now {date}", item.title),
-                ),
+                Ok(Some(_)) => {
+                    forget_proposal(request);
+                    ToolResponse::output_with_summary(
+                        serde_json::json!({
+                            "conference": item.id.to_string(),
+                            "cfp_end_date": date,
+                        }),
+                        format!("CFP end date of {} is now {date}", item.title),
+                    )
+                }
                 Ok(None) => ToolResponse::not_found("the conference no longer exists"),
                 Err(code) => ToolResponse::failed(
                     "internal",
@@ -439,58 +485,111 @@ fn set_cfp_end_date(request: &ToolRequest) -> ToolResponse {
     }
 }
 
-/// The scope a stored proposal was made in; no scope for one made over MCP or
-/// the tools API.
-const PROPOSAL_SCOPE_SQL: &str = "\
-SELECT scope, scope_id FROM tool_proposal WHERE id = $1::uuid";
+/// This plugin's own record of the conversations it has described.
+const CONVERSATIONS: &str = "ritrovo_cfp_conversation";
 
-/// Whether this person has an assistant conversation open about a conference.
-const OPEN_CONVERSATION_SQL: &str = "\
-SELECT 1 AS found FROM ai_conversation \
-WHERE user_id = $1::uuid AND scope = $2 AND scope_id = $3 AND status = 'open'";
+/// This plugin's own record of which conference each proposal is for.
+const PROPOSALS: &str = "ritrovo_cfp_proposal";
 
-/// Whether an assistant call names the conference its conversation is about.
+/// How long a proposal nobody applied is remembered, in seconds: 90 days. The
+/// kernel offers one for 7 unless the site says otherwise
+/// (`tools.proposal_expiry_days`); one offered for longer than this can no longer
+/// be applied and has to be asked for again.
+const PROPOSAL_KEPT: u64 = 90 * 86_400;
+
+/// Why a call that names another conversation's conference is refused.
+const ANOTHER: &str =
+    "this conversation is about another conference; only that one's date can be changed here";
+
+/// Why a proposal without its conversation's reference is refused. The editor
+/// may have opened the conversation before the plugin gave references.
+const NO_REFERENCE: &str = "give the snapshot's Conversation as `conversation`; if the snapshot \
+     has none, ask the editor to press Start over and ask again";
+
+/// Whether a call may change the conference it names.
 ///
 /// The model supplies the id, and the kernel does not tell a tool which
 /// conversation called it (FRICTION.md, G-TOOL-CALL-HIDES-ITS-CONVERSATION). So
-/// a proposal is refused unless this editor has a conversation open about the
-/// conference, and Apply, where the stored proposal does say which conversation
-/// made it, refuses any other conference. A failed read refuses too. A call over
-/// MCP or the tools API belongs to no conversation and may name any conference.
-fn is_the_conversation_s(request: &ToolRequest, conference: &str) -> bool {
-    let rows = |sql: &str, params: &[serde_json::Value]| {
-        host::query_raw(sql, params)
-            .ok()
-            .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok())
+/// a proposal in the assistant has to carry the reference only its own
+/// conversation was given ([`open_reference`]), of this editor's and about this
+/// conference; and Apply changes only the conference the proposal was described
+/// for. A failed read refuses too. A call over MCP or the tools API belongs to no
+/// conversation and may name any conference.
+fn may_name(request: &ToolRequest, conference: &str) -> Result<(), &'static str> {
+    let conference_of = |table: &str, wanted: serde_json::Value| {
+        host::db::select(&serde_json::json!({
+            "table": table, "columns": ["conference"], "where": wanted, "limit": 1,
+        }))
+        .ok()
+        .and_then(|rows| {
+            rows.first()?
+                .get("conference")?
+                .as_str()
+                .map(str::to_string)
+        })
     };
-    match (request.mode, request.proposal_id.as_deref()) {
-        (ToolMode::Describe, _) if request.channel == "assistant" => rows(
-            OPEN_CONVERSATION_SQL,
-            &[
-                serde_json::json!(request.user_id),
-                serde_json::json!(SCOPE),
-                serde_json::json!(conference),
-            ],
-        )
-        .is_some_and(|found| !found.is_empty()),
-        (ToolMode::Execute, Some(proposal)) => {
-            rows(PROPOSAL_SCOPE_SQL, &[serde_json::json!(proposal)])
-                .and_then(|found| found.into_iter().next())
-                .is_some_and(|row| in_scope(&row, conference))
+    let about = match (request.mode, request.proposal_id.as_deref()) {
+        (ToolMode::Describe, _) if request.channel == "assistant" => {
+            let reference = non_empty(&request.input, "conversation").ok_or(NO_REFERENCE)?;
+            conference_of(
+                CONVERSATIONS,
+                serde_json::json!({"user_id": request.user_id, "reference": reference}),
+            )
+            .ok_or(NO_REFERENCE)?
         }
-        _ => true,
+        (ToolMode::Execute, Some(proposal)) => {
+            conference_of(PROPOSALS, serde_json::json!({"proposal_id": proposal}))
+                .ok_or("this proposal is not one the assistant can apply; ask for it again")?
+        }
+        _ => return Ok(()),
+    };
+    if about == conference {
+        Ok(())
+    } else {
+        Err(ANOTHER)
     }
 }
 
-/// Whether a proposal made in `row`'s scope may change `conference`.
-fn in_scope(row: &serde_json::Value, conference: &str) -> bool {
-    match row.get("scope").and_then(serde_json::Value::as_str) {
-        None => true,
-        Some(scope) => {
-            scope == SCOPE
-                && row.get("scope_id").and_then(serde_json::Value::as_str) == Some(conference)
-        }
+/// Write down which conference a proposal is for, so that Apply can hold it to
+/// that, and let go of those too old to be applied. A Describe that stores no
+/// proposal has none to write.
+fn note_proposal(request: &ToolRequest, conference: &str) -> Result<(), i32> {
+    let Some(proposal) = request.proposal_id.as_deref() else {
+        return Ok(());
+    };
+    host::db::upsert(
+        PROPOSALS,
+        &serde_json::json!({"proposal_id": proposal, "conference": conference}),
+        &serde_json::json!({"target": ["proposal_id"]}),
+    )?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let old = serde_json::json!([
+        {"field": "created", "op": "<", "value": now.saturating_sub(PROPOSAL_KEPT)},
+    ]);
+    if let Err(code) = host::db::delete(PROPOSALS, &old) {
+        not_forgotten(code);
     }
+    Ok(())
+}
+
+/// Let go of a proposal that was applied: the kernel applies one once.
+fn forget_proposal(request: &ToolRequest) {
+    if let Some(proposal) = request.proposal_id.as_deref()
+        && let Err(code) =
+            host::db::delete(PROPOSALS, &serde_json::json!({"proposal_id": proposal}))
+    {
+        not_forgotten(code);
+    }
+}
+
+fn not_forgotten(code: i32) {
+    host::log(
+        "warn",
+        "ritrovo_cfp",
+        &format!("a finished proposal could not be cleared: host error {code}"),
+    );
 }
 
 /// The one line a proposal card shows.
@@ -551,15 +650,15 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_changes_only_the_conference_its_conversation_is_about() {
-        let row = |scope: Option<&str>, id: Option<&str>| {
-            in_scope(&serde_json::json!({"scope": scope, "scope_id": id}), "a")
-        };
-        assert!(row(Some(SCOPE), Some("a")));
-        assert!(row(None, None));
-        assert!(!row(Some(SCOPE), Some("b")));
-        assert!(!row(Some(SCOPE), None));
-        assert!(!row(Some("another_scope"), Some("a")));
+    fn the_snapshot_carries_the_conversation_s_reference_when_there_is_one() {
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(), "type": "conference", "title": "RustFest", "fields": {},
+            "status": 1, "author_id": Uuid::nil(), "current_revision_id": null,
+            "stage_id": live_stage_id(), "created": 0, "changed": 0, "language": null,
+        }))
+        .unwrap();
+        assert!(snapshot(&item, Some("a1b2")).ends_with("\nConversation: a1b2"));
+        assert!(!snapshot(&item, None).contains("Conversation:"));
     }
 
     #[test]

@@ -42,7 +42,10 @@ fn the_kernel_installs_enables_and_loads_the_module() {
         );
         assert_eq!(
             host::applied_migrations(&pool, PLUGIN).await,
-            ["migrations/001_grant_system_edit_conferences.sql"]
+            [
+                "migrations/001_grant_system_edit_conferences.sql",
+                "migrations/002_incoming_index.sql",
+            ]
         );
         // The account cron and the queue worker act as may edit a conference.
         assert!(host::background(&pool).await.can("edit conferences"));
@@ -1763,10 +1766,6 @@ async fn prepare_seed(pool: &sqlx::PgPool) {
     host::install_and_enable(pool, PLUGIN).await.unwrap();
     host::import_demo_config(pool).await;
     host::run_migrations(pool, "ritrovo_importer").await;
-    sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'")
-        .execute(pool)
-        .await
-        .unwrap();
     clean_up_seed(pool).await;
 }
 
@@ -1775,7 +1774,7 @@ async fn prepare_seed(pool: &sqlx::PgPool) {
 async fn clean_up_seed(pool: &sqlx::PgPool) {
     for sql in [
         "DELETE FROM item WHERE type = 'conference'",
-        "DELETE FROM ritrovo_state WHERE name = 'historical_import_queued'",
+        "DELETE FROM ritrovo_state WHERE name = 'historical_import_landed'",
         "DELETE FROM site_config WHERE key LIKE 'plugin.ritrovo_access.%demo_seed%'",
     ] {
         sqlx::query(sql).execute(pool).await.unwrap();
@@ -1783,7 +1782,7 @@ async fn clean_up_seed(pool: &sqlx::PgPool) {
     let leftover: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM item WHERE type = 'conference') \
               + (SELECT count(*) FROM item_revision WHERE log LIKE 'Demo seed:%') \
-              + (SELECT count(*) FROM ritrovo_state WHERE name = 'historical_import_queued') \
+              + (SELECT count(*) FROM ritrovo_state WHERE name = 'historical_import_landed') \
               + (SELECT count(*) FROM site_config WHERE key LIKE 'plugin.ritrovo_access.%demo_seed%')",
     )
     .fetch_one(pool)
@@ -1811,10 +1810,11 @@ async fn create_upcoming(
     }
 }
 
-/// Record that the importer has queued everything, as its `tap_install` does.
+/// Record that the import has landed, as the importer's cron call does once its
+/// queue has drained.
 async fn import_finished(pool: &sqlx::PgPool) {
     sqlx::query(
-        "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_queued', '1') \
+        "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_landed', '1') \
          ON CONFLICT (name) DO UPDATE SET value = '1'",
     )
     .execute(pool)

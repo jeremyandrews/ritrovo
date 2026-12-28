@@ -302,12 +302,12 @@ const SEED_TO_LIVE: i64 = 60;
 /// in it.
 const SEED_TO_CURATED: i64 = 20;
 
-/// The importer's state key for "the historical import is all on the queue".
+/// The importer's state key for "the historical import has landed".
 ///
-/// `ritrovo_importer` owns the key and writes it as the last act of its
-/// `tap_install`; the name is repeated here because the two plugins share no
-/// crate. Read through raw SQL because the table is the importer's.
-const IMPORTER_HISTORICAL_QUEUED: &str = "historical_import_queued";
+/// `ritrovo_importer` owns the key and writes it from cron, once its
+/// `tap_install` has queued the whole historical import and the queue has
+/// drained; the name is repeated here because the two plugins share no crate.
+const IMPORTER_HISTORICAL_LANDED: &str = "historical_import_landed";
 
 /// Give the demo an opening editorial state, once.
 ///
@@ -452,7 +452,11 @@ fn new_seed_plan() -> Result<SeedPlan, serde_json::Value> {
     // ones. Seeding then would publish the handful that happened to exist and
     // leave nothing for Curated, so the seed waits for the full quota or for
     // the import to finish, whichever comes first.
-    let upcoming = count_upcoming_on_stage(INCOMING_STAGE);
+    let Some((mut live, upcoming)) = soonest_on_incoming(SEED_TO_LIVE + SEED_TO_CURATED) else {
+        return Err(seed_retry(
+            "could not read the soonest conferences on Incoming",
+        ));
+    };
     let full = upcoming >= SEED_TO_LIVE + SEED_TO_CURATED;
     if !full && (upcoming == 0 || !import_settled()) {
         return Err(serde_json::json!({
@@ -463,9 +467,7 @@ fn new_seed_plan() -> Result<SeedPlan, serde_json::Value> {
     }
 
     let (to_live, to_curated) = seed_split(upcoming);
-    let mut live = soonest_on_incoming(to_live + to_curated)
-        .filter(|soonest| !soonest.is_empty())
-        .ok_or_else(|| seed_retry("could not read the soonest conferences on Incoming"))?;
+    live.truncate((to_live + to_curated) as usize);
     let curated = live.split_off(live.len().min(to_live as usize));
     let plan = SeedPlan { live, curated };
     serde_json::to_string(&plan)
@@ -482,22 +484,13 @@ fn new_seed_plan() -> Result<SeedPlan, serde_json::Value> {
 fn stages_of<'a>(
     ids: impl Iterator<Item = &'a String>,
 ) -> Option<std::collections::HashMap<String, String>> {
-    let ids: Vec<&str> = ids.map(String::as_str).collect();
-    let json = host::query_raw(
-        "SELECT id::text AS id, stage_id::text AS stage FROM item \
-         WHERE id::text = ANY(string_to_array($1, ','))",
-        &[serde_json::json!(ids.join(","))],
-    )
-    .ok()?;
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
-    rows.iter()
-        .map(|row| {
-            Some((
-                row.get("id")?.as_str()?.to_string(),
-                row.get("stage")?.as_str()?.to_string(),
-            ))
-        })
-        .collect()
+    let mut stages = std::collections::HashMap::new();
+    for id in ids {
+        if let Some(item) = host::get_item(id).ok()? {
+            stages.insert(id.clone(), item.stage_id.to_string());
+        }
+    }
+    Some(stages)
 }
 
 /// How many of `upcoming` conferences the seed publishes and how many it curates.
@@ -514,71 +507,105 @@ fn seed_split(upcoming: i64) -> (i64, i64) {
 
 /// Whether the conference import has finished landing.
 ///
-/// True when the importer has recorded that its historical push is complete and
-/// no job of its is still waiting on the queue. Both halves matter: the queue is
-/// empty before the first push too, and the push takes minutes of HTTP fetches
-/// while cron drains behind it. Dead-lettered jobs do not count as waiting; the
-/// kernel keeps them for an operator and never retries them.
+/// The importer says so itself, in its own state table: only it may read its
+/// queue. Its cron call writes the key once every batch of the historical push
+/// has left the queue (`record_import_landed` there).
 ///
-/// False when either table cannot be read, which is the conservative answer: a
+/// False when the table cannot be read, which is the conservative answer: a
 /// site without the importer seeds on the count alone, as it always did.
 fn import_settled() -> bool {
-    let Ok(json) = host::query_raw(
-        "SELECT \
-           (SELECT count(*) FROM ritrovo_state WHERE name = $1) AS queued, \
-           (SELECT count(*) FROM plugin_queue \
-             WHERE plugin_name = 'ritrovo_importer' AND status <> 'dead') AS pending",
-        &[serde_json::json!(IMPORTER_HISTORICAL_QUEUED)],
-    ) else {
-        return false;
-    };
-    let Some(row) = serde_json::from_str::<Vec<serde_json::Value>>(&json)
-        .ok()
-        .and_then(|rows| rows.into_iter().next())
-    else {
-        return false;
-    };
-    let queued = row.get("queued").and_then(serde_json::Value::as_i64);
-    let pending = row.get("pending").and_then(serde_json::Value::as_i64);
-    matches!((queued, pending), (Some(q), Some(0)) if q > 0)
-}
-
-/// How many conferences on one stage have not happened yet.
-fn count_upcoming_on_stage(stage_uuid: &str) -> i64 {
-    let Ok(json) = host::query_raw(
-        "SELECT count(*) AS total FROM item \
-         WHERE type = 'conference' AND stage_id = $1::uuid \
-           AND fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD')",
-        &[serde_json::json!(stage_uuid)],
-    ) else {
-        return 0;
-    };
-    serde_json::from_str::<Vec<serde_json::Value>>(&json)
-        .ok()
-        .and_then(|rows| rows.first().and_then(|r| r.get("total")?.as_i64()))
-        .unwrap_or(0)
+    host::db::select(&serde_json::json!({
+        "table": "ritrovo_state",
+        "columns": ["value"],
+        "where": {"name": IMPORTER_HISTORICAL_LANDED},
+    }))
+    .is_ok_and(|rows| !rows.is_empty())
 }
 
 /// The soonest upcoming conferences on Incoming, at most `limit`.
 ///
 /// "Soonest upcoming" rather than "first N": a demo whose front page is full of
-/// conferences that finished two years ago is a worse demo. `None` when they
-/// cannot be read.
-fn soonest_on_incoming(limit: i64) -> Option<Vec<String>> {
-    let json = host::query_raw(
-        "SELECT id::text AS id FROM item \
-         WHERE type = 'conference' \
-           AND stage_id = $1::uuid \
-           AND fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') \
-         ORDER BY fields->>'field_start_date', id \
-         LIMIT $2",
-        &[serde_json::json!(INCOMING_STAGE), serde_json::json!(limit)],
+/// conferences that finished two years ago is a worse demo.
+///
+/// Returns them with how many upcoming conferences are on Incoming in all, or
+/// `None` when they cannot be read. The rows are this plugin's own index, kept
+/// by [`index_incoming`]: nothing the `query` host interface reads from cron is
+/// on an internal stage. A row that has gone stale is harmless, because
+/// `tap_cron` asks the kernel which stage each conference is on before it moves
+/// one.
+fn soonest_on_incoming(limit: i64) -> Option<(Vec<String>, i64)> {
+    let page = host::query(
+        &serde_json::json!({
+            "base_table": INCOMING_INDEX,
+            "fields": [{"field_name": "item_id"}],
+            "filters": [{
+                "field": "start_date",
+                "operator": "greater_or_equal",
+                "value": "current_date",
+            }],
+            "sorts": [
+                {"field": "start_date", "direction": "asc"},
+                {"field": "item_id", "direction": "asc"},
+            ],
+        }),
+        &serde_json::json!({"per_page": limit}),
     )
     .ok()?;
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
-    rows.iter()
-        .map(|row| Some(row.get("id")?.as_str()?.to_string()))
-        .collect()
+    let ids: Option<Vec<String>> = page
+        .items
+        .iter()
+        .map(|row| Some(row.get("item_id")?.as_str()?.to_string()))
+        .collect();
+    Some((ids?, i64::try_from(page.total).ok()?))
+}
+
+// ─── The index of Incoming ───────────────────────────────────────────
+
+/// This plugin's own table of the conferences on Incoming
+/// (`migrations/002_incoming_index.sql`).
+const INCOMING_INDEX: &str = "ritrovo_access_incoming";
+
+/// A conference was created: index it when it landed on Incoming.
+#[plugin_tap]
+pub fn tap_item_insert(item: Item) -> serde_json::Value {
+    index_incoming(&item)
+}
+
+/// A conference was saved, or moved to another stage.
+#[plugin_tap]
+pub fn tap_item_update(item: Item) -> serde_json::Value {
+    index_incoming(&item)
+}
+
+/// Keep the index right for one saved item. A deleted item's row goes with it,
+/// by the table's foreign key.
+fn index_incoming(item: &Item) -> serde_json::Value {
+    if item.item_type != "conference" {
+        return serde_json::json!({"status": "skipped"});
+    }
+    let id = item.id.to_string();
+    let start = item
+        .fields
+        .get("field_start_date")
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| item.stage_id.to_string() == INCOMING_STAGE);
+    let kept = match start {
+        Some(start) => host::db::upsert(
+            INCOMING_INDEX,
+            &serde_json::json!({"item_id": id, "start_date": start}),
+            &serde_json::json!({"target": ["item_id"]}),
+        )
+        .map(|_| ()),
+        None => host::db::delete(INCOMING_INDEX, &serde_json::json!({"item_id": id})).map(|_| ()),
+    };
+    if let Err(code) = kept {
+        host::log(
+            "error",
+            "ritrovo_access",
+            &format!("could not index {id} for the demo seed: host error {code}"),
+        );
+    }
+    serde_json::json!({"status": "ok"})
 }
 
 /// Move one conference to a stage through the kernel's item service, as an

@@ -1,12 +1,11 @@
 name = "ritrovo_translate"
 description = "Language detection and translation workflow for conferences"
-version = "2.0.0"
+version = "2.1.0"
 api_version = "0.108"
 default_enabled = false
 dependencies = ["trovato_content_translation"]
 
-# tap_item_insert is gone: the kernel discards its output
-# (FRICTION.md, G-ITEM-INSERT-OUTPUT-DISCARDED). Detection runs in presave,
+# Detection runs in presave,
 # whose `fields` output the kernel merges into the item it writes.
 [taps]
 implements = [
@@ -16,31 +15,38 @@ implements = [
     "tap_menu",
     "tap_page",
     "tap_cron",
+    # The queue's own index of conferences and when they start.
+    "tap_item_insert",
+    "tap_item_update",
 ]
 weight = 0
 
 [migrations]
 files = [
     "migrations/001_create_ritrovo_translation_draft.sql",
+    "migrations/002_conference_index.sql",
 ]
 
 # Declared plugin capabilities (WASM-1, deny-unless-declared). The Trovato
 # kernel builds this plugin's WASM linker from host_interfaces — it receives
 # exactly the host interfaces named here (plus baseline WASI).
 #
-#   db         the queue's read and the drafts table
+#   db         this plugin's own tables: the drafts, and the index of conferences
+#   query      the upcoming conferences, from that index and from Live
+#   item-api   which of them the reader may see, their translations and titles
 #   variables  assist_enabled, the switch for model drafts
 #   ai-api     ai_request, for those drafts; never called while the switch is off
 #   logging    what went wrong, where an operator looks
 [capabilities]
-host_interfaces = ["ai-api", "db", "logging", "variables"]
+host_interfaces = ["ai-api", "db", "item-api", "logging", "query", "variables"]
 
-# The queue reads `item` and the kernel's `item_translation` and joins them in
-# one statement, which the structured db calls cannot express; every statement
-# is a constant with bound parameters.
-raw_sql = true
+# tap_cron looks for conferences to draft on the stages before Live, with nobody
+# signed in: the kernel then reads as its `system` account. A draft is shown only
+# on the queue, whose reader is asked about each conference again.
+item_background = true
 
-db_tables = ["item", "item_translation", "ritrovo_translation_draft"]
+# No raw SQL and no `db_tables`: both tables are created by this plugin's own
+# migrations, which puts them on its allowlist without being named.
 
 # ai_request from tap_cron runs as the kernel's background principal, which is
 # authorized by this capability alone and never by a human's `use ai`

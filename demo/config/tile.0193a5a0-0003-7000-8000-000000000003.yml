@@ -1,6 +1,6 @@
 # Topic Cloud (machine_name: topic_cloud), sidebar.
 #
-# Every topic with an upcoming Live conference, sized by how many, rewritten by
+# Every topic with an upcoming Live conference, sized by how many, rendered by
 # ritrovo_importer's cron. Counting is something no gather can do, so this one
 # is plugin code by necessity (a gather has no aggregation).
 #
@@ -10,11 +10,10 @@ id: 0193a5a0-0003-7000-8000-000000000003
 machine_name: topic_cloud
 label: Topic Cloud
 region: sidebar
-tile_type: custom_html
+tile_type: gather_query
 config:
-  body: |
-    <p class="tile-list__empty">Filled in by ritrovo_importer on its next cron call.</p>
-  format: full_html
+  query_id: ritrovo.sidebar_tiles
+  items: 4
 visibility:
   # `/` and the path site_front_page names. The kernel serves the front page
   # by rewriting `/` to that path before routing, and matches a tile's paths
@@ -29,4 +28,4 @@ status: 1
 plugin: core
 stage_id: 0193a5a0-0000-7000-8000-000000000001
 created: 1767225600
-changed: 1794700000
+changed: 1798400000

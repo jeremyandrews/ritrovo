@@ -1,23 +1,20 @@
 # Conferences This Month (machine_name: conferences_this_month), sidebar.
 #
-# The tutorial set made this a gather_query tile, which the kernel rendered as
-# an empty <div data-query-id> when this was built (FRICTION.md,
-# G-TILE-GATHER-QUERY-RENDERS-NOTHING; fixed at Trovato 62cfe45, B74.3, and
-# moving this tile back is STATUS row D12). So it is a custom_html tile, and the
-# body below is a placeholder: ritrovo_importer's cron rewrites it from the Live conferences
-# starting this calendar month (plugins/ritrovo_importer/src/tiles.rs). Placement,
-# weight and visibility stay here and in /admin/structure/tiles.
+# The body is ritrovo_importer's: its cron renders the Live conferences starting
+# this calendar month (plugins/ritrovo_importer/src/tiles.rs) into its own table,
+# the gather reads the table, and the template
+# elements/tile--gather_query--conferences_this_month.html prints this tile's row.
+# Placement, weight and visibility stay here and in /admin/structure/tiles.
 #
 # Shown everywhere but the admin pages.
 id: 0193a5a0-0003-7000-8000-000000000001
 machine_name: conferences_this_month
 label: Conferences This Month
 region: sidebar
-tile_type: custom_html
+tile_type: gather_query
 config:
-  body: |
-    <p class="tile-list__empty">Filled in by ritrovo_importer on its next cron call.</p>
-  format: full_html
+  query_id: ritrovo.sidebar_tiles
+  items: 4
 visibility:
   paths_exclude:
   - /admin*
@@ -26,4 +23,4 @@ status: 1
 plugin: core
 stage_id: 0193a5a0-0000-7000-8000-000000000001
 created: 1767225600
-changed: 1794700000
+changed: 1798400000

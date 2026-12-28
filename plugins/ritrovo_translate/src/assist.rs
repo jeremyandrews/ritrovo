@@ -17,6 +17,7 @@
 //! The provider sits behind [`Translator`], so the tests drive the whole
 //! drafting path with a mock and no model is ever called from a test.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use trovato_sdk::host;
@@ -27,33 +28,7 @@ pub const VARIABLE: &str = "assist_enabled";
 
 /// How many drafts one cron cycle asks for, so a slow provider cannot hold the
 /// cycle past the kernel's timeout.
-pub const PER_CYCLE: i64 = 3;
-
-/// The queued conferences with no draft yet, soonest first. `$1` is the limit.
-/// The same selection as [`crate::queue::QUEUE_SQL`], minus the drafted ones.
-const CANDIDATES_SQL: &str = "\
-SELECT i.id::text AS id, i.title, i.language, \
-       i.fields->'field_description' AS description \
-FROM item i \
-WHERE i.type = 'conference' \
-  AND COALESCE(i.fields->>'field_start_date', '') >= to_char(now(), 'YYYY-MM-DD') \
-  AND NOT EXISTS ( \
-    SELECT 1 FROM item_translation t \
-    WHERE t.item_id = i.id \
-      AND t.language = CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END) \
-  AND NOT EXISTS ( \
-    SELECT 1 FROM ritrovo_translation_draft d \
-    WHERE d.item_id = i.id \
-      AND d.language = CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END) \
-ORDER BY i.fields->>'field_start_date', i.title, i.id \
-LIMIT $1";
-
-const INSERT_SQL: &str = "\
-INSERT INTO ritrovo_translation_draft (item_id, language, title, fields, model, created) \
-VALUES ($1::uuid, $2, $3, $4::jsonb, $5, EXTRACT(EPOCH FROM now())::bigint) \
-ON CONFLICT (item_id, language) DO UPDATE \
-   SET title = EXCLUDED.title, fields = EXCLUDED.fields, \
-       model = EXCLUDED.model, created = EXCLUDED.created";
+pub const PER_CYCLE: usize = 3;
 
 /// Something that answers a chat prompt: the site's AI provider in production,
 /// a mock in the tests.
@@ -173,6 +148,77 @@ fn description_text(value: Option<&serde_json::Value>) -> String {
         .to_string()
 }
 
+/// The next [`PER_CYCLE`] conferences waiting for a translation that have no
+/// draft yet, soonest first.
+fn candidates() -> Result<Vec<Source>, i32> {
+    let drafts: HashSet<(String, String)> = crate::waiting::every_row(&serde_json::json!({
+        "base_table": crate::queue::DRAFTS,
+        "fields": [{"field_name": "item_id"}, {"field_name": "language"}],
+        "sorts": [
+            {"field": "item_id", "direction": "asc"},
+            {"field": "language", "direction": "asc"},
+        ],
+    }))?
+    .iter()
+    .filter_map(|row| {
+        Some((
+            row["item_id"].as_str()?.to_string(),
+            row["language"].as_str()?.to_string(),
+        ))
+    })
+    .collect();
+    // What a conference is drafted into depends on its language. One with a draft
+    // into both needs no reading to know that it has one.
+    let drafted = |id: &str, into: &str| drafts.contains(&(id.to_string(), into.to_string()));
+    let mut found = Vec::new();
+    for one in crate::waiting::all()? {
+        if found.len() == PER_CYCLE {
+            break;
+        }
+        if drafted(&one.id, crate::OTHER_LANGUAGE) && drafted(&one.id, crate::DEFAULT_LANGUAGE) {
+            continue;
+        }
+        let Some(item) = host::get_item(&one.id)? else {
+            continue;
+        };
+        let language = crate::waiting::own_language(&item);
+        if !drafted(&one.id, crate::target_language(&language)) {
+            found.push(Source {
+                id: one.id,
+                title: item.title,
+                description: description_text(item.fields.get("field_description")),
+                language,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// Keep a model's draft, over the one there was.
+fn store(source: &Source, target: &str, drafted: &Drafted) -> Result<(), i32> {
+    let fields = if drafted.description.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({"field_description": drafted.description})
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    host::db::upsert(
+        crate::queue::DRAFTS,
+        &serde_json::json!({
+            "item_id": source.id,
+            "language": target,
+            "title": drafted.title,
+            "fields": fields,
+            "model": drafted.model,
+            "created": now,
+        }),
+        &serde_json::json!({"target": ["item_id", "language"]}),
+    )
+    .map(|_| ())
+}
+
 /// One cron cycle.
 pub fn run(translator: &dyn Translator) -> serde_json::Value {
     let enabled = host::variables_get(VARIABLE, "0").unwrap_or_else(|_| "0".to_string());
@@ -180,66 +226,37 @@ pub fn run(translator: &dyn Translator) -> serde_json::Value {
         return serde_json::json!({"status": "off"});
     }
 
-    let rows: Vec<serde_json::Value> =
-        match host::query_raw(CANDIDATES_SQL, &[serde_json::json!(PER_CYCLE)]) {
-            Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
-            Err(code) => {
-                host::log(
-                    "error",
-                    "ritrovo_translate",
-                    &format!("draft candidates query failed: host error {code}"),
-                );
-                return serde_json::json!({"status": "error", "host_error": code});
-            }
-        };
+    let sources = match candidates() {
+        Ok(sources) => sources,
+        Err(code) => {
+            host::log(
+                "error",
+                "ritrovo_translate",
+                &format!("draft candidates could not be read: host error {code}"),
+            );
+            return serde_json::json!({"status": "error", "host_error": code});
+        }
+    };
 
     let mut drafted = 0u32;
     let mut failed = 0u32;
-    for row in &rows {
-        let text = |key: &str| {
-            row.get(key)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
-        let source = Source {
-            id: text("id"),
-            title: text("title"),
-            description: description_text(row.get("description")),
-            language: text("language"),
-        };
+    for source in &sources {
         let target = crate::target_language(&source.language);
-        match draft(translator, &source, target) {
-            Ok(d) => {
-                let fields = if d.description.is_empty() {
-                    serde_json::json!({})
-                } else {
-                    serde_json::json!({"field_description": d.description})
-                };
-                match host::execute_raw(
-                    INSERT_SQL,
-                    &[
-                        serde_json::json!(source.id),
-                        serde_json::json!(target),
-                        serde_json::json!(d.title),
-                        serde_json::json!(fields.to_string()),
-                        serde_json::json!(d.model),
-                    ],
-                ) {
-                    Ok(_) => drafted += 1,
-                    Err(code) => {
-                        failed += 1;
-                        host::log(
-                            "error",
-                            "ritrovo_translate",
-                            &format!(
-                                "could not store the draft for {}: host error {code}",
-                                source.id
-                            ),
-                        );
-                    }
+        match draft(translator, source, target) {
+            Ok(d) => match store(source, target, &d) {
+                Ok(()) => drafted += 1,
+                Err(code) => {
+                    failed += 1;
+                    host::log(
+                        "error",
+                        "ritrovo_translate",
+                        &format!(
+                            "could not store the draft for {}: host error {code}",
+                            source.id
+                        ),
+                    );
                 }
-            }
+            },
             Err(reason) => {
                 failed += 1;
                 host::log(

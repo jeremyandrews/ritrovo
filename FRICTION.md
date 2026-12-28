@@ -244,6 +244,14 @@ test here shows it or the source was read. The workarounds for
 entries, at the end of the findings: `G-BLOCKS-TEXT-IS-NOT-SEARCHED` (Medium) and
 `G-SUBMITTER-CANNOT-CREATE-ON-A-REVIEW-STAGE` (Medium).
 
+**A47, 2026-12-28, Trovato `main` at `d20723d6`.** The kernel closed its tables to
+plugins (`e1ee4726`), made comments items and gave plugin calls limits. Every plugin
+moved to host interfaces and tables of its own. Four new entries, at the end of the
+findings: `G-TOOL-CALL-HIDES-ITS-CONVERSATION` (Medium),
+`G-NO-HOST-CALL-LISTS-THE-SITE-S-LANGUAGES` (Low),
+`G-QUERY-FROM-CRON-READS-LIVE-ALONE` (Medium) and
+`G-CONFIG-IMPORT-KEEPS-A-TILE-S-TYPE` (Medium).
+
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
 findings were surfaced by this repository; **RESIDUAL** ones are re-confirmed
@@ -883,9 +891,9 @@ the page's language, through `elements/tile--gather_query[--{machine_name}].html
 (`crates/kernel/src/services/tile.rs:203-283`). The front page's conference cards
 (`front_upcoming`) are such a tile now, and
 `every_conference_and_speaker_link_keeps_the_visitor_s_language` renders them on
-an English and an Italian page. The four sidebar data tiles are still
-`ritrovo_importer`'s `custom_html` tiles; moving them is STATUS D12. What follows
-is the entry as written.
+an English and an Italian page. The four sidebar data tiles are such tiles too
+since A47, over the bodies `ritrovo_importer` renders. What follows is the entry as
+written.
 
 
 `render_tile` writes `<div class="tile-gather" data-query-id="...">` for a
@@ -4123,10 +4131,69 @@ create that names another stage is a move there from the default one
 (`:1351-1361`), so it needs a workflow transition the submitter holds the
 permission for, which would let them make that move on an existing item too.
 
-**Impact for Ritrovo.** The submission form (36.4) still inserts its conference with
-raw SQL, so no tap fires and no revision is written.
-`the_kernel_still_refuses_a_member_s_create_on_incoming` fails on the day this is no
-longer so.
+**Impact for Ritrovo.** The submission form (36.4) takes two steps, since raw SQL can
+no longer write `item` (A47): the member saves the conference unpublished, and a
+timer moves it to Incoming as the kernel's `system` account
+(`plugins/ritrovo_forms/src/arrival.rs`).
+`the_kernel_still_refuses_a_member_s_create_on_incoming` fails on the day one step is
+enough.
 
 **Recommendation.** Let the workflow name who may create on a stage, apart from who
 may move an item to it.
+
+### G-TOOL-CALL-HIDES-ITS-CONVERSATION: **[Medium, NEW]** a plugin's assistant tool is not told which conversation called it
+
+`ToolRequest` (`crates/plugin-sdk/src/types.rs`) carries the tool, its input, the
+mode and the user. The conversation the call was made in, and what that conversation
+was opened about, are in the kernel's `ai_conversation`, which is closed to plugins.
+
+**Impact for Ritrovo.** `ritrovo_cfp`'s assistant may change one conference, the one
+the conversation was opened on, and asked `ai_conversation` which that was. It now
+puts a reference of its own in the text the assistant is given, which the model hands
+back with the call (`plugins/ritrovo_cfp/src/assistant.rs`). A reference is checked
+against the user and the conference, so a wrong one is refused.
+
+**Recommendation.** Give `ToolRequest` the conversation's id and its subject.
+
+### G-NO-HOST-CALL-LISTS-THE-SITE-S-LANGUAGES: **[Low, NEW]** a plugin cannot ask which languages the site has
+
+`save-item` refuses a language the site has not
+(`crates/kernel/src/host/item.rs`, `register_item_functions`), and no host interface
+says which it has: `crates/wit/kernel.wit` has no call for it, and the `language`
+table is closed.
+
+**Impact for Ritrovo.** `ritrovo_importer` asks about each language once in each batch,
+by saving a conference on no date (`plugins/ritrovo_importer/src/lib.rs`,
+`Languages::has`): `save-item` looks the language up first and refuses the date after,
+so the two refusals tell it apart and nothing is written. It learns the default from
+an item saved without a language.
+
+**Recommendation.** A read of the site's languages and its default, beside `variables`.
+
+### G-QUERY-FROM-CRON-READS-LIVE-ALONE: **[Medium, NEW]** background work cannot list what is on a review stage
+
+`query` reads the stages of the request (`crates/kernel/src/host/query.rs`, `run`,
+`state.request.read_stages()`), which for cron, a queue job and a timer is Live, also
+for a plugin with `item_background`. A filter on `stage_id` narrows that and cannot
+widen it.
+
+**Impact for Ritrovo.** `ritrovo_access`'s seed and `ritrovo_translate`'s queue need
+conferences on Incoming and Curated, so each keeps an index table of its own, fed by
+item taps. A change made while the plugin is switched off is missing from it.
+
+**Recommendation.** Let a plugin with `item_background` name the stages it reads.
+
+### G-CONFIG-IMPORT-KEEPS-A-TILE-S-TYPE: **[Medium, NEW]** a tile whose type changed in the file keeps its old type
+
+`save_tile` (`crates/kernel/src/config_storage/direct.rs`) updates every column of
+an existing tile from the file except `tile_type` and `machine_name`, and says
+nothing. The new `config` lands beside the old type. `trovato import`
+(`crates/kernel/src/import/tile.rs`, `import_tile`) updates both.
+
+**Impact for Ritrovo.** The four sidebar tiles went from `custom_html` to
+`gather_query`; a database made before that rendered them empty, with no error.
+`scripts/demo-bootstrap.sh` deletes the four through `trovato import` just before
+the configuration import, which then creates them anew.
+
+**Recommendation.** Set `tile_type = EXCLUDED.tile_type` with the rest, or refuse the
+file.

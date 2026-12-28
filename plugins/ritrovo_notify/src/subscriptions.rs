@@ -1,34 +1,14 @@
 //! A member's conference subscriptions: the list, and the two writes.
 //!
-//! # Where a subscription is stored, and why it is the kernel's table
+//! # Where a subscription is stored
 //!
-//! In `user_subscriptions`, which the kernel created in
-//! `migrations/20260315000001_create_user_subscriptions.sql` and which nothing
-//! in the kernel has ever called. It is `(user_id, item_id, created)` with the
-//! pair as its primary key and `ON DELETE CASCADE` to both `users` and `item`.
+//! In `ritrovo_notify_subscription`, this plugin's own table
+//! (`migrations/003_own_subscriptions.sql`): the member, the conference and
+//! when, gone with either. It was the kernel's `user_subscriptions` until the
+//! kernel closed its tables to plugins (Trovato `e1ee4726`).
 //!
-//! This plugin owns no subscriptions table and deliberately did not add one.
-//! The kernel's table was tried first because a subscription its own
-//! `Subscription` model can read is worth more than a private one: the day the
-//! kernel grows a subscriptions route, a digest, or an "N people are watching
-//! this" count, every row this plugin wrote is already in the right place.
-//!
-//! **The database policy admits it.** `crates/kernel/src/plugin/db_policy.rs`
-//! derives a plugin's allowlist as the union of the tables its own migrations
-//! create and the tables its manifest names in `db_tables`, and
-//! `check_table` is a bare set membership on that union. There is no ownership
-//! concept, no denylist of kernel tables, and no cross-reference to which
-//! migration created what. Two plugins shipped in the kernel image already rely
-//! on that: `trovato_book` declares `item` and `trovato_spam` declares
-//! `comment`. So naming `user_subscriptions` and `item` here is the documented
-//! path rather than a hole, and the fallback of a private table was not needed.
-//!
-//! The honest footnote is that the declaration is advisory for this plugin.
-//! Every statement here is raw SQL, an upsert or a join, and `check_raw_sql`
-//! reads only the `raw_sql` flag and never consults the table
-//! list. `db_tables` is therefore a statement of reach that nothing enforces
-//! while `raw_sql = true`. It is still the right declaration, because it is the
-//! one an auditor reads.
+//! What a subscription is *about* is the kernel's: a conference is read through
+//! `query` and `get-item`, which leave out what the member may not see.
 //!
 //! # Where the toggle is
 //!
@@ -47,7 +27,7 @@
 //! `PATH_PREFERENCE` stores it; `crate::notices` reads it.
 
 use trovato_sdk::host;
-use trovato_sdk::types::{ApiRequest, ApiResponse, LIVE_STAGE_UUID};
+use trovato_sdk::types::{ApiRequest, ApiResponse, Item, LIVE_STAGE_UUID};
 
 use crate::notices::{self, Mode};
 use crate::web;
@@ -63,6 +43,9 @@ pub const PATH_UNSUBSCRIBE: &str = "/subscriptions/{uid}/unsubscribe";
 
 /// Where the delivery preference form posts.
 pub const PATH_PREFERENCE: &str = "/subscriptions/{uid}/preference";
+
+/// This plugin's own table of who follows what.
+const TABLE: &str = "ritrovo_notify_subscription";
 
 /// One row of the member's list.
 pub struct Row {
@@ -262,92 +245,114 @@ fn refused() -> ApiResponse {
 
 // ─── Storage ──────────────────────────────────────────────────────────
 
+/// The most rows one `query` call answers.
+const QUERY_PAGE: u32 = 100;
+
 /// Every conference this member subscribes to, newest first; at most `limit`
-/// of them when one is given, counted in the query rather than after it.
+/// of them when one is given.
 ///
-/// Joined to `item` so the list reads as conference names rather than uuids,
-/// and filtered to published conferences on Live so a withdrawn one, or one an
-/// editor pulled back to an internal stage, leaves the list rather than naming
-/// a conference the member may not see. The row stays in the table: the
-/// kernel's cascade is what removes it when the item is really deleted, and a
-/// conference pulled back to an internal stage may well come back.
+/// Asked of `item` and joined to the subscriptions, so the list reads as
+/// conference names and holds only what the member may see. Published
+/// conferences on Live alone, whatever stage an editor is working on: a
+/// withdrawn one, or one pulled back to an internal stage, leaves the list. The
+/// row stays in the table, because the conference may well come back.
 pub fn list(user_id: &str, limit: Option<u32>) -> Vec<Row> {
-    // Always a number: a statement is prepared once per connection with the
-    // parameter types of its first use, so binding NULL (which reaches the
-    // host as text) on one call and a number on the next fails the second.
-    let raw = match host::query_raw(
-        "SELECT s.item_id::text AS item_id, i.title \
-         FROM user_subscriptions s \
-         JOIN item i ON i.id = s.item_id \
-         WHERE s.user_id = $1::uuid AND i.type = 'conference' AND i.status = 1 \
-           AND i.stage_id = $2::uuid \
-         ORDER BY s.created DESC LIMIT $3::bigint",
-        &[
-            serde_json::json!(user_id),
-            serde_json::json!(LIVE_STAGE_UUID),
-            serde_json::json!(limit.unwrap_or(u32::MAX)),
-        ],
-    ) {
-        Ok(raw) => raw,
+    match read_list(user_id, limit) {
+        Ok(rows) => rows,
         Err(code) => {
             host::log(
                 "error",
                 crate::PLUGIN_NAME,
                 &format!("could not read subscriptions: host error {code}"),
             );
-            return Vec::new();
+            Vec::new()
         }
-    };
+    }
+}
 
-    serde_json::from_str::<Vec<serde_json::Value>>(&raw)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|row| {
+/// [`list`], every page of it or the error that stopped it. Two subscriptions
+/// of the same second are told apart by the conference's id, so that no page
+/// repeats or skips one.
+fn read_list(user_id: &str, limit: Option<u32>) -> Result<Vec<Row>, i32> {
+    let definition = serde_json::json!({
+        "base_table": "item",
+        "item_type": "conference",
+        "fields": [{"field_name": "id"}, {"field_name": "title"}],
+        "relationships": [{
+            "name": "subscription",
+            "target_table": TABLE,
+            "join_type": "inner",
+            "local_field": "id",
+            "foreign_field": "item_id",
+        }],
+        "filters": [
+            {"field": "user_id", "table_alias": "subscription", "operator": "equals", "value": user_id},
+            {"field": "status", "operator": "equals", "value": 1},
+            {"field": "stage_id", "operator": "equals", "value": LIVE_STAGE_UUID},
+        ],
+        "sorts": [
+            {"field": "created", "table_alias": "subscription", "direction": "desc"},
+            {"field": "id", "direction": "desc"},
+        ],
+    });
+    let per_page = limit.unwrap_or(QUERY_PAGE).min(QUERY_PAGE);
+    let mut rows = Vec::new();
+    for page in 1.. {
+        let result = host::query(
+            &definition,
+            &serde_json::json!({"page": page, "per_page": per_page}),
+        )?;
+        // The kernel stopped looking before the page was full: what is missing
+        // must not read as "that is all of them".
+        if result.access_capped {
+            return Err(trovato_sdk::host_errors::ERR_QUERY_BOUND);
+        }
+        rows.extend(result.items.iter().filter_map(|row| {
             Some(Row {
-                item_id: row.get("item_id")?.as_str()?.to_string(),
+                item_id: row.get("id")?.as_str()?.to_string(),
                 title: row.get("title")?.as_str()?.to_string(),
             })
-        })
-        .collect()
+        }));
+        if !result.has_next || limit.is_some_and(|limit| rows.len() >= limit as usize) {
+            break;
+        }
+    }
+    if let Some(limit) = limit {
+        rows.truncate(limit as usize);
+    }
+    Ok(rows)
 }
 
 /// The title of a published conference on Live, or `None` when there is no
 /// such thing. Incoming and Curated conferences are published and are not
 /// Live: a member cannot see one, so this answers as if it did not exist.
 fn conference_title(item_id: &str) -> Option<String> {
-    let raw = host::query_raw(
-        "SELECT title FROM item \
-         WHERE id = $1::uuid AND type = 'conference' AND status = 1 \
-           AND stage_id = $2::uuid",
-        &[
-            serde_json::json!(item_id),
-            serde_json::json!(LIVE_STAGE_UUID),
-        ],
-    )
-    .ok()?;
+    live_conference(item_id).ok()?.map(|item| item.title)
+}
 
-    serde_json::from_str::<Vec<serde_json::Value>>(&raw)
-        .ok()?
-        .into_iter()
-        .next()?
-        .get("title")?
-        .as_str()
-        .map(str::to_string)
+/// A published conference on Live, as whoever this runs for may see it:
+/// `Ok(None)` when it is not one, or not theirs to see.
+pub fn live_conference(item_id: &str) -> Result<Option<Item>, i32> {
+    Ok(host::get_item(item_id)?.filter(|item| {
+        item.item_type == "conference"
+            && item.status == 1
+            && item.stage_id.to_string() == LIVE_STAGE_UUID
+    }))
 }
 
 /// Whether this member already subscribes to this conference.
 pub fn is_subscribed(user_id: &str, item_id: &str) -> bool {
-    let Ok(raw) = host::query_raw(
-        "SELECT 1 AS present FROM user_subscriptions \
-         WHERE user_id = $1::uuid AND item_id = $2::uuid",
-        &[serde_json::json!(user_id), serde_json::json!(item_id)],
-    ) else {
-        return false;
-    };
+    subscribed(user_id, item_id).unwrap_or(false)
+}
 
-    serde_json::from_str::<Vec<serde_json::Value>>(&raw)
-        .map(|rows| !rows.is_empty())
-        .unwrap_or(false)
+/// [`is_subscribed`], for a caller to whom a read that failed is not a "no".
+pub fn subscribed(user_id: &str, item_id: &str) -> Result<bool, i32> {
+    host::db::select(&serde_json::json!({
+        "table": TABLE,
+        "columns": ["item_id"],
+        "where": {"user_id": user_id, "item_id": item_id},
+    }))
+    .map(|rows| !rows.is_empty())
 }
 
 /// Write the subscription, returning whether it is now there.
@@ -359,7 +364,7 @@ pub fn is_subscribed(user_id: &str, item_id: &str) -> bool {
 /// deciding what to say.
 fn store(user_id: &str, item_id: &str) -> bool {
     host::execute_raw(
-        "INSERT INTO user_subscriptions (user_id, item_id) \
+        "INSERT INTO ritrovo_notify_subscription (user_id, item_id) \
          VALUES ($1::uuid, $2::uuid) ON CONFLICT (user_id, item_id) DO NOTHING",
         &[serde_json::json!(user_id), serde_json::json!(item_id)],
     )
@@ -369,7 +374,7 @@ fn store(user_id: &str, item_id: &str) -> bool {
 /// Remove the subscription, returning whether the statement ran.
 fn remove(user_id: &str, item_id: &str) -> bool {
     host::execute_raw(
-        "DELETE FROM user_subscriptions WHERE user_id = $1::uuid AND item_id = $2::uuid",
+        "DELETE FROM ritrovo_notify_subscription WHERE user_id = $1::uuid AND item_id = $2::uuid",
         &[serde_json::json!(user_id), serde_json::json!(item_id)],
     )
     .is_ok()

@@ -6,6 +6,8 @@
 #
 # Prints one of:
 #   enabled, disabled, not installed   the status column of NAME's row
+#   not on disk                        enabled, and the kernel did not load it: it
+#                                      refused the manifest, or found no such plugin
 #   absent                             a plugin list that does not name NAME
 #   unknown                            no plugin list at all
 #
@@ -23,7 +25,8 @@ set -euo pipefail
 awk -v name="$1" '
     $1 == "PLUGIN" && $3 == "STATUS" { listed = 1; next }
     $0 == "No plugins found."        { listed = 1; next }
-    listed && $1 == name             { state = ($3 == "not" && $4 == "installed") ? "not installed" : $3 }
+    listed && $1 == name             { state = ($3 == "not" && $4 == "installed") ? "not installed" : \
+                                       ($3 == "enabled" && /\(not on disk\)/) ? "not on disk" : $3 }
     END {
         if (state != "")  print state
         else if (listed)  print "absent"

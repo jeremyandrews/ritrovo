@@ -17,6 +17,8 @@
 
 use trovato_sdk::host;
 
+use crate::topics;
+
 /// Write `fields.field_topic_names`: every tag label on a conference and on its
 /// ancestors, sorted and de-duplicated so the value is stable from call to call
 /// and the `IS DISTINCT FROM` guard finds nothing to do the second time.
@@ -27,13 +29,18 @@ use trovato_sdk::host;
 /// One UPDATE whose FROM is a subquery holding the recursive CTE, rather than a
 /// CTE in front of the UPDATE: the kernel's raw-SQL guard parses `WITH ...
 /// UPDATE` as a query and `execute-raw` takes only a row change.
+///
+/// `$1` is the topic tree's edges (see [`topics::edges`]): the kernel's table of
+/// them is closed to plugins.
 const DENORMALIZE_TOPICS: &str = "\
 UPDATE item i \
    SET fields = CASE WHEN w.topic_names IS NULL THEN i.fields - 'field_topic_names' \
                      ELSE i.fields || jsonb_build_object('field_topic_names', w.topic_names) END, \
        changed = EXTRACT(EPOCH FROM NOW())::bigint \
   FROM ( \
-WITH RECURSIVE tagged AS ( \
+WITH RECURSIVE edges AS ( \
+    SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(id uuid, parent_id uuid) \
+), tagged AS ( \
     SELECT i.id AS item_id, t.value::uuid AS tag_id \
       FROM item i, jsonb_array_elements_text( \
            CASE WHEN jsonb_typeof(i.fields->'field_topics') = 'array' \
@@ -44,7 +51,7 @@ WITH RECURSIVE tagged AS ( \
     SELECT item_id, tag_id FROM tagged \
     UNION \
     SELECT l.item_id, h.parent_id \
-      FROM lineage l JOIN category_tag_hierarchy h ON h.tag_id = l.tag_id \
+      FROM lineage l JOIN edges h ON h.id = l.tag_id \
      WHERE h.parent_id IS NOT NULL \
 ), names AS ( \
     SELECT l.item_id, string_agg(DISTINCT c.label, ' ' ORDER BY c.label) AS topic_names \
@@ -59,14 +66,26 @@ WITH RECURSIVE tagged AS ( \
    AND i.fields->>'field_topic_names' IS DISTINCT FROM w.topic_names";
 
 /// Bring the value up to date. Returns how many conferences were rewritten, or
-/// `-1` if the statement failed; a failure is reported in the cron output and
+/// `-1` if the tree could not be read or the statement failed; a failure is
+/// reported in the cron output and
 /// retried on the next call, never fatal to the import.
 pub fn refresh() -> serde_json::Value {
-    let written = match host::execute_raw(DENORMALIZE_TOPICS, &[]) {
-        Ok(n) => i64::try_from(n).unwrap_or(i64::MAX),
-        Err(_) => -1,
-    };
+    let written = topics::edges()
+        .and_then(|edges| {
+            host::execute_raw(
+                DENORMALIZE_TOPICS,
+                &[serde_json::json!(serde_json::json!(edges).to_string())],
+            )
+        })
+        .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
     serde_json::json!({ "topic_names_written": written })
+}
+
+/// Whether what [`refresh`] answered is a value that is up to date.
+pub fn succeeded(answer: &serde_json::Value) -> bool {
+    answer["topic_names_written"]
+        .as_i64()
+        .is_some_and(|n| n >= 0)
 }
 
 #[cfg(test)]

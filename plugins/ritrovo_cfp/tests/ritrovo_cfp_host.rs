@@ -34,9 +34,9 @@ fn the_kernel_installs_enables_and_loads_the_module() {
             host::plugin_status(&pool, PLUGIN).await,
             Some(trovato_kernel::plugin::status::STATUS_ENABLED)
         );
-        assert!(
-            host::applied_migrations(&pool, PLUGIN).await.is_empty(),
-            "{PLUGIN} declares no migrations"
+        assert_eq!(
+            host::applied_migrations(&pool, PLUGIN).await,
+            ["migrations/001_conversations.sql"]
         );
 
         let disp = host::dispatcher(PLUGIN);
@@ -538,6 +538,19 @@ fn calls(id: &str, tool: &str, input: serde_json::Value) -> Scripted {
     }))
 }
 
+/// The reference the plugin gave a conversation, as its snapshot tells the model.
+async fn reference(pool: &sqlx::PgPool, conversation: uuid::Uuid) -> String {
+    sqlx::query_scalar(
+        "SELECT r.reference FROM ritrovo_cfp_conversation r \
+         JOIN ai_conversation c ON c.user_id = r.user_id AND c.scope_id = r.conference::text \
+         WHERE c.id = $1",
+    )
+    .bind(conversation)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn stored_cfp_end(pool: &sqlx::PgPool, id: uuid::Uuid) -> String {
     sqlx::query_scalar("SELECT fields->>'field_cfp_end_date' FROM item WHERE id = $1")
         .bind(id)
@@ -559,6 +572,9 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
         let f = assistant_fixture().await;
         let app = f.app;
         ai::set_fake_keys();
+        let (editor, _) = app.login_as_new_member(&["editor"]).await;
+        let conversation = open_conversation(app, &editor, f.live.id).await;
+        let reference = reference(&f.pool, conversation).await;
         f.recorder.push(calls(
             "t1",
             "ritrovo_cfp_find_conferences",
@@ -569,6 +585,7 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
             "ritrovo_cfp_set_cfp_end_date",
             serde_json::json!({
                 "conference": f.live.id.to_string(),
+                "conversation": reference,
                 "date": f.corrected,
                 "reason": "The organisers extended it.",
             }),
@@ -579,8 +596,6 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
             10,
         )));
 
-        let (editor, _) = app.login_as_new_member(&["editor"]).await;
-
         // The kernel's launcher is on the conference page for an editor.
         let page = app.get(&format!("/item/{}", f.live.id), &editor).await;
         assert_eq!(page.status, 200, "{}", page.body);
@@ -590,7 +605,6 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
             "no assistant launcher on the conference page for an editor"
         );
 
-        let conversation = open_conversation(app, &editor, f.live.id).await;
         let answer = post_json(
             app,
             &format!("/api/v1/assistant/{conversation}/message"),
@@ -624,6 +638,10 @@ fn an_editor_s_read_tool_runs_and_the_cfp_date_write_only_proposes_until_applied
         assert!(system.contains("Wombat Rust Days"), "{system}");
         assert!(
             system.contains(&format!("CFP end date: {}", f.cfp_end)),
+            "{system}"
+        );
+        assert!(
+            system.contains(&format!("Conversation: {reference}")),
             "{system}"
         );
         assert_eq!(requests[0]["model"], ai::CHAT_MODEL);
@@ -731,11 +749,12 @@ fn a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at
         let (editor, _) = app.login_as_new_member(&["editor"]).await;
         let conversation = open_conversation(app, &editor, f.live.id).await;
         let message = format!("/api/v1/assistant/{conversation}/message");
+        let reference = reference(&f.pool, conversation).await;
 
         f.recorder.push(calls(
             "t1",
             "ritrovo_cfp_set_cfp_end_date",
-            serde_json::json!({"conference": f.live.id.to_string(), "date": "2999-01-01"}),
+            serde_json::json!({"conference": f.live.id.to_string(), "conversation": reference, "date": "2999-01-01"}),
         ));
         f.recorder
             .push(Scripted::ok(ai::anthropic_reply("I cannot.", 30, 10)));
@@ -778,7 +797,7 @@ fn a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at
         f.recorder.push(calls(
             "t2",
             "ritrovo_cfp_set_cfp_end_date",
-            serde_json::json!({"conference": f.live.id.to_string(), "date": f.corrected}),
+            serde_json::json!({"conference": f.live.id.to_string(), "conversation": reference, "date": f.corrected}),
         ));
         f.recorder
             .push(Scripted::ok(ai::anthropic_reply("I proposed it.", 30, 10)));
@@ -835,7 +854,7 @@ fn a_cfp_date_after_the_conference_ends_is_refused_with_no_proposal_and_again_at
 }
 
 /// Post one message to a conversation with the model scripted to call the write
-/// tool, and return the answer's events.
+/// tool with the conversation's own reference, and return the answer's events.
 async fn ask_for_date(
     f: &AssistantFixture,
     editor: &str,
@@ -843,11 +862,22 @@ async fn ask_for_date(
     conference: uuid::Uuid,
     date: &str,
 ) -> Vec<serde_json::Value> {
-    f.recorder.push(calls(
-        "t1",
-        "ritrovo_cfp_set_cfp_end_date",
-        serde_json::json!({"conference": conference.to_string(), "date": date}),
-    ));
+    let reference = reference(&f.pool, conversation).await;
+    let input = serde_json::json!({
+        "conference": conference.to_string(), "conversation": reference, "date": date,
+    });
+    ask_with(f, editor, conversation, input).await
+}
+
+/// Post one message with the model scripted to call the write tool with `input`.
+async fn ask_with(
+    f: &AssistantFixture,
+    editor: &str,
+    conversation: uuid::Uuid,
+    input: serde_json::Value,
+) -> Vec<serde_json::Value> {
+    f.recorder
+        .push(calls("t1", "ritrovo_cfp_set_cfp_end_date", input));
     f.recorder
         .push(Scripted::ok(ai::anthropic_reply("Done.", 30, 10)));
     let answer = post_json(
@@ -876,9 +906,9 @@ fn refusal(events: &[serde_json::Value]) -> String {
 }
 
 /// A conversation about one conference cannot change another, although the model
-/// supplies the id: no proposal is made for a conference this editor has no
-/// conversation about, and where they have one about each, Apply refuses the
-/// proposal the wrong conversation made.
+/// supplies the id: no proposal is made for a conference the conversation is not
+/// about, whether or not this editor has a conversation open about that one too,
+/// nor for a call that does not say which conversation it is from.
 #[test]
 fn a_conversation_cannot_change_another_conference_s_cfp_date() {
     serial(async {
@@ -902,29 +932,136 @@ fn a_conversation_cannot_change_another_conference_s_cfp_date() {
 
         open_conversation(app, &editor, other).await;
         let events = ask_for_date(&f, &editor, conversation, other, &f.corrected).await;
-        let proposal = events
-            .iter()
-            .find(|e| e["type"] == "proposal")
-            .unwrap_or_else(|| panic!("{events:?}"));
-        let applied = post_json(
-            app,
-            &format!(
-                "/api/v1/assistant/{conversation}/proposals/{}/apply",
-                proposal["proposal_id"].as_str().unwrap()
-            ),
-            serde_json::json!({}),
-            &editor,
-        )
-        .await;
-        assert!(
-            applied.body.contains("about another conference"),
-            "{}",
-            applied.body
-        );
+        let why = refusal(&events);
+        assert!(why.contains("about another conference"), "{why}");
+
+        // With no reference, or with one that is another editor's.
+        let (second, second_id) = app.login_as_new_member(&["editor"]).await;
+        let theirs = open_conversation(app, &second, f.live.id).await;
+        let theirs = reference(&f.pool, theirs).await;
+        for input in [
+            serde_json::json!({"conference": f.live.id.to_string(), "date": f.corrected}),
+            serde_json::json!({
+                "conference": f.live.id.to_string(), "conversation": theirs, "date": f.corrected,
+            }),
+        ] {
+            let why = refusal(&ask_with(&f, &editor, conversation, input).await);
+            assert!(why.contains("snapshot's Conversation"), "{why}");
+        }
         assert_eq!(stored_cfp_end(&f.pool, other).await, f.cfp_end);
         assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.cfp_end);
 
+        remove_editor(&f.pool, second_id).await;
         remove_editor(&f.pool, editor_id).await;
+    });
+}
+
+/// Apply holds a proposal to the conference it was described for, whatever the
+/// call then names, and applies none this plugin did not describe.
+#[test]
+fn applying_a_proposal_changes_only_the_conference_it_was_made_for() {
+    serial(async {
+        let f = assistant_fixture().await;
+        let (editor, editor_id) = f.app.login_as_new_member(&["editor"]).await;
+        let conversation = open_conversation(f.app, &editor, f.live.id).await;
+        let events = ask_for_date(&f, &editor, conversation, f.live.id, &f.corrected).await;
+        let proposal = events
+            .iter()
+            .find(|e| e["type"] == "proposal")
+            .unwrap_or_else(|| panic!("{events:?}"))["proposal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let other: uuid::Uuid = sqlx::query_scalar(
+            "UPDATE item SET stage_id = (SELECT stage_id FROM item WHERE id = $1) \
+             WHERE type = 'conference' AND title = 'Wombat Rust Curated' RETURNING id",
+        )
+        .bind(f.live.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+
+        let disp = host::dispatcher(PLUGIN);
+        let user = host::visitor(&f.pool, &["access content", "edit any content"]).await;
+        let unknown = uuid::Uuid::new_v4().to_string();
+        for (id, conference, why) in [
+            (&proposal, other, "about another conference"),
+            (&unknown, f.live.id, "not one the assistant can apply"),
+        ] {
+            let answer = host::dispatch(
+                &f.pool,
+                &disp,
+                PLUGIN,
+                "tap_tool",
+                &serde_json::json!({
+                    "tool": "ritrovo_cfp_set_cfp_end_date",
+                    "input": {"conference": conference.to_string(), "date": f.corrected},
+                    "mode": "execute",
+                    "user_id": editor_id.to_string(),
+                    "channel": "form",
+                    "proposal_id": id,
+                })
+                .to_string(),
+                user.clone(),
+                host::offline_client(),
+            )
+            .await;
+            assert!(answer.contains(why), "{answer}");
+        }
+        assert_eq!(stored_cfp_end(&f.pool, other).await, f.cfp_end);
+        assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.cfp_end);
+        remove_editor(&f.pool, editor_id).await;
+    });
+}
+
+/// What is kept of a proposal is only what Apply needs: its row goes when it is
+/// applied, and one too old to be applied goes when the next is made.
+#[test]
+fn a_proposal_is_forgotten_once_it_is_applied_or_too_old() {
+    serial(async {
+        let f = assistant_fixture().await;
+        let (editor, _) = f.app.login_as_new_member(&["editor"]).await;
+        sqlx::query("DELETE FROM ritrovo_cfp_proposal")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        for days in [89, 91] {
+            sqlx::query(
+                "INSERT INTO ritrovo_cfp_proposal (proposal_id, conference, created) \
+                 VALUES (gen_random_uuid(), $1, $2)",
+            )
+            .bind(f.live.id)
+            .bind(host::now() - days * 86_400)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
+        let ages = async || -> Vec<i64> {
+            sqlx::query_scalar(
+                "SELECT (extract(epoch FROM now())::bigint - created) / 86400 \
+                   FROM ritrovo_cfp_proposal ORDER BY created",
+            )
+            .fetch_all(&f.pool)
+            .await
+            .unwrap()
+        };
+
+        let conversation = open_conversation(f.app, &editor, f.live.id).await;
+        let events = ask_for_date(&f, &editor, conversation, f.live.id, &f.corrected).await;
+        let proposal = events
+            .iter()
+            .find(|e| e["type"] == "proposal")
+            .unwrap_or_else(|| panic!("{events:?}"))["proposal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(ages().await, [89, 0]);
+
+        let apply = format!("/api/v1/assistant/{conversation}/proposals/{proposal}/apply");
+        let applied = post_json(f.app, &apply, serde_json::json!({}), &editor).await;
+        assert_eq!(applied.status, 200, "{}", applied.body);
+        assert_eq!(stored_cfp_end(&f.pool, f.live.id).await, f.corrected);
+        assert_eq!(ages().await, [89], "an applied proposal is still kept");
     });
 }
 

@@ -27,10 +27,12 @@ use std::collections::HashMap;
 mod detect;
 mod search_text;
 mod tiles;
+mod topics;
 
 pub mod api;
 
 use trovato_sdk::host;
+use trovato_sdk::host_errors;
 use trovato_sdk::prelude::*;
 use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute};
 
@@ -86,11 +88,29 @@ const STATE_LAST_IMPORT: &str = "last_import";
 /// State key recording that `tap_install` has finished pushing the historical
 /// import onto the queue, written once, as its last act, with the timestamp.
 ///
-/// Read by `ritrovo_access`'s demo seed, which cannot otherwise tell "the import
-/// is still arriving" from "the feed simply has few upcoming conferences": an
-/// empty queue means either, until this key exists. Once it does, an empty
-/// queue means the import has landed.
+/// An empty queue means either "the import is still arriving" or "it has
+/// landed", until this key exists. Once it does, an empty queue means the import
+/// has landed, which [`note_landed_import`] then writes down.
 const STATE_HISTORICAL_QUEUED: &str = "historical_import_queued";
+
+/// State key recording that the historical import has landed: all of it was
+/// queued and no job of it is left. Written once, from cron.
+///
+/// Read by `ritrovo_access`'s demo seed, which cannot otherwise tell "the import
+/// is still arriving" from "the feed simply has few upcoming conferences". It is
+/// said here because the queue is the importer's own: the kernel lets no other
+/// plugin read it.
+const STATE_HISTORICAL_LANDED: &str = "historical_import_landed";
+
+/// State key holding when the last cron call that rendered the tiles began, in
+/// Unix seconds: a call that stored every tile, unchanged ones included, and the
+/// topic names search reads. `scripts/serve-demo.sh` waits for one that began after the
+/// configuration was imported.
+const STATE_TILES_RENDERED: &str = "tiles_rendered";
+
+/// State key holding the site's default language, as the kernel last gave it to
+/// an item saved without one. See [`Languages`].
+const STATE_DEFAULT_LANGUAGE: &str = "default_language";
 
 /// State key tracking the topic offset for round-robin scheduling.
 const STATE_TOPIC_OFFSET: &str = "topic_offset";
@@ -112,9 +132,7 @@ const TOPICS_CATEGORY_ID: &str = "topics";
 ///
 /// Imports used to land on Live, which meant nothing was ever reviewed and the
 /// brief's editorial pipeline had no input. They land here instead, and an
-/// editor promotes them. `save-item` takes a stage since the kernel's 0.107
-/// line, but cannot be called from the queue worker (see [`insert_conference`]),
-/// so the importer writes the column in its own INSERT.
+/// editor promotes them.
 const INCOMING_STAGE: &str = "incoming";
 
 /// State key prefix for topic term UUIDs: `"topic_term.{term_slug}"`.
@@ -714,12 +732,23 @@ fn scalar_i64(sql: &str, column: &str) -> i64 {
 #[plugin_tap]
 pub fn tap_cron(input: CronInput) -> serde_json::Value {
     let now = input.timestamp;
+    let began = current_timestamp();
 
+    note_landed_import();
     // Every call, ahead of the once-a-day gate: the values search reads have to
     // follow every way a conference changes, not only the daily fetch.
     let search = search_text::refresh();
     // And the tiles, which are views of the same data (see `tiles`).
     let tiles = tiles::refresh();
+    if search_text::succeeded(&search) && tiles::succeeded(&tiles) {
+        save_state(STATE_TILES_RENDERED, &began.to_string());
+    } else {
+        host::log(
+            "warn",
+            PLUGIN_NAME,
+            &format!("the tiles are not all up to date: {search} {tiles}"),
+        );
+    }
 
     if !should_import(now) {
         return serde_json::json!({"status": "skipped", "reason": "too_soon", "search_text": search, "tiles": tiles});
@@ -768,6 +797,26 @@ pub fn tap_cron(input: CronInput) -> serde_json::Value {
         "search_text": search,
         "tiles": tiles,
     })
+}
+
+/// Write down that the historical import has landed, once it has: every batch of
+/// it was queued, and the queue holds no job of this plugin that can still run.
+/// A dead job waits for an operator and may never go, so it does not count.
+fn note_landed_import() {
+    if load_state_str(STATE_HISTORICAL_LANDED).is_some()
+        || load_state_str(STATE_HISTORICAL_QUEUED).is_none()
+    {
+        return;
+    }
+    let landed = scalar_i64(
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM plugin_queue \
+                 WHERE plugin_name = 'ritrovo_importer' AND status <> 'dead') \
+                THEN 0 ELSE 1 END::bigint AS n",
+        "n",
+    );
+    if landed == 1 {
+        save_state(STATE_HISTORICAL_LANDED, &current_timestamp().to_string());
+    }
 }
 
 /// Result of fetching a single topic for the queue.
@@ -923,17 +972,18 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
     // Look up the taxonomy UUID for this batch's topic slug.
     // Returns None for unmapped slugs such as `sre` and `scala`.
     let topic_uuid = topic_term_uuid(&topic);
-    let existing = load_existing_conferences();
-    // Without the site's languages an Italian conference would be stored as the
-    // site's default, for good, so the batch fails and the queue retries it.
-    let Some(languages) = site_languages() else {
-        return Err(record_batch_failure(&topic, year, "languages_unreadable"));
+    // Without them every conference would be taken for a new one.
+    let source_ids: Vec<String> = conferences.iter().map(compute_source_id).collect();
+    let Some(existing) = load_existing_conferences(&source_ids) else {
+        return Err(record_batch_failure(&topic, year, "conferences_unreadable"));
     };
+    let mut languages = Languages::default();
 
     let mut imported = 0u64;
     let mut updated = 0u64;
     let mut skipped = 0u64;
     let mut invalid = 0u64;
+    let mut unstored = 0u64;
 
     for conf in &conferences {
         match validate_conference(conf) {
@@ -960,18 +1010,36 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
 
         if let Some(info) = existing.get(&source_id) {
             let merged_topics = merge_topics(&info.topics, topic_uuid.as_deref());
-            if update_conference(&info.item_id, conf, &source_id, &merged_topics, now) {
-                updated += 1;
-            } else {
-                skipped += 1;
+            match update_conference(
+                &info.item_id,
+                conf,
+                &source_id,
+                &merged_topics,
+                now,
+                &mut languages,
+            ) {
+                Updated::Yes => updated += 1,
+                Updated::Gone => skipped += 1,
+                Updated::Failed => unstored += 1,
             }
         } else {
-            match insert_conference(conf, &source_id, topic_uuid.as_deref(), now, &languages) {
+            match insert_conference(conf, &source_id, topic_uuid.as_deref(), now, &mut languages) {
                 Inserted::New => imported += 1,
                 Inserted::AlreadyThere => updated += 1,
-                Inserted::Failed => invalid += 1,
+                Inserted::Refused => invalid += 1,
+                Inserted::Failed => unstored += 1,
             }
         }
+    }
+
+    // The database failed, not the data, so the same batch may work later. The
+    // rest of it is stored already and a retry only updates that.
+    if unstored > 0 {
+        return Err(record_batch_failure(
+            &topic,
+            year,
+            &format!("{unstored} conference(s) could not be stored"),
+        ));
     }
 
     // A retry that succeeds clears the recorded failure, so the admin screen
@@ -1194,47 +1262,145 @@ fn current_timestamp() -> i64 {
 
 // ─── Database helpers ─────────────────────────────────────────────────
 
-/// Load existing conferences into a map of source_id → info.
-fn load_existing_conferences() -> HashMap<String, ExistingConference> {
-    let mut existing = HashMap::new();
-
-    let result = host::query_raw(
+/// The conferences already stored under any of `source_ids`, by that id. `None`
+/// when they cannot be read.
+///
+/// Only the batch's own, because one answer from the database has a limit
+/// (256 KB, and 10,000 rows) and every conference together is past it.
+fn load_existing_conferences(source_ids: &[String]) -> Option<HashMap<String, ExistingConference>> {
+    let json = host::query_raw(
         "SELECT id, fields->>'field_source_id' AS source_id, \
          fields->'field_topics' AS topics \
          FROM item \
          WHERE type = 'conference' \
-         AND fields->>'field_source_id' IS NOT NULL",
-        &[],
-    );
+         AND fields->>'field_source_id' IN \
+             (SELECT jsonb_array_elements_text($1::jsonb))",
+        &[serde_json::json!(serde_json::json!(source_ids).to_string())],
+    )
+    .ok()?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    Some(
+        rows.iter()
+            .filter_map(|row| {
+                let source_id = row.get("source_id")?.as_str()?.to_string();
+                Some((source_id, existing_conference(row)?))
+            })
+            .collect(),
+    )
+}
 
-    if let Ok(json_str) = result {
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&json_str).unwrap_or_default();
-        for row in rows {
-            if let (Some(id), Some(sid)) = (
-                row.get("id").and_then(|v| v.as_str()),
-                row.get("source_id").and_then(|v| v.as_str()),
-            ) {
-                let topics = row
-                    .get("topics")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                existing.insert(
-                    sid.to_string(),
-                    ExistingConference {
-                        item_id: id.to_string(),
-                        topics,
-                    },
-                );
-            }
+/// One row's item id and topics.
+fn existing_conference(row: &serde_json::Value) -> Option<ExistingConference> {
+    Some(ExistingConference {
+        item_id: row.get("id")?.as_str()?.to_string(),
+        topics: row
+            .get("topics")
+            .and_then(serde_json::Value::as_array)
+            .map(|topics| {
+                topics
+                    .iter()
+                    .filter_map(|t| t.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// What one batch finds out of the languages an item of this site may be in.
+///
+/// The kernel's `language` table is closed to plugins (Trovato `e1ee4726`) and no
+/// host interface lists the languages or names the default one. `save-item` does
+/// say whether the site has a language, before it looks at anything else of a new
+/// item, so [`Self::has`] asks it with one that cannot be saved.
+///
+/// An answer is kept for the batch and no longer, because a language may be added
+/// to the site at any time.
+#[derive(Default)]
+struct Languages {
+    /// Whether the site has each language this batch asked of.
+    asked: HashMap<String, bool>,
+    /// The site's default language, once looked for: `None` inside when nothing
+    /// says what it is.
+    default: Option<Option<String>>,
+}
+
+impl Languages {
+    /// Whether the site has this language. `Err` when the kernel could not say.
+    ///
+    /// The conference it asks with starts on no date, which the kernel refuses
+    /// (`crates/kernel/src/host/item.rs`, `write_error_code`) after it has looked
+    /// the language up and before it writes anything.
+    fn has(&mut self, code: &str) -> Result<bool, i32> {
+        if let Some(has) = self.asked.get(code) {
+            return Ok(*has);
         }
+        let has = match host::save_item(&serde_json::json!({
+            "type": "conference",
+            "title": "Which languages the site has",
+            "status": 0,
+            "language": code,
+            "fields": {"field_start_date": "no date", "field_end_date": "no date"},
+        })) {
+            Err(host_errors::ERR_ITEM_INVALID_FIELDS) => true,
+            Err(host_errors::ERR_PARAM_DESERIALIZE) => false,
+            Err(code) => return Err(code),
+            // A site whose conferences need no dates saved it after all.
+            Ok(saved) => {
+                if let Some(item) = saved {
+                    host::delete_item(&item.id.to_string())?;
+                }
+                true
+            }
+        };
+        self.asked.insert(code.to_string(), has);
+        Ok(has)
     }
 
-    existing
+    /// Keep the language the kernel gave an item saved without one, which is the
+    /// site's default, writing it only when it is new.
+    fn learn_default(&mut self, code: &str) {
+        if self.default.as_ref().and_then(Option::as_deref) == Some(code) {
+            return;
+        }
+        if load_state_str(STATE_DEFAULT_LANGUAGE).as_deref() != Some(code) {
+            save_state(STATE_DEFAULT_LANGUAGE, code);
+        }
+        self.default = Some(Some(code.to_string()));
+    }
+
+    /// The site's default language: what the kernel last gave an item saved
+    /// without one, else what most conferences are in that are not in their own.
+    /// `None` when there is neither to go by.
+    fn site_default(&mut self) -> Option<String> {
+        self.default
+            .get_or_insert_with(|| {
+                load_state_str(STATE_DEFAULT_LANGUAGE)
+                    .filter(|code| !code.is_empty())
+                    .or_else(|| {
+                        let raw = host::query_raw(
+                            "SELECT language FROM item \
+                              WHERE type = 'conference' AND language <> fields->>'field_language' \
+                              GROUP BY language ORDER BY count(*) DESC, language LIMIT 1",
+                            &[],
+                        )
+                        .ok()?;
+                        let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).ok()?;
+                        Some(rows.first()?["language"].as_str()?.to_string())
+                    })
+            })
+            .clone()
+    }
+}
+
+/// Storing it anyway would leave it in the wrong language for good.
+fn languages_unknown(name: &str, code: i32) {
+    host::log(
+        "error",
+        PLUGIN_NAME,
+        &format!(
+            "could not store '{name}': the site's languages could not be read: host error {code}"
+        ),
+    );
 }
 
 /// Build the JSONB fields map for a conference (shared by insert and update).
@@ -1391,10 +1557,10 @@ fn detect_language(locales: Option<&str>) -> (String, bool) {
 /// the organisers' own, so the record is in the conference's language as far as
 /// anything here can tell.
 ///
-/// Only a site language, because the column is a foreign key onto the kernel's
-/// `language` table: a German conference on a site that offers English and
-/// Italian is recorded as `en`, its record's language as far as the site can
-/// say, while `field_language` keeps `de`, the language it is held in.
+/// Only a site language, because the kernel refuses any other: a German
+/// conference on a site that offers English and Italian is recorded as `en`, its
+/// record's language as far as the site can say, while `field_language` keeps
+/// `de`, the language it is held in. See [`Languages`].
 ///
 /// `field_topics` is written as the kernel's `CategoryReference` stores it, a
 /// JSON array of `topics` tag uuid strings (STATUS 29.1), the ones
@@ -1408,7 +1574,7 @@ fn insert_conference(
     source_id: &str,
     topic_uuid: Option<&str>,
     now: i64,
-    languages: &[String],
+    languages: &mut Languages,
 ) -> Inserted {
     let topics: Vec<String> = topic_uuid.map(|u| vec![u.to_string()]).unwrap_or_default();
     let fields = build_source_fields(conf, source_id, &topics);
@@ -1420,34 +1586,48 @@ fn insert_conference(
         "stage": INCOMING_STAGE,
         "log": "Imported from confs.tech",
     });
-    if let Some(language) = fields["field_language"]
-        .as_str()
-        .filter(|code| languages.iter().any(|known| known == code))
-    {
-        item["language"] = serde_json::json!(language);
+    let held_in = fields["field_language"].as_str().unwrap_or_default();
+    match languages.has(held_in) {
+        Ok(true) => item["language"] = serde_json::json!(held_in),
+        Ok(false) => {}
+        Err(code) => {
+            languages_unknown(&conf.name, code);
+            return Inserted::Failed;
+        }
     }
     item["fields"] = fields;
 
-    match host::save_item(&item) {
-        Ok(_) => Inserted::New,
-        Err(code) => {
-            // Another worker may have landed the same conference since this
-            // batch read the existing ones; the unique index refused this copy.
-            if let Some(existing) = find_conference(source_id) {
-                let merged = merge_topics(&existing.topics, topic_uuid);
-                return if update_conference(&existing.item_id, conf, source_id, &merged, now) {
-                    Inserted::AlreadyThere
-                } else {
-                    Inserted::Failed
-                };
-            }
-            host::log(
-                "error",
-                PLUGIN_NAME,
-                &format!("could not insert '{}': host error {code}", conf.name),
-            );
-            Inserted::Failed
-        }
+    let saved = host::save_item(&item);
+    if item.get("language").is_none()
+        && let Ok(Some(saved)) = &saved
+        && let Some(code) = &saved.language
+    {
+        languages.learn_default(code);
+    }
+
+    let code = match saved {
+        Ok(_) => return Inserted::New,
+        Err(code) => code,
+    };
+    // Another worker may have landed the same conference since this batch read
+    // the existing ones; the unique index refused this copy.
+    if let Some(existing) = find_conference(source_id) {
+        let merged = merge_topics(&existing.topics, topic_uuid);
+        return match update_conference(&existing.item_id, conf, source_id, &merged, now, languages)
+        {
+            Updated::Yes => Inserted::AlreadyThere,
+            Updated::Gone | Updated::Failed => Inserted::Failed,
+        };
+    }
+    host::log(
+        "error",
+        PLUGIN_NAME,
+        &format!("could not insert '{}': host error {code}", conf.name),
+    );
+    if code == host_errors::ERR_SQL_FAILED {
+        Inserted::Failed
+    } else {
+        Inserted::Refused
     }
 }
 
@@ -1459,23 +1639,15 @@ enum Inserted {
     /// The conference was already there, put there by another worker after
     /// this batch read the existing ones, and was updated in place.
     AlreadyThere,
-    /// Neither; the reason is in the log.
+    /// The kernel would not have it; the reason is in the log.
+    Refused,
+    /// The database failed, so it may work later.
     Failed,
 }
 
 /// The statement [`update_conference`] runs. The host-in-the-loop suite runs
 /// the same file against Postgres and through the kernel's raw-SQL guard.
 const UPDATE_CONFERENCE_SQL: &str = include_str!("update_conference.sql");
-
-/// The site's languages, which an item's own `language` must be one of.
-/// `None` when they cannot be read.
-fn site_languages() -> Option<Vec<String>> {
-    let json = host::query_raw("SELECT id FROM language", &[]).ok()?;
-    let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
-    rows.iter()
-        .map(|row| Some(row.get("id")?.as_str()?.to_string()))
-        .collect()
-}
 
 /// One conference by its dedup key, as [`load_existing_conferences`] reads them.
 fn find_conference(source_id: &str) -> Option<ExistingConference> {
@@ -1488,26 +1660,13 @@ fn find_conference(source_id: &str) -> Option<ExistingConference> {
     )
     .ok()?;
     let rows: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
-    let row = rows.first()?;
-    Some(ExistingConference {
-        item_id: row.get("id")?.as_str()?.to_string(),
-        topics: row
-            .get("topics")
-            .and_then(serde_json::Value::as_array)
-            .map(|topics| {
-                topics
-                    .iter()
-                    .filter_map(|t| t.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    })
+    existing_conference(rows.first()?)
 }
 
 /// Update an existing conference with fresh data from the source.
 ///
 /// Only updates source-derived fields, preserving manually-edited fields
-/// like description and editor notes. Returns true if the update executed.
+/// like description and editor notes.
 ///
 /// `source_id` is the key the conference was found under, and it is written
 /// back unchanged. It used to be passed as `""` on the reasoning that it does
@@ -1525,26 +1684,63 @@ fn find_conference(source_id: &str) -> Option<ExistingConference> {
 /// would drop the topic the first one added. It writes the union of the
 /// topics the row holds when the update runs and the incoming ones, sorted, so
 /// the update cannot lose a topic whichever batch commits last.
+///
+/// The item's own `language` follows `field_language` as on an insert. When the
+/// site has not that language, the item keeps the one it has, or goes to the
+/// site's default if the one it has was its conference's and no longer is.
 fn update_conference(
     item_id: &str,
     conf: &ConfsTechEntry,
     source_id: &str,
     merged_topics: &[String],
     now: i64,
-) -> bool {
+    languages: &mut Languages,
+) -> Updated {
     let updates = build_source_fields(conf, source_id, merged_topics);
-
-    let result = host::execute_raw(
+    let held_in = updates["field_language"].as_str().unwrap_or_default();
+    let (language, default) = match languages.has(held_in) {
+        Ok(true) => (Some(held_in), None),
+        Ok(false) => (None, languages.site_default()),
+        Err(code) => {
+            languages_unknown(&conf.name, code);
+            return Updated::Failed;
+        }
+    };
+    let written = host::execute_raw(
         UPDATE_CONFERENCE_SQL,
         &[
             serde_json::json!(conf.name),
             serde_json::json!(now),
             serde_json::json!(updates.to_string()),
             serde_json::json!(item_id),
+            serde_json::json!(language),
+            serde_json::json!(default),
         ],
     );
 
-    matches!(result, Ok(1))
+    match written {
+        Ok(1) => Updated::Yes,
+        Ok(_) => Updated::Gone,
+        Err(code) => {
+            host::log(
+                "error",
+                PLUGIN_NAME,
+                &format!("could not update '{}': host error {code}", conf.name),
+            );
+            Updated::Failed
+        }
+    }
+}
+
+/// What [`update_conference`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum Updated {
+    /// Written.
+    Yes,
+    /// The item was deleted since it was found.
+    Gone,
+    /// The database failed; the reason is in the log.
+    Failed,
 }
 
 // ─── Slug / dedup helpers ─────────────────────────────────────────────

@@ -15,8 +15,8 @@
 //! published as readily as after, and a conference that has already happened
 //! is not worth an editor's time. The target is [`crate::target_language`] of
 //! the item's own `language` column, which is what the kernel's screen compares
-//! against when it refuses a translation into an item's own language; the SQL
-//! repeats that rule as a `CASE` because it has to filter on it.
+//! against when it refuses a translation into an item's own language. The
+//! selection is [`crate::waiting`]; this module cuts the page and draws it.
 
 use trovato_sdk::host;
 use trovato_sdk::prelude::*;
@@ -35,7 +35,7 @@ pub const PATH: &str = "/admin/content/ritrovo-translate/translations";
 pub const PERMISSION: &str = "translate content";
 
 /// Rows per page.
-pub const PAGE_SIZE: i64 = 50;
+pub const PAGE_SIZE: usize = 50;
 
 /// Stage uuids, as `demo/config/stage.*.yml` defines them, for the stage column.
 const STAGES: &[(&str, &str)] = &[
@@ -44,30 +44,8 @@ const STAGES: &[(&str, &str)] = &[
     ("0193a5a0-0000-7000-8000-000000000003", "Curated"),
 ];
 
-/// The SQL that finds the queue's rows.
-///
-/// `$1` is the offset. `count(*) OVER ()` carries the total on every row so one
-/// round trip draws both the page and the pager.
-pub const QUEUE_SQL: &str = "\
-SELECT i.id::text AS id, i.title, i.language, \
-       COALESCE(i.fields->>'field_start_date', '') AS start_date, \
-       i.stage_id::text AS stage_id, \
-       d.title AS draft_title, \
-       d.fields->>'field_description' AS draft_description, \
-       d.model AS draft_model, \
-       count(*) OVER () AS total \
-FROM item i \
-LEFT JOIN ritrovo_translation_draft d \
-  ON d.item_id = i.id \
- AND d.language = CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END \
-WHERE i.type = 'conference' \
-  AND COALESCE(i.fields->>'field_start_date', '') >= to_char(now(), 'YYYY-MM-DD') \
-  AND NOT EXISTS ( \
-    SELECT 1 FROM item_translation t \
-    WHERE t.item_id = i.id \
-      AND t.language = CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END) \
-ORDER BY i.fields->>'field_start_date', i.title, i.id \
-LIMIT 50 OFFSET $1";
+/// This plugin's own table of a model's drafts.
+pub const DRAFTS: &str = "ritrovo_translation_draft";
 
 /// One conference waiting for a translation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,45 +67,60 @@ pub struct Draft {
 }
 
 /// Read one page of the queue: the rows and the total across all pages.
-pub fn load(page: i64) -> Result<(Vec<Row>, i64), i32> {
-    let offset = (page.max(1) - 1) * PAGE_SIZE;
-    let json = host::query_raw(QUEUE_SQL, &[serde_json::json!(offset)])?;
-    Ok(parse(&json))
+///
+/// The order is by start date, then title, then id; only the page's own
+/// conferences are read.
+pub fn load(page: usize) -> Result<(Vec<Row>, usize), i32> {
+    let waiting = crate::waiting::all()?;
+    let total = waiting.len();
+    let shown = waiting
+        .into_iter()
+        .skip(page.saturating_sub(1).saturating_mul(PAGE_SIZE))
+        .take(PAGE_SIZE);
+
+    let mut rows = Vec::new();
+    for one in shown {
+        // Gone or withdrawn since the list was read: the next look has it right.
+        let Some(item) = host::get_item(&one.id)? else {
+            continue;
+        };
+        // Renamed where no tap told the index: the next look has it in its place.
+        if item.title != one.title {
+            crate::waiting::index(&item);
+        }
+        let language = crate::waiting::own_language(&item);
+        rows.push(Row {
+            draft: draft_of(&one.id, crate::target_language(&language))?,
+            id: one.id,
+            title: item.title,
+            language,
+            start_date: one.start_date,
+            stage_id: item.stage_id.to_string(),
+        });
+    }
+    Ok((rows, total))
 }
 
-/// Turn `query_raw`'s JSON rows into [`Row`]s and the total.
-pub fn parse(json: &str) -> (Vec<Row>, i64) {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
-    let text = |row: &serde_json::Value, key: &str| -> String {
-        row.get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
-    let total = rows
-        .first()
-        .and_then(|r| r.get("total"))
-        .and_then(|t| t.as_i64().or_else(|| t.as_str()?.parse().ok()))
-        .unwrap_or(0);
-    let parsed = rows
-        .iter()
-        .map(|r| Row {
-            id: text(r, "id"),
-            title: text(r, "title"),
-            language: text(r, "language"),
-            start_date: text(r, "start_date"),
-            stage_id: text(r, "stage_id"),
-            draft: r
-                .get("draft_title")
-                .and_then(serde_json::Value::as_str)
-                .map(|title| Draft {
-                    title: title.to_string(),
-                    description: text(r, "draft_description"),
-                    model: text(r, "draft_model"),
-                }),
-        })
-        .collect();
-    (parsed, total)
+/// The model's draft of one conference in one language, if there is one.
+fn draft_of(id: &str, language: &str) -> Result<Option<Draft>, i32> {
+    let rows = host::db::select(&serde_json::json!({
+        "table": DRAFTS,
+        "columns": ["title", "fields", "model"],
+        "where": {"item_id": id, "language": language},
+        "limit": 1,
+    }))?;
+    Ok(rows.first().map(draft))
+}
+
+/// A row of [`DRAFTS`] as the [`Draft`] it holds.
+fn draft(row: &serde_json::Value) -> Draft {
+    let text =
+        |value: &serde_json::Value| -> String { value.as_str().unwrap_or_default().to_string() };
+    Draft {
+        title: text(&row["title"]),
+        description: text(&row["fields"]["field_description"]),
+        model: text(&row["model"]),
+    }
 }
 
 /// Serve the queue.
@@ -135,7 +128,7 @@ pub fn page(request: &ApiRequest) -> ApiResponse {
     let page = request
         .query
         .get("page")
-        .and_then(|p| p.parse::<i64>().ok())
+        .and_then(|p| p.parse::<usize>().ok())
         .unwrap_or(1)
         .max(1);
     match load(page) {
@@ -144,7 +137,7 @@ pub fn page(request: &ApiRequest) -> ApiResponse {
             host::log(
                 "error",
                 "ritrovo_translate",
-                &format!("translation queue query failed: host error {code}"),
+                &format!("translation queue read failed: host error {code}"),
             );
             ApiResponse::themed_with_status(
                 500,
@@ -156,7 +149,7 @@ pub fn page(request: &ApiRequest) -> ApiResponse {
 }
 
 /// The queue's HTML. Pure, so the tests can read it without a database.
-pub fn render(rows: &[Row], total: i64, page: i64) -> String {
+pub fn render(rows: &[Row], total: usize, page: usize) -> String {
     let mut html = String::new();
     html.push_str(
         "<section class=\"translation-queue\">\
@@ -208,7 +201,7 @@ pub fn render(rows: &[Row], total: i64, page: i64) -> String {
         ));
     }
     html.push_str("</tbody></table>");
-    let pages = (total + PAGE_SIZE - 1) / PAGE_SIZE;
+    let pages = total.div_ceil(PAGE_SIZE);
     if pages > 1 {
         html.push_str("<nav class=\"pager\">");
         if page > 1 {
@@ -295,23 +288,20 @@ mod tests {
     }
 
     #[test]
-    fn parses_query_rows_with_and_without_a_draft() {
-        let json = r#"[
-            {"id":"a","title":"T","language":"it","start_date":"2027-01-01","stage_id":"s",
-             "draft_title":"D","draft_description":"x","draft_model":"m","total":2},
-            {"id":"b","title":"U","language":"en","start_date":"2027-01-02","stage_id":"s",
-             "draft_title":null,"draft_description":null,"draft_model":null,"total":2}
-        ]"#;
-        let (rows, total) = parse(json);
-        assert_eq!(total, 2);
-        assert_eq!(rows[0].draft.as_ref().unwrap().title, "D");
-        assert!(rows[1].draft.is_none());
+    fn a_draft_row_is_read_with_and_without_a_description() {
+        let with = draft(&serde_json::json!({
+            "title": "D", "fields": {"field_description": "x"}, "model": "m",
+        }));
+        assert_eq!(
+            (&*with.title, &*with.description, &*with.model),
+            ("D", "x", "m")
+        );
+        let without = draft(&serde_json::json!({"title": "D", "fields": {}, "model": "m"}));
+        assert_eq!(without.description, "");
     }
 
     #[test]
-    fn the_sql_targets_the_same_language_as_the_rule() {
-        // The CASE in the SQL and target_language must agree.
-        assert!(QUEUE_SQL.contains("CASE WHEN i.language = 'it' THEN 'en' ELSE 'it' END"));
+    fn italian_goes_into_english_and_the_rest_into_italian() {
         assert_eq!(crate::target_language("it"), "en");
         assert_eq!(crate::target_language("xx"), "it");
     }

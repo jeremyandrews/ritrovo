@@ -100,6 +100,16 @@ until curl -fsS "$BASE/health" >/dev/null 2>&1; do
 done
 echo "    up"
 
+# A plugin the kernel refuses to load does not stop the site: it comes up without
+# it, and says so in its log. A demo without one of its plugins is not the demo,
+# and neither is one that cannot say which it has.
+if ! plugins="$(compose exec -T trovato ./trovato plugin list 2>/dev/null | "$ROOT/scripts/ritrovo-plugins.sh")"; then
+    echo "error: not every Ritrovo plugin is enabled and loaded:" >&2
+    printf '%s\n' "${plugins:-no answer from trovato plugin list}" >&2
+    compose logs trovato 2>&1 | grep -i "plugin 'ritrovo_\|failed to load plugin" | tail -10 >&2 || true
+    exit 1
+fi
+
 if [ "$WAIT" = "1" ]; then
     # ritrovo_importer's tap_install, run by the bootstrap, fetches every confs.tech topic/year file from
     # 2015 to now and queues a batch each; the cron service drains them. This is
@@ -138,25 +148,25 @@ if [ "$WAIT" = "1" ]; then
     # One full cron call from ritrovo_importer after the server started.
     #
     # The bootstrap imports the configuration on every start, and that import
-    # puts each tile's body back to the placeholder in demo/config/tile.*.yml and
-    # each seeded conference's fields back to the file's, without the search text
-    # (plugins/ritrovo_importer/src/search_text.rs). The importer's tap_cron
-    # rewrites both, search text first and tiles last, in one call. So no tile
-    # still holding the placeholder means that call has run since this start, and
-    # the front page, the sidebar and the search vectors are what verify-demo.sh
-    # expects. Up to two cron periods: the call that was already running when the
-    # import landed may have read the old rows.
+    # puts each seeded conference's fields back to the file's, without the search
+    # text (plugins/ritrovo_importer/src/search_text.rs). The importer's tap_cron
+    # rewrites it and then renders the tiles, in one call, and last of all writes
+    # down when that call began. So one that began after this point means the front
+    # page, the sidebar and the search vectors are what verify-demo.sh expects. Up
+    # to two cron periods: the call already running now may have read the old rows,
+    # so it does not count.
     echo "==> waiting for the importer's cron to render the tiles (up to ${TILE_TIMEOUT}s)"
     tile_deadline=$((SECONDS + TILE_TIMEOUT))
+    since="$(compose exec -T postgres date +%s | tr -d '[:space:]')"
     while true; do
-        placeholders="$(compose exec -T postgres psql -U trovato -d ritrovo -tAc \
-            "select count(*) from tile where config->>'body' like '%Filled in by ritrovo_importer%'" 2>/dev/null | tr -d '[:space:]')"
-        if [ "$placeholders" = "0" ]; then
+        rendered="$(compose exec -T postgres psql -U trovato -d ritrovo -tAc \
+            "select count(*) from ritrovo_state where name = 'tiles_rendered' and value::bigint > $since" 2>/dev/null | tr -d '[:space:]')"
+        if [ "$rendered" = "1" ]; then
             echo "    every tile is rendered"
             break
         fi
         if [ "$SECONDS" -ge "$tile_deadline" ]; then
-            echo "error: ${placeholders:-?} tile(s) still hold their placeholder after ${TILE_TIMEOUT}s; is the cron service running?" >&2
+            echo "error: the importer's cron has not rendered the tiles after ${TILE_TIMEOUT}s; is the cron service running?" >&2
             exit 1
         fi
         sleep 5
@@ -186,7 +196,7 @@ if [ "$WAIT" = "1" ]; then
     deadline=$((SECONDS + INDEX_TIMEOUT))
     asked_at=-1000
     while true; do
-        live="$(psql_demo "select count(*) from item where status = 1 and stage_id = '0193a5a0-0000-7000-8000-000000000001'")"
+        live="$(psql_demo "select count(*) from item where status = 1 and kind = 0 and stage_id = '0193a5a0-0000-7000-8000-000000000001'")"
         pages="$(curl -fsS "$BASE/static/pagefind/pagefind-entry.json" 2>/dev/null \
             | grep -o '"page_count":[0-9]*' | cut -d: -f2 | awk '{ n += $1 } END { print n + 0 }')"
         pending="$(psql_demo "select rebuild_requested from pagefind_index_status where id = 1")"

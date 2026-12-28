@@ -4963,7 +4963,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_access"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "argon2",
  "axum",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_cfp"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_forms"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5032,6 +5032,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-sessions",
  "trovato-kernel",
@@ -5041,7 +5042,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_importer"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5063,7 +5064,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_notify"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5085,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "ritrovo_translate"
-version = "1.0.0"
+version = "2.1.0"
 dependencies = [
  "argon2",
  "axum",
@@ -6770,7 +6771,7 @@ dependencies = [
 [[package]]
 name = "trovato-doc-convert"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "flate2",
  "html5ever",
@@ -6784,7 +6785,7 @@ dependencies = [
 [[package]]
 name = "trovato-image-pipeline"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "anyhow",
  "image",
@@ -6793,7 +6794,7 @@ dependencies = [
 [[package]]
 name = "trovato-kernel"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -6887,7 +6888,7 @@ dependencies = [
 [[package]]
 name = "trovato-money"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "serde",
 ]
@@ -6895,7 +6896,7 @@ dependencies = [
 [[package]]
 name = "trovato-sdk"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "serde",
  "serde_json",
@@ -6907,7 +6908,7 @@ dependencies = [
 [[package]]
 name = "trovato-sdk-macros"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6917,7 +6918,7 @@ dependencies = [
 [[package]]
 name = "trovato-search-index"
 version = "0.108.0"
-source = "git+https://github.com/jeremyandrews/trovato.git?rev=c7fff878af2378bb3c6f1c6782096e67a6d3b3b9#c7fff878af2378bb3c6f1c6782096e67a6d3b3b9"
+source = "git+https://github.com/jeremyandrews/trovato.git?rev=d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3#d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3"
 dependencies = [
  "anyhow",
  "convert_case 0.6.0",

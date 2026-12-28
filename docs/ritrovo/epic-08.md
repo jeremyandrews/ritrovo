@@ -26,8 +26,8 @@ verification, or both:
   at `/admin/content/comments` moved onto `administer comments` at 0.103.0, so
   the editorial roles open it. No moderation screen was built.
 - **Step 2, subscriptions (37.3), in part.** The "My Subscriptions" page is
-  real, private to its member, over the kernel's own `user_subscriptions`
-  table. **The toggle on the conference page is not, and cannot be on this
+  real, private to its member, over the plugin's own
+  `ritrovo_notify_subscription` table (the kernel's `user_subscriptions` until A47). **The toggle on the conference page is not, and cannot be on this
   kernel** — see below. The AJAX toggle this epic asks for is further out
   still: the kernel's form AJAX is administrator-only.
 - **Step 3, `ritrovo_notify` (37.4), in part.** `tap_perm`, `tap_menu`,

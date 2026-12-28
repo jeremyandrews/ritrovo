@@ -67,6 +67,10 @@
 # declared them. Every signed-in member may use the AI features that are switched
 # on, within the daily token budget in variable.ai_token_budgets.yml. Anonymous
 # visitors hold neither. docs/AI.md.
+# `create {type} content`, one line for each content type: the kernel dropped its
+# one `create content` (Trovato 4f8be6cb), which had let this role create an item
+# of any of these five types. A type added later is an administrator's to create
+# until a line for it is added here.
 id: 00000000-0000-0000-0000-000000000002
 machine_name: authenticated
 label: authenticated user
@@ -74,7 +78,11 @@ created: "2026-01-01T00:00:00Z"
 permissions:
 - access content
 - search content
-- create content
+- create blog content
+- create conference content
+- create landing_page content
+- create page content
+- create speaker content
 - edit own content
 - edit own comments
 - manage own subscriptions

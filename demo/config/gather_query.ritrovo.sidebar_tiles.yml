@@ -1,0 +1,32 @@
+# The sidebar tiles ritrovo_importer renders, one row each
+# (plugins/ritrovo_importer/src/tiles.rs). Four `gather_query` tiles read it, and
+# each tile's template prints the row that bears its machine name. Every row is
+# what an anonymous visitor may see.
+query_id: ritrovo.sidebar_tiles
+label: Sidebar tiles
+description: The sidebar tiles ritrovo_importer renders. Read by the tiles themselves.
+definition:
+  base_table: item
+  record_type: ritrovo_sidebar_tile
+  fields:
+  - field_name: id
+  - field_name: body
+  filters: []
+  includes: {}
+  relationships: []
+  sorts:
+  - direction: asc
+    field: id
+    nulls: null
+  stage_aware: false
+display:
+  empty_text: null
+  footer: null
+  format: list
+  header: null
+  items_per_page: 4
+  pager:
+    enabled: false
+    show_count: false
+    style: full
+plugin: ritrovo_importer
