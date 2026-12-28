@@ -1006,11 +1006,41 @@ async fn comment(
     body: &str,
     status: i16,
 ) -> serde_json::Value {
+    say(pool, item_id, None, author, body, status).await
+}
+
+/// A published reply to a comment.
+async fn reply(
+    pool: &sqlx::PgPool,
+    item_id: Uuid,
+    parent: &str,
+    author: Uuid,
+    body: &str,
+) -> serde_json::Value {
+    say(
+        pool,
+        item_id,
+        Some(parent.parse().unwrap()),
+        author,
+        body,
+        1,
+    )
+    .await
+}
+
+async fn say(
+    pool: &sqlx::PgPool,
+    item_id: Uuid,
+    parent_id: Option<Uuid>,
+    author: Uuid,
+    body: &str,
+    status: i16,
+) -> serde_json::Value {
     let comment = host::quiet_comments(pool)
         .create(
             trovato_kernel::models::CreateComment {
                 item_id,
-                parent_id: None,
+                parent_id,
                 author_id: author,
                 subject: None,
                 body: body.to_string(),
@@ -2161,6 +2191,141 @@ fn a_member_who_unsubscribes_before_the_digest_is_not_sent_the_stored_notice() {
             0,
             "the stale notice was kept"
         );
+
+        clean_up(&pool, &[author, reader], &[conference.id]).await;
+    });
+}
+
+/// What a notice says is what the conference's page shows. A job that names
+/// an erased comment, or a published reply under one a moderator took down, is
+/// given to nobody, neither at once nor in a digest; a reply whose whole thread
+/// is there is given.
+#[test]
+fn a_notice_is_given_only_of_a_comment_its_conference_s_page_shows() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let conference =
+            host::create_conference(&pool, &items, "Shown Conf", None, serde_json::json!({})).await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, now) = app.login_as_new_member(&[]).await;
+        let (_, daily) = app.login_as_new_member(&[]).await;
+        for reader in [now, daily] {
+            subscribe(&pool, reader, conference.id).await;
+        }
+        prefer_daily(&pool, daily).await;
+
+        let id_of = |made: serde_json::Value| made["id"].as_str().unwrap().to_string();
+        let top = id_of(comment(&pool, conference.id, author, "Thread top", 1).await);
+        let nested = id_of(reply(&pool, conference.id, &top, author, "Nested words").await);
+        let erased = id_of(comment(&pool, conference.id, author, "Erased words", 1).await);
+        let down = id_of(comment(&pool, conference.id, author, "Moderated words", 1).await);
+        let under = id_of(reply(&pool, conference.id, &down, author, "Orphaned words").await);
+        let deeper = id_of(reply(&pool, conference.id, &under, author, "Deeper words").await);
+
+        let email = outbox(&pool);
+        let work = async |reader: Uuid, comment_id: &str| {
+            let job = serde_json::json!({
+                "kind": "comment",
+                "user_id": reader, "item_id": conference.id, "comment_id": comment_id,
+            });
+            dispatch_with_mail(&pool, &email, "tap_queue_worker", &job.to_string()).await
+        };
+        // Everything on this conference is stored for the digest while its page
+        // still shows it.
+        for id in [&nested, &erased, &under, &deeper] {
+            let output = work(daily, id).await;
+            assert!(output.contains("stored"), "{output}");
+        }
+        for sql in [
+            format!("UPDATE item SET status = 0 WHERE id = '{down}'"),
+            format!(
+                "UPDATE item SET fields = fields || '{{\"tombstone\": true}}' WHERE id = '{erased}'"
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for id in [&erased, &down, &under, &deeper] {
+            for reader in [now, daily] {
+                let output = work(reader, id).await;
+                assert!(output.contains("dropped"), "{id}: {output}");
+            }
+        }
+        let output = work(now, &nested).await;
+        assert!(output.contains("mailed"), "{output}");
+
+        sqlx::query(
+            "UPDATE pending_notifications SET created = created - 86400 WHERE user_id = $1",
+        )
+        .bind(daily)
+        .execute(&pool)
+        .await
+        .unwrap();
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        for reader in [now, daily] {
+            let mail = mail_to(&pool, &address_of(&pool, reader).await).await;
+            assert_eq!(mail.len(), 1, "{mail:?}");
+            assert!(mail[0].1.contains("Nested words"), "{mail:?}");
+            for hidden in ["Erased", "Moderated", "Orphaned", "Deeper"] {
+                assert!(!mail[0].1.contains(hidden), "{hidden}: {mail:?}");
+            }
+        }
+        assert_eq!(stored_for(&pool, daily).await, 0);
+
+        clean_up(&pool, &[author, now, daily], &[conference.id]).await;
+    });
+}
+
+/// A digest of many comments on one conference has every one, in order, and
+/// reads the conference and the subscription once for all of them.
+#[test]
+fn a_digest_of_many_comments_on_one_conference_has_every_one() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        host::import_demo_config(&pool).await;
+        let app = host::app().await;
+        let items = host::items(&pool, &host::dispatcher(PLUGIN));
+        let conference =
+            host::create_conference(&pool, &items, "Busy Conf", None, serde_json::json!({})).await;
+        let (_, author) = app.login_as_new_member(&[]).await;
+        let (_, reader) = app.login_as_new_member(&[]).await;
+        subscribe(&pool, reader, conference.id).await;
+        prefer_daily(&pool, reader).await;
+        for n in 0..101 {
+            let made = comment(&pool, conference.id, author, &format!("Words {n:03}."), 1).await;
+            sqlx::query(
+                "INSERT INTO pending_notifications (user_id, event_type, item_id, payload, created) \
+                 VALUES ($1, 'comment', $2, jsonb_build_object('comment_id', $3::text), $4)",
+            )
+            .bind(reader)
+            .bind(conference.id)
+            .bind(made["id"].as_str().unwrap())
+            .bind(host::now() - 200_000 + n)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let email = outbox(&pool);
+        dispatch_with_mail(&pool, &email, "tap_cron", "{}").await;
+        let mail = mail_to(&pool, &address_of(&pool, reader).await).await;
+        assert_eq!(mail.len(), 1);
+        let at: Vec<usize> = (0..101)
+            .map(|n| {
+                mail[0]
+                    .1
+                    .find(&format!("Words {n:03}."))
+                    .unwrap_or_else(|| panic!("comment {n} is missing"))
+            })
+            .collect();
+        assert!(at.is_sorted(), "{at:?}");
 
         clean_up(&pool, &[author, reader], &[conference.id]).await;
     });

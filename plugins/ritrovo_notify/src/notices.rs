@@ -35,8 +35,9 @@
 //! # What a notice may say
 //!
 //! Only what the recipient could read on the page, as far as a plugin can
-//! tell: a comment the kernel publishes (`status = 1`) on a published
-//! conference on Live, to a member still subscribed to it. On this site every
+//! tell: a comment its conference's page shows (published, not erased, under no
+//! unpublished comment) on a published conference on Live, to a member still
+//! subscribed to it. On this site every
 //! role, the anonymous one included, holds `access content`, which is what a
 //! published Live conference asks of a reader
 //! (`crates/kernel/src/content/item_service.rs:2546-2551`), and the kernel
@@ -66,10 +67,11 @@
 //! notices and gives the day back, so the next run tries again. Day markers
 //! older than a week are deleted: only the current day's is ever read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use trovato_sdk::host;
 use trovato_sdk::host_errors;
+use trovato_sdk::types::Item;
 
 use crate::{subscriptions, web};
 
@@ -341,45 +343,111 @@ pub fn work(payload: &serde_json::Value) -> Outcome {
     }
 }
 
-/// The comment and its conference, when the comment is published, the
-/// conference published and on Live, and the member still subscribed to it.
-/// `Ok(None)` when any of that is no longer so; `Err` when a read failed.
+/// The comment and its conference, when the notice may still be given.
+/// `Ok(None)` when it may not; `Err` when a read failed.
 fn readable(job: &Job) -> Result<Option<serde_json::Value>, i32> {
-    readable_comment(&job.user_id, &job.item_id, &job.comment_id)
+    let taken = [(job.item_id.clone(), job.comment_id.clone())];
+    Ok(readable_comments(&job.user_id, &taken)?.pop())
 }
 
-/// What a notice about one comment says: the conference's `title`, and the
+/// Of the `(conference, comment)` pairs in `taken`, those `user_id` may be told
+/// of, in order, with what a notice says: the conference's `title`, and the
 /// comment's `author_id`, `subject` and `body`.
 ///
-/// The queue worker and cron have nobody signed in, so the kernel reads both
-/// items as its `system` account (`item_background` in the manifest) and
-/// answers what that account may see. The recipient's own right to read them is
-/// what the checks here stand for; see "What a notice may say" above.
-fn readable_comment(
+/// The queue worker and cron have nobody signed in, so the kernel reads as its
+/// `system` account (`item_background` in the manifest) and answers what that
+/// account may see. The recipient's own right to read is what is checked here:
+/// they still follow the conference, it is published on Live, and the comment is
+/// one its page shows ([`Thread::shows`]). That the comment is on that conference
+/// needs no check: the pair is the kernel's own, from the comment's insert, and a
+/// comment never moves to another item.
+///
+/// Conferences and comments are each read once, however many of the pairs share
+/// them. No host interface lists comments, so each is a call of its own.
+fn readable_comments(
     user_id: &str,
-    item_id: &str,
-    comment_id: &str,
-) -> Result<Option<serde_json::Value>, i32> {
-    if !subscriptions::subscribed(user_id, item_id)? {
-        return Ok(None);
+    taken: &[(String, String)],
+) -> Result<Vec<serde_json::Value>, i32> {
+    let mut titles: HashMap<&str, Option<String>> = HashMap::new();
+    let mut thread = Thread::default();
+    let mut readable = Vec::new();
+    for (item_id, comment_id) in taken {
+        if !titles.contains_key(item_id.as_str()) {
+            let title = if subscriptions::subscribed(user_id, item_id)? {
+                subscriptions::live_conference(item_id)?.map(|conference| conference.title)
+            } else {
+                None
+            };
+            titles.insert(item_id, title);
+        }
+        let Some(Some(title)) = titles.get(item_id.as_str()) else {
+            continue;
+        };
+        if !thread.shows(comment_id)? {
+            continue;
+        }
+        let Some(comment) = thread.comment(comment_id)? else {
+            continue;
+        };
+        let body = comment.get_text("body").unwrap_or_default();
+        readable.push(serde_json::json!({
+            "item_id": item_id,
+            "comment_id": comment_id,
+            "title": title,
+            "author_id": comment.author_id.to_string(),
+            "subject": comment.title,
+            "body": body.chars().take(BODY_READ_CHARS).collect::<String>(),
+        }));
     }
-    let Some(conference) = subscriptions::live_conference(item_id)? else {
-        return Ok(None);
-    };
-    let Some(comment) =
-        host::get_item(comment_id)?.filter(|item| item.item_type == "comment" && item.status == 1)
-    else {
-        return Ok(None);
-    };
-    let body = comment.get_text("body").unwrap_or_default();
-    Ok(Some(serde_json::json!({
-        "item_id": item_id,
-        "comment_id": comment_id,
-        "title": conference.title,
-        "author_id": comment.author_id.to_string(),
-        "subject": comment.title,
-        "body": body.chars().take(BODY_READ_CHARS).collect::<String>(),
-    })))
+    Ok(readable)
+}
+
+/// The comments read so far, by id; `None` for one there is not.
+#[derive(Default)]
+struct Thread(HashMap<String, Option<Item>>);
+
+impl Thread {
+    fn comment(&mut self, id: &str) -> Result<Option<&Item>, i32> {
+        if !self.0.contains_key(id) {
+            let found = host::get_item(id)?.filter(|item| item.item_type == "comment");
+            self.0.insert(id.to_string(), found);
+        }
+        Ok(self.0.get(id).and_then(Option::as_ref))
+    }
+
+    /// Whether the page of its conference shows this comment: published, not
+    /// what stands in for an erased one, and under no comment that is not
+    /// published, since a moderated comment takes its replies off the page too.
+    fn shows(&mut self, id: &str) -> Result<bool, i32> {
+        let Some(comment) = self.comment(id)? else {
+            return Ok(false);
+        };
+        if comment.fields.get("tombstone") == Some(&serde_json::Value::Bool(true)) {
+            return Ok(false);
+        }
+        let mut above = Some(id.to_string());
+        let mut passed = HashSet::new();
+        while let Some(id) = above {
+            let Some(comment) = self.comment(&id)?.filter(|comment| comment.status == 1) else {
+                return Ok(false);
+            };
+            above = comment
+                .fields
+                .get("parent")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            // A thread is a tree; this ends the walk if one ever is not.
+            if !passed.insert(id) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// A text column of a row, empty when it has none.
+fn text<'a>(row: &'a serde_json::Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
 }
 
 // ─── 3. tap_cron ──────────────────────────────────────────────────────
@@ -501,13 +569,15 @@ fn digest_one(user_id: &str, day: &Day, site: &str) -> bool {
          ORDER BY p.created",
         &[serde_json::json!(user_id), serde_json::json!(day.day)],
     );
-    let read: Result<Vec<serde_json::Value>, i32> = taken.and_then(|rows| {
-        rows.iter()
+    let read = taken.and_then(|rows| {
+        let pairs: Vec<(String, String)> = rows
+            .iter()
             .filter_map(|row| {
                 let id = |key: &str| row.get(key)?.as_str().filter(|id| web::is_uuid(id));
-                readable_comment(user_id, id("item_id")?, id("comment_id")?).transpose()
+                Some((id("item_id")?.to_string(), id("comment_id")?.to_string()))
             })
-            .collect()
+            .collect();
+        readable_comments(user_id, &pairs)
     });
     let readable = match read {
         Ok(readable) => readable,
@@ -527,10 +597,7 @@ fn digest_one(user_id: &str, day: &Day, site: &str) -> bool {
     let authors = author_names(&readable);
     let notices: Vec<Notice> = readable
         .iter()
-        .map(|row| {
-            let text = |key: &str| row.get(key).and_then(|v| v.as_str()).unwrap_or("");
-            notice_from(row, text("item_id"), text("comment_id"), &authors)
-        })
+        .map(|row| notice_from(row, text(row, "item_id"), text(row, "comment_id"), &authors))
         .collect();
 
     let (subject, body) = digest_mail(&notices, site, user_id);
