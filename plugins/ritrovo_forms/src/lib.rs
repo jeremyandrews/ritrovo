@@ -45,7 +45,7 @@
 //! Everything goes through [`web::escape`] or [`web::paragraphs`].
 
 use trovato_sdk::prelude::*;
-use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute, TermEventData, TimerInput};
+use trovato_sdk::types::{ApiRequest, ApiResponse, MenuRoute, TimerInput};
 
 mod arrival;
 mod dates;
@@ -59,6 +59,9 @@ mod dates;
 mod detect;
 mod profile;
 mod submit;
+/// The topic tree, the same file `ritrovo_importer` reads it with.
+#[path = "../../ritrovo_importer/src/topics.rs"]
+mod topics;
 mod web;
 
 /// The permission every route here is gated on.
@@ -147,20 +150,6 @@ pub fn tap_timer(input: TimerInput) -> serde_json::Value {
 pub fn tap_cron(_input: CronInput) -> serde_json::Value {
     let (moved, left) = arrival::sweep();
     serde_json::json!({"status": "ok", "moved": moved, "left": left})
-}
-
-/// A new topic, for the form's list. See [`submit::topic_saved`].
-#[plugin_tap]
-pub fn tap_categories_term_insert(term: TermEventData) -> serde_json::Value {
-    submit::topic_saved(&term);
-    serde_json::json!({})
-}
-
-/// A topic renamed or moved, for the form's list. See [`submit::topic_saved`].
-#[plugin_tap]
-pub fn tap_categories_term_update(term: TermEventData) -> serde_json::Value {
-    submit::topic_saved(&term);
-    serde_json::json!({})
 }
 
 #[cfg(test)]

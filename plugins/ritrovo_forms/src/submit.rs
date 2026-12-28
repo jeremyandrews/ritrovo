@@ -49,7 +49,7 @@
 
 use trovato_sdk::host;
 use trovato_sdk::host_errors;
-use trovato_sdk::types::{ApiRequest, ApiResponse, TermEventData};
+use trovato_sdk::types::{ApiRequest, ApiResponse};
 
 use crate::dates;
 use crate::web;
@@ -341,53 +341,26 @@ pub struct Topic {
     pub path: String,
 }
 
-/// The category whose terms the form lists.
-const TOPICS: &str = "topics";
-
-/// Keep this plugin's copy of a term of the `topics` category, which the kernel
-/// has just told it was written. A deleted term's row goes with it, by the
-/// table's foreign key.
-pub fn topic_saved(term: &TermEventData) {
-    if term.category != TOPICS {
-        return;
-    }
-    let kept = host::db::upsert(
-        "ritrovo_forms_topic",
-        &serde_json::json!({
-            "id": term.id,
-            "label": term.label,
-            "parents": term.parent_ids,
-        }),
-        &serde_json::json!({"target": ["id"]}),
-    );
-    if let Err(code) = kept {
-        host::log(
-            "error",
-            "ritrovo_forms",
-            &format!(
-                "could not keep the topic {} ({}): host error {code}",
-                term.id, term.label
-            ),
-        );
-    }
-}
-
-/// Every term of the `topics` category, ordered by its path, from this plugin's
-/// copy. `None` if they cannot be read: a step that needs them then refuses and
-/// stores nothing, rather than taking "no topics" for an answer.
+/// Every term of the `topics` category, ordered by its path. `None` if they
+/// cannot be read: a step that needs them then refuses and stores nothing, rather
+/// than taking "no topics" for an answer.
+///
+/// The tree comes from the kernel's `query` ([`crate::topics`]). The database
+/// builds the paths and orders them, as its own collation has it.
 fn load_topics() -> Option<Vec<Topic>> {
+    let edges = serde_json::to_string(&crate::topics::edges().ok()?).ok()?;
     let raw = host::query_raw(
-        "WITH RECURSIVE tree AS ( \
-           SELECT t.id, t.label AS path \
-           FROM ritrovo_forms_topic t \
-           WHERE t.parents = '[]'::jsonb \
+        "WITH RECURSIVE topic AS ( \
+           SELECT * FROM jsonb_to_recordset($1::jsonb) \
+             AS t(id text, title text, parent_id text) \
+         ), tree AS ( \
+           SELECT id, title AS path FROM topic WHERE parent_id IS NULL \
            UNION ALL \
-           SELECT c.id, tree.path || ' › ' || c.label \
-           FROM tree \
-           JOIN ritrovo_forms_topic c ON c.parents @> to_jsonb(tree.id::text) \
+           SELECT c.id, tree.path || ' › ' || c.title \
+           FROM tree JOIN topic c ON c.parent_id = tree.id \
          ) \
-         SELECT id::text AS id, path FROM tree ORDER BY path",
-        &[],
+         SELECT id, path FROM tree ORDER BY path",
+        &[serde_json::json!(edges)],
     )
     .ok()?;
     parse_topics(&raw)

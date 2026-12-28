@@ -75,7 +75,7 @@ fn the_migration_runs_and_creates_the_profile_table() {
             vec![
                 "migrations/001_create_ritrovo_profile.sql".to_string(),
                 "migrations/002_create_ritrovo_form_state.sql".to_string(),
-                "migrations/003_topics_and_arrivals.sql".to_string(),
+                "migrations/003_create_ritrovo_forms_arrival.sql".to_string(),
             ],
             "the kernel records a migration under the path the manifest lists"
         );

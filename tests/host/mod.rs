@@ -44,6 +44,9 @@ use trovato_kernel::tap::{RequestServices, RequestState, TapDispatcher, TapRegis
 /// The two internal editorial stages, as `demo/config/stage.*.yml` identifies
 /// them. See [`import_demo_config`].
 pub const INCOMING_STAGE: &str = "0193a5a0-0000-7000-8000-000000000002";
+
+/// The Live stage, which a visitor reads.
+pub const LIVE_STAGE: &str = "0193a5a0-0000-7000-8000-000000000001";
 pub const CURATED_STAGE: &str = "0193a5a0-0000-7000-8000-000000000003";
 
 // ===========================================================================
@@ -352,6 +355,15 @@ pub fn background_gather(pool: &PgPool, disp: &Arc<TapDispatcher>) -> Arc<Gather
                 metrics,
             );
             gather.set_item_service(background_items(pool, disp));
+            // The kernel's own `category_term`, which lists a category's terms.
+            let (records, _) = trovato_kernel::content::RecordTypeRegistry::build(
+                [],
+                &std::collections::HashSet::new(),
+            );
+            gather.set_record_types(Arc::new(records.with_builtin(
+                trovato_kernel::content::category_term_record_type(),
+                &std::collections::HashSet::new(),
+            )));
             gather
         })
         .clone()
