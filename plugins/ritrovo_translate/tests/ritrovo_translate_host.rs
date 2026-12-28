@@ -782,8 +782,12 @@ fn ai_request_refuses_a_caller_without_use_ai_before_asking_any_provider() {
             ),
         );
 
+        // A visitor as the site has them: the job finds the conference by what its
+        // caller may see, so one with no permission at all would find none to draft.
+        let mut anonymous = UserContext::anonymous();
+        anonymous.permissions = vec!["access content".to_string()];
         let without_use_ai = [
-            UserContext::anonymous(),
+            anonymous,
             host::visitor(&pool, &["access content", "use ai chat"]).await,
         ];
         let mut answers = Vec::new();

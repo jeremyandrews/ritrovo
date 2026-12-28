@@ -20,7 +20,8 @@
 //! There used to be a `tap_item_insert` here returning a detection result. The
 //! kernel discards every `tap_item_insert` output
 //! (`G-ITEM-INSERT-OUTPUT-DISCARDED`), so the finding went nowhere; it is gone,
-//! and detection lives in presave, whose output the kernel keeps.
+//! and detection lives in presave, whose output the kernel keeps. The one here now
+//! only notes a conference for the queue. See [`waiting`].
 
 use trovato_sdk::prelude::*;
 
@@ -28,6 +29,7 @@ pub mod assist;
 pub mod detect;
 pub mod form;
 pub mod queue;
+pub mod waiting;
 mod web;
 
 /// The site's default language, which the kernel serves unprefixed.
@@ -187,6 +189,20 @@ pub fn tap_page(request: ApiRequest) -> ApiResponse {
         "translation_queue" => queue::page(&request),
         other => ApiResponse::error(404, &format!("no such callback: {other}")),
     }
+}
+
+/// Note a new conference for the translation queue. See [`waiting::index`].
+#[plugin_tap]
+pub fn tap_item_insert(item: Item) -> serde_json::Value {
+    waiting::index(&item);
+    serde_json::json!({})
+}
+
+/// Note a conference whose dates may have moved. See [`waiting::index`].
+#[plugin_tap]
+pub fn tap_item_update(item: Item) -> serde_json::Value {
+    waiting::index(&item);
+    serde_json::json!({})
 }
 
 /// Draft translations with a model, when a site has switched that on.
