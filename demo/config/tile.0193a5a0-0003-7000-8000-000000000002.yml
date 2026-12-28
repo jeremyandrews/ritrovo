@@ -1,19 +1,16 @@
 # CFPs Closing Soon (machine_name: cfps_closing_soon), sidebar.
 #
-# Was open_cfps_sidebar, a gather_query tile, which rendered nothing when this
-# was built (G-TILE-GATHER-QUERY-RENDERS-NOTHING, fixed at Trovato 62cfe45,
-# B74.3; moving this tile back is STATUS row D12). Same uuid, so a config import replaces
-# the old row. The body is rewritten by ritrovo_importer's cron from the Live
-# conferences whose call for papers closes today or in the next fourteen days.
+# ritrovo_importer's cron renders it from the Live conferences whose call for
+# papers closes today or in the next fourteen days. How it reaches the page is in
+# tile.0193a5a0-0003-7000-8000-000000000001.yml.
 id: 0193a5a0-0003-7000-8000-000000000002
 machine_name: cfps_closing_soon
 label: CFPs Closing Soon
 region: sidebar
-tile_type: custom_html
+tile_type: gather_query
 config:
-  body: |
-    <p class="tile-list__empty">Filled in by ritrovo_importer on its next cron call.</p>
-  format: full_html
+  query_id: ritrovo.sidebar_tiles
+  items: 4
 visibility:
   paths_exclude:
   - /admin*
@@ -22,4 +19,4 @@ status: 1
 plugin: core
 stage_id: 0193a5a0-0000-7000-8000-000000000001
 created: 1767225600
-changed: 1794700000
+changed: 1798400000

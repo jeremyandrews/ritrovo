@@ -62,10 +62,9 @@ Nine tiles. The kernel owns where they go, in what order and for whom.
 tile over `ritrovo.upcoming_conferences`, rendered per request in the page's
 language through `elements/tile--gather_query--front_upcoming.html`. The four
 sidebar data tiles (`conferences_this_month`, `cfps_closing_soon`, `topic_cloud`,
-`recent_comments`) carry a placeholder body here, which `ritrovo_importer`'s
-cron replaces with rendered rows. They were built that way when a
-`gather_query` tile rendered nothing (`G-TILE-GATHER-QUERY-RENDERS-NOTHING`,
-fixed at Trovato `62cfe45`); moving them is STATUS row D12. Visibility uses
+`recent_comments`) are `gather_query` tiles too, over `ritrovo.sidebar_tiles`,
+which lists the bodies `ritrovo_importer`'s cron renders into its own table: a
+gather cannot say what they show. Visibility uses
 both kinds of rule the kernel has: paths (`front_upcoming` on the front page only:
 `/` and the welcome item's path, because the kernel matches a tile against the
 path it rewrote `/` to, in every language) and roles (`ask_ritrovo` for `authenticated`). The front page's My

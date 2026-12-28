@@ -23,14 +23,18 @@
 //! checks [`PERMISSION`]. An anonymous caller is refused whatever the role holds.
 //!
 //! Live and published conferences only, and only the fields on [`PUBLIC_FIELDS`].
-//! The conference tool does not run the kernel's access taps (no host call
-//! does), so it is written to need none: it selects nothing but Live, published
-//! rows, and copies out an allowlist of fields rather than removing a denylist,
-//! so a field added to the type later is private until it is listed here.
-//! `field_editor_notes`, which `ritrovo_access` hides on the page, is not on it.
+//! The kernel loads the conference as the caller (`host::get_item`), so an item
+//! or a field the caller may not see never reaches this plugin. The tool still
+//! answers for nothing but a Live, published conference ([`is_public`]),
+//! whoever asks, and copies out an allowlist of fields rather than removing a
+//! denylist, so a field added to the type later is private until it is listed
+//! here. `field_editor_notes`, which `ritrovo_access` hides on the page, is not
+//! on it.
 
 use trovato_sdk::host;
 use trovato_sdk::prelude::*;
+
+use crate::topics;
 
 /// The tool that returns one conference.
 pub const CONFERENCE_TOOL: &str = "ritrovo_importer_conference_get";
@@ -61,33 +65,12 @@ pub const PUBLIC_FIELDS: &[&str] = &[
     "field_speakers",
 ];
 
-/// One Live, published conference and its English alias.
-pub const CONFERENCE_SQL: &str = "\
-SELECT i.id::text AS id, i.title, i.language, i.fields, i.created, i.changed, \
-       (SELECT a.alias FROM url_alias a \
-         WHERE a.source = '/item/' || i.id::text AND a.language = 'en' \
-         ORDER BY a.created, a.alias LIMIT 1) AS alias \
-FROM item i \
-WHERE i.id = $1::uuid \
-  AND i.type = 'conference' \
-  AND i.status = 1 \
-  AND i.stage_id = '0193a5a0-0000-7000-8000-000000000001'";
-
-/// The languages a conference has a translation in.
-///
-/// Its own query, not a subquery of [`CONFERENCE_SQL`]: `item_translation`
-/// belongs to the kernel's `trovato_content_translation` plugin and exists only
-/// where that is enabled. A site without it has no translations, and the
-/// conference must still be served.
-pub const TRANSLATIONS_SQL: &str = "\
-SELECT language FROM item_translation WHERE item_id = $1::uuid ORDER BY language";
-
-/// Every topic tag with its parent, one row per parent edge.
+/// Every topic tag with its parent, one row per parent edge. `$1` is the edges
+/// (see [`topics::edges`]); the tags themselves this plugin may read.
 pub const TOPICS_SQL: &str = "\
-SELECT t.id::text AS id, t.label, COALESCE(t.slug, '') AS slug, t.weight, \
-       h.parent_id::text AS parent_id \
+SELECT t.id::text AS id, t.label, COALESCE(t.slug, '') AS slug, t.weight, h.parent_id \
 FROM category_tag t \
-LEFT JOIN category_tag_hierarchy h ON h.tag_id = t.id \
+LEFT JOIN jsonb_to_recordset($1::jsonb) AS h(id uuid, parent_id text) ON h.id = t.id \
 WHERE t.category_id = 'topics' \
 ORDER BY t.weight, t.label, t.id";
 
@@ -205,33 +188,69 @@ fn conference(input: &serde_json::Value) -> ToolResponse {
     else {
         return not_found();
     };
-    let rows = match host::query_raw(CONFERENCE_SQL, &[serde_json::json!(id.to_string())]) {
-        Ok(json) => json,
+    let id = id.to_string();
+    let item = match host::get_item(&id) {
+        Ok(item) => item,
         Err(code) => return failed("conference", code),
     };
-    let Some(mut body) = parse_rows(&rows).first().map(conference_json) else {
+    let Some(mut body) = item.filter(is_public).map(|item| conference_json(&item)) else {
         return not_found();
     };
-    body["translations"] = serde_json::Value::Array(translations(&id.to_string()));
+    if let Some(url) = address(&id) {
+        body["url"] = serde_json::Value::String(url);
+    }
+    body["translations"] = serde_json::Value::Array(translations(&id));
     ToolResponse::output(body)
 }
 
-/// The conference's translation languages, or none where the site has no
-/// translation table (see [`TRANSLATIONS_SQL`]).
+/// Whether the tool answers for this item: a conference, published, on Live.
+pub fn is_public(item: &Item) -> bool {
+    item.item_type == "conference" && item.status == 1 && item.stage_id.to_string() == LIVE_STAGE_ID
+}
+
+/// The conference's address, which the kernel gives with a `query` row and not
+/// with an item. `None` when it cannot be read; `/item/{id}` always answers.
+fn address(id: &str) -> Option<String> {
+    let definition = serde_json::json!({
+        "base_table": "item",
+        "item_type": "conference",
+        "fields": [],
+        "filters": [{"field": "id", "operator": "equals", "value": id}],
+        "stage_aware": true,
+    });
+    host::query(&definition, &serde_json::json!({"per_page": 1}))
+        .ok()?
+        .items
+        .first()?
+        .get("url")?
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+/// The languages the conference is translated into, or none where the site has
+/// no translations: they belong to the kernel's `trovato_content_translation`
+/// plugin, and the conference must still be served without it.
 fn translations(id: &str) -> Vec<serde_json::Value> {
-    host::query_raw(TRANSLATIONS_SQL, &[serde_json::json!(id)])
-        .map(|json| {
-            parse_rows(&json)
-                .iter()
-                .filter_map(|row| row.get("language").cloned())
-                .collect()
-        })
+    let mut languages: Vec<String> = host::list_translations(&[id])
         .unwrap_or_default()
+        .into_iter()
+        .map(|translation| translation.language)
+        .collect();
+    languages.sort();
+    languages
+        .into_iter()
+        .map(serde_json::Value::String)
+        .collect()
 }
 
 /// The topic tree.
 fn topics() -> ToolResponse {
-    match host::query_raw(TOPICS_SQL, &[]) {
+    let edges = match topics::edges() {
+        Ok(edges) => serde_json::json!(edges).to_string(),
+        Err(code) => return failed("topics", code),
+    };
+    match host::query_raw(TOPICS_SQL, &[serde_json::json!(edges)]) {
         Ok(json) => {
             let rows = parse_rows(&json);
             let tree = topic_tree(&rows);
@@ -242,39 +261,31 @@ fn topics() -> ToolResponse {
     }
 }
 
-/// The public shape of one conference row from [`CONFERENCE_SQL`].
+/// The public shape of one conference.
 ///
 /// Close to a row of the list endpoint, which is the kernel's: `id`, `title`,
 /// `type`, `language`, `fields`, `url`, `created`, `changed`. Two keys the list
-/// does not carry, `stage` (always `live` here) and `translations`, which
-/// [`conference`] fills from [`TRANSLATIONS_SQL`].
-pub fn conference_json(row: &serde_json::Value) -> serde_json::Value {
-    let id = text(row, "id");
-    let stored = json_value(row.get("fields"));
+/// does not carry, `stage` (always `live` here) and `translations`. [`conference`]
+/// fills `translations`, and `url` where the conference has an address of its
+/// own.
+pub fn conference_json(item: &Item) -> serde_json::Value {
     let mut fields = serde_json::Map::new();
     for name in PUBLIC_FIELDS {
-        if let Some(value) = stored.get(*name).filter(|v| !v.is_null()) {
+        if let Some(value) = item.fields.get(*name).filter(|v| !v.is_null()) {
             fields.insert((*name).to_string(), value.clone());
         }
     }
-    let url = row
-        .get("alias")
-        .and_then(serde_json::Value::as_str)
-        .filter(|a| !a.is_empty())
-        .map_or_else(|| format!("/item/{id}"), str::to_string);
     serde_json::json!({
-        "id": id,
+        "id": item.id,
         "type": "conference",
-        "title": text(row, "title"),
-        "language": text(row, "language"),
+        "title": item.title,
+        "language": item.language.as_deref().unwrap_or_default(),
         "stage": "live",
         "fields": fields,
-        "url": url,
-        "translations": row
-            .get("translations")
-            .map_or_else(|| serde_json::json!([]), |t| json_value(Some(t))),
-        "created": row.get("created").cloned().unwrap_or(serde_json::Value::Null),
-        "changed": row.get("changed").cloned().unwrap_or(serde_json::Value::Null),
+        "url": format!("/item/{}", item.id),
+        "translations": [],
+        "created": item.created,
+        "changed": item.changed,
     })
 }
 
@@ -371,19 +382,9 @@ fn count_tags(rows: &[serde_json::Value]) -> usize {
     ids.len()
 }
 
-/// `query_raw`'s rows. A jsonb column may arrive as a value or as its text.
+/// `query_raw`'s rows.
 fn parse_rows(json: &str) -> Vec<serde_json::Value> {
     serde_json::from_str(json).unwrap_or_default()
-}
-
-fn json_value(value: Option<&serde_json::Value>) -> serde_json::Value {
-    match value {
-        Some(serde_json::Value::String(s)) => {
-            serde_json::from_str(s).unwrap_or(serde_json::Value::Null)
-        }
-        Some(other) => other.clone(),
-        None => serde_json::Value::Null,
-    }
 }
 
 fn text(row: &serde_json::Value, key: &str) -> String {
@@ -466,12 +467,15 @@ mod tests {
         assert_eq!(a["children"][0]["children"], serde_json::json!([]));
     }
 
-    #[test]
-    fn a_conference_publishes_only_its_public_fields() {
-        let row = serde_json::json!({
+    fn conference_item() -> Item {
+        serde_json::from_value(serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000001",
+            "type": "conference",
             "title": "RustConf",
             "language": "en",
+            "status": 1,
+            "stage_id": LIVE_STAGE_ID,
+            "author_id": "00000000-0000-0000-0000-000000000002",
             "fields": {
                 "field_city": "Montreal",
                 "field_online": true,
@@ -479,39 +483,36 @@ mod tests {
                 "field_editor_notes": "internal",
                 "field_source_id": "rustconf-2027",
             },
-            "alias": "/conferences/rustconf",
-            "translations": ["it"],
             "created": 1, "changed": 2,
-        });
-        let out = conference_json(&row);
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_conference_publishes_only_its_public_fields() {
+        let out = conference_json(&conference_item());
         assert_eq!(out["fields"]["field_city"], "Montreal");
         assert_eq!(out["fields"]["field_online"], true);
         assert_eq!(out["fields"]["field_topics"], serde_json::json!(["t1"]));
         assert!(out["fields"].get("field_editor_notes").is_none(), "{out}");
         assert!(out["fields"].get("field_source_id").is_none(), "{out}");
-        assert_eq!(out["url"], "/conferences/rustconf");
-        assert_eq!(out["translations"], serde_json::json!(["it"]));
-        assert_eq!(out["stage"], "live");
-    }
-
-    #[test]
-    fn fields_stored_as_text_are_read_as_json() {
-        let row = serde_json::json!({
-            "id": "x", "title": "T", "language": "en",
-            "fields": "{\"field_city\":\"Roma\"}",
-            "alias": null, "translations": "[]",
-        });
-        let out = conference_json(&row);
-        assert_eq!(out["fields"]["field_city"], "Roma");
-        assert_eq!(out["url"], "/item/x");
+        assert_eq!(out["url"], "/item/00000000-0000-0000-0000-000000000001");
         assert_eq!(out["translations"], serde_json::json!([]));
+        assert_eq!(out["stage"], "live");
+        assert_eq!((&out["created"], &out["changed"]), (&1.into(), &2.into()));
     }
 
     #[test]
-    fn the_detail_query_admits_live_published_conferences_only() {
-        assert!(CONFERENCE_SQL.contains("i.type = 'conference'"));
-        assert!(CONFERENCE_SQL.contains("i.status = 1"));
-        assert!(CONFERENCE_SQL.contains(&format!("i.stage_id = '{LIVE_STAGE_ID}'")));
+    fn the_detail_admits_live_published_conferences_only() {
+        assert!(is_public(&conference_item()));
+        let but = |change: fn(&mut Item)| {
+            let mut item = conference_item();
+            change(&mut item);
+            is_public(&item)
+        };
+        assert!(!but(|item| item.item_type = "speaker".to_string()));
+        assert!(!but(|item| item.status = 0));
+        assert!(!but(|item| item.stage_id = item.author_id));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 # /gather/{query_id} to it; it does not create the path. The path is this alias.
 # Without it the tile gather is reachable only at /gather/ritrovo.conferences_this_month,
 # which is no address a visitor or a check would use. (The sidebar tile is
-# ritrovo_importer's custom_html tile, not this gather.)
+# ritrovo_importer's, not this gather.)
 id: '4248ed78-eb83-50f8-ba0d-34ee0dad7c13'
 source: /gather/ritrovo.conferences_this_month
 alias: /conferences/this-month

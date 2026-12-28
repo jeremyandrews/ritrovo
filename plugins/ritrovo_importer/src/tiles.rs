@@ -2,22 +2,25 @@
 //!
 //! The brief's tiles are views of the conference data: CFPs closing soon,
 //! conferences this month, a topic cloud with counts, recent comments, and the
-//! front page's upcoming conferences. When these were built the kernel's
-//! `gather_query` tile rendered an empty `<div data-query-id>` that nothing
-//! filled, so they became `custom_html` tiles, whose body is a row in the
-//! kernel's `tile` table, read on every request. The kernel has rendered a
-//! `gather_query` tile on the server since Trovato `62cfe45` (B74.3,
-//! `crates/kernel/src/services/tile.rs`, `render_gather_tile`), and the front
-//! page's upcoming conferences moved to one (`front_upcoming`). Moving the four
-//! sidebar tiles is STATUS row D12's work; until then they are kept here.
+//! front page's upcoming conferences. The last is a gather and a template
+//! (`front_upcoming`). These four are not, because a gather cannot say them: two
+//! need a date relative to today, one counts, and one reads comments and what
+//! they are on.
 //!
-//! So this module keeps those bodies current. On every cron call it runs one
-//! query per tile, renders the rows to HTML here, escaping every value, and
-//! writes the body back only when it changed. The tiles are still the kernel's:
-//! placed, weighted and shown or hidden by role and path through the kernel's own
-//! visibility rules in `demo/config/tile.*.yml`, and editable at
+//! So this module keeps their bodies. On every cron call it runs one query per
+//! tile, renders the rows to HTML here, escaping every value, and writes the body
+//! to this plugin's own table, `ritrovo_importer_tile`, when it changed. The
+//! kernel draws it: the manifest declares the table as the record type
+//! `ritrovo_sidebar_tile`, the gather `ritrovo.sidebar_tiles` lists it, and each
+//! tile is a `gather_query` tile over that gather whose template
+//! (`elements/tile--gather_query--{machine_name}.html`) prints its own row. The
+//! tiles are still the kernel's: placed, weighted and shown or hidden by role and
+//! path through its visibility rules in `demo/config/tile.*.yml`, and editable at
 //! `/admin/structure/tiles`. What this module owns is the content, which is stale
 //! by at most one cron period (a minute on the demo).
+//!
+//! Until Trovato `e1ee4726` closed the kernel's tables to plugins, this wrote the
+//! kernel's `tile` table itself.
 //!
 //! Two windows are the brief's own and are exact here, where the gathers behind
 //! `/cfps/closing-soon` and `/conferences/this-month` can only count: a gather
@@ -28,8 +31,7 @@
 //! string for everybody, which is why My Subscriptions is `ritrovo_notify`'s
 //! view tap output on the front page and not a tile here. Nor anything per
 //! language: the same body is served on `/` and `/it/`, so these tiles link
-//! `/item/{id}`, the English page, until D12 moves them to `gather_query` tiles,
-//! whose rows carry the kernel's address in the page's language.
+//! `/item/{id}`, the English page.
 
 use trovato_sdk::host;
 
@@ -233,18 +235,27 @@ fn topic_cloud() -> Option<String> {
 /// in a comment body is stripped, then the text escaped; a tile is no place for
 /// a commenter's formatting.
 ///
+/// A comment is an item of kind 1 on the item `host_id` names, its place in the
+/// thread in `thread`, where a reply's key starts with its parent's. A reply under
+/// a comment that is not published is not shown on the page, so it is not shown
+/// here; nor is what stands in for an erased comment, which has no words.
+///
 /// The authors' names come from the kernel's user directory
 /// (`host::load_users`, the manifest's `user_directory`): `users` is a table no
 /// plugin may read since the kernel's 0.107 line, which is right, and the
 /// directory answers a name without anything else about the account.
 fn recent_comments() -> Option<String> {
     let sql = format!(
-        "SELECT c.id::text AS id, c.item_id::text AS item_id, i.title, \
+        "SELECT c.id::text AS id, c.host_id::text AS item_id, i.title, \
                 c.author_id::text AS author_id, \
-                left(regexp_replace(c.body, '<[^>]*>', '', 'g'), 140) AS excerpt \
-           FROM comment c \
-           JOIN item i ON i.id = c.item_id \
-          WHERE c.status = 1 AND i.status = 1 AND i.stage_id = '{LIVE}' \
+                left(regexp_replace(COALESCE(c.fields->'body'->>'value', ''), '<[^>]*>', '', 'g'), 140) AS excerpt \
+           FROM item c \
+           JOIN item i ON i.id = c.host_id \
+          WHERE c.kind = 1 AND c.status = 1 AND i.status = 1 AND i.stage_id = '{LIVE}' \
+            AND COALESCE(c.fields->>'tombstone', '') <> 'true' \
+            AND NOT EXISTS (SELECT 1 FROM item above \
+                 WHERE above.host_id = c.host_id AND above.kind = 1 AND above.status <> 1 \
+                   AND starts_with(c.thread, above.thread || '.')) \
           ORDER BY c.created DESC, c.id LIMIT 5"
     );
     let found = rows(&sql)?;
@@ -288,16 +299,14 @@ fn recent_comments() -> Option<String> {
     Some(html)
 }
 
-/// Write one tile's body if it changed. Returns whether a row was written; a
-/// tile missing from the table (its config not imported) writes nothing.
+/// Write one tile's body if it changed. Returns whether a row was written.
 fn store(machine_name: &str, body: &str) -> bool {
     host::execute_raw(
-        "UPDATE tile \
-            SET config = jsonb_build_object('body', $1::text, 'format', 'full_html'), \
-                tile_type = 'custom_html', \
-                changed = EXTRACT(EPOCH FROM NOW())::bigint \
-          WHERE machine_name = $2 AND config->>'body' IS DISTINCT FROM $1::text",
-        &[serde_json::json!(body), serde_json::json!(machine_name)],
+        "INSERT INTO ritrovo_importer_tile AS kept (name, body, created, changed) \
+         VALUES ($1, $2, EXTRACT(EPOCH FROM NOW())::bigint, EXTRACT(EPOCH FROM NOW())::bigint) \
+         ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, changed = EXCLUDED.changed \
+          WHERE kept.body IS DISTINCT FROM EXCLUDED.body",
+        &[serde_json::json!(machine_name), serde_json::json!(body)],
     )
     .map(|n| n > 0)
     .unwrap_or(false)
@@ -306,8 +315,8 @@ fn store(machine_name: &str, body: &str) -> bool {
 /// The tiles this module keeps, by the machine names `demo/config/tile.*.yml`
 /// gives them.
 ///
-/// Not `front_upcoming`, the front page's conference cards: that is a kernel
-/// `gather_query` tile now, rendered per request in the page's language with
+/// Not `front_upcoming`, the front page's conference cards: that is a gather of
+/// the conferences themselves, rendered per request in the page's language with
 /// the kernel's own address for each card (`demo/config/tile.*-000000000006.yml`).
 pub const TILES: [&str; 4] = [
     "cfps_closing_soon",

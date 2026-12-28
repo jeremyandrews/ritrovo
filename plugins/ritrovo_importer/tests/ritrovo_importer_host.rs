@@ -111,6 +111,7 @@ async fn drain(pool: &PgPool) -> trovato_kernel::cron::QueueDrainStats {
     let mut cron = CronService::new(redis, pool.clone());
     cron.set_tap_dispatcher(host::dispatcher(PLUGIN));
     cron.set_item_service(host::background_items(pool, &host::dispatcher(PLUGIN)));
+    cron.set_gather_service(host::background_gather(pool, &host::dispatcher(PLUGIN)));
     let cron = Arc::new(cron);
 
     let mut total = trovato_kernel::cron::QueueDrainStats::default();
@@ -217,6 +218,7 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
         host::uninstall(&pool, PLUGIN).await;
         sqlx::raw_sql(
             "DROP TABLE IF EXISTS ritrovo_state; \
+             DROP TABLE IF EXISTS ritrovo_importer_tile; \
              DROP INDEX IF EXISTS uniq_item_conference_source_id;",
         )
         .execute(&pool)
@@ -233,6 +235,7 @@ fn the_migrations_apply_and_apply_again_as_a_no_op() {
                 "migrations/004_restore_blanked_source_ids.sql",
                 "migrations/005_backfill_has_cfp.sql",
                 "migrations/006_drop_mirrored_titles.sql",
+                "migrations/007_create_ritrovo_importer_tile.sql",
             ]
         );
         assert_eq!(host::applied_migrations(&pool, PLUGIN).await, first);
@@ -512,7 +515,12 @@ fn a_conference_update_keeps_topics_another_batch_added_since_it_read_them() {
         clean_install(&pool).await;
 
         const UPDATE_CONFERENCE_SQL: &str = include_str!("../src/update_conference.sql");
-        trovato_kernel::host::sql_guard::check_execute_raw(UPDATE_CONFERENCE_SQL)
+        let disp = host::dispatcher(PLUGIN);
+        let policy = trovato_kernel::plugin::DbPolicy::derive(
+            &disp.runtime().get_plugin(PLUGIN).unwrap().info,
+            &host::plugin_dir(PLUGIN),
+        );
+        trovato_kernel::host::sql_guard::check_execute_raw(UPDATE_CONFERENCE_SQL, &policy)
             .unwrap_or_else(|e| panic!("the kernel's guard refuses the update: {e:?}"));
 
         let a = "0193a5a0-0001-7000-8000-00000000000a";
@@ -544,6 +552,7 @@ fn a_conference_update_keeps_topics_another_batch_added_since_it_read_them() {
             .bind(host::now())
             .bind(stale.to_string())
             .bind(id.to_string())
+            .bind("en")
             .execute(&pool)
             .await
             .unwrap();
@@ -726,6 +735,314 @@ fn an_import_update_is_on_the_page_at_once() {
             .unwrap();
         assert_eq!(conferences(&pool).await, 0, "the test left rows behind");
         assert_eq!(queued(&pool).await, 0, "the test left a job behind");
+    });
+}
+
+/// One batch with these conferences in it, through the real queue worker.
+async fn import_batch(pool: &PgPool, conferences: serde_json::Value) -> serde_json::Value {
+    let payload = serde_json::json!({
+        "topic": "rust",
+        "year": 2027,
+        "conferences": conferences.to_string(),
+    });
+    host::json(
+        &host::dispatch(
+            pool,
+            &host::dispatcher(PLUGIN),
+            PLUGIN,
+            "tap_queue_worker",
+            &payload.to_string(),
+            host::background(pool).await,
+            host::offline_client(),
+        )
+        .await,
+    )
+}
+
+async fn run_cron(pool: &PgPool) -> serde_json::Value {
+    host::json(
+        &host::dispatch(
+            pool,
+            &host::dispatcher(PLUGIN),
+            PLUGIN,
+            "tap_cron",
+            &serde_json::json!({"timestamp": host::now()}).to_string(),
+            host::background(pool).await,
+            host::offline_client(),
+        )
+        .await,
+    )
+}
+
+/// An item's own language is the one its conference is held in when the site has
+/// that language, and the site's default when it has not, on a new conference and
+/// on one imported again. The plugin cannot read which languages the site has, so
+/// it finds out by saving.
+#[test]
+fn a_conference_is_recorded_in_its_language_only_if_the_site_has_it() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let german: i64 = count(&pool, "SELECT count(*) FROM language WHERE id = 'de'").await;
+        assert_eq!(german, 0, "the demo's site has no German");
+
+        let conference = |name: &str, locales: &str| {
+            serde_json::json!({
+                "name": name,
+                "url": "https://lingua-quoll.example",
+                "startDate": "2027-03-01",
+                "endDate": "2027-03-02",
+                "city": "Bolzano",
+                "country": "Italy",
+                "locales": locales,
+            })
+        };
+        let languages = |title: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, String)>(
+                    "SELECT language, fields->>'field_language' FROM item WHERE title = $1",
+                )
+                .bind(title)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let is = |own: &str, held: &str| (own.to_string(), held.to_string());
+
+        // New ones, then the same again, which updates them.
+        for (imported, updated) in [(3, 0), (0, 3)] {
+            let report = import_batch(
+                &pool,
+                serde_json::json!([
+                    conference("Quoll Eins", "DE"),
+                    conference("Quoll Zwei", "DE"),
+                    conference("Quoll Tre", "IT"),
+                ]),
+            )
+            .await;
+            assert_eq!(report["imported"], imported, "{report}");
+            assert_eq!(report["updated"], updated, "{report}");
+            assert_eq!(languages("Quoll Eins").await, is("en", "de"));
+            assert_eq!(languages("Quoll Zwei").await, is("en", "de"));
+            assert_eq!(languages("Quoll Tre").await, is("it", "it"));
+        }
+
+        // The feed corrects a language: to one the site has not, and back. The
+        // second is tried on an update alone, with nothing known of German.
+        sqlx::query("DELETE FROM ritrovo_state WHERE name LIKE 'language.%'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (locales, own) in [("DE", "en"), ("IT", "it"), ("DE", "en")] {
+            let report =
+                import_batch(&pool, serde_json::json!([conference("Quoll Tre", locales)])).await;
+            assert_eq!(report["updated"], 1, "{report}");
+            assert_eq!(
+                languages("Quoll Tre").await,
+                is(own, &locales.to_lowercase())
+            );
+        }
+
+        sqlx::query("DELETE FROM item WHERE type = 'conference'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    });
+}
+
+/// `historical_import_landed`, which `ritrovo_access`'s seed waits for, is
+/// written once the whole historical import was queued and none of it is left to
+/// run, and not before. A job that died waits for an operator and holds nothing
+/// up.
+#[test]
+fn cron_says_when_the_historical_import_has_landed() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let landed = || {
+            count(
+                &pool,
+                "SELECT count(*) FROM ritrovo_state WHERE name = 'historical_import_landed'",
+            )
+        };
+        // Not a day since the last import, so cron fetches nothing.
+        for sql in [
+            "INSERT INTO ritrovo_state (name, value) \
+             VALUES ('last_import', EXTRACT(EPOCH FROM NOW())::bigint::text)",
+            "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at, status) \
+             VALUES ('ritrovo_importer', 'ritrovo_import', '{}', 0, 'dead')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        run_cron(&pool).await;
+        assert_eq!(landed().await, 0, "nothing was queued yet");
+
+        for sql in [
+            "INSERT INTO ritrovo_state (name, value) VALUES ('historical_import_queued', '1')",
+            "INSERT INTO plugin_queue (plugin_name, queue_name, payload, created_at) \
+             VALUES ('ritrovo_importer', 'ritrovo_import', '{}', 0)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        run_cron(&pool).await;
+        assert_eq!(landed().await, 0, "a batch is still waiting");
+
+        sqlx::query(
+            "DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer' AND status <> 'dead'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        run_cron(&pool).await;
+        assert_eq!(landed().await, 1);
+
+        sqlx::query("DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_importer'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    });
+}
+
+/// The four sidebar tiles reach an anonymous visitor's page through the kernel's
+/// own tile rendering, and Recent Comments shows only what that visitor may read:
+/// a published comment on a published Live conference, and no reply under a
+/// comment that is not published.
+#[test]
+fn cron_renders_the_tiles_and_a_visitor_s_page_shows_them() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+        clean_install(&pool).await;
+        let app = host::app().await;
+        let author = host::any_user(&pool).await;
+        let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = $1")
+            .bind(author)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let rust = host::topic_term(&pool, "Rust").await;
+        let mut made = Vec::new();
+        for (title, stage) in [
+            ("Tile <Quoll> Conf", host::LIVE_STAGE),
+            ("Hidden Quoll Conf", host::INCOMING_STAGE),
+        ] {
+            let id: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO item (id, type, title, status, author_id, stage_id, created, changed, \
+                                   fields, language) \
+                 SELECT gen_random_uuid(), 'conference', $1, 1, $2, $3::uuid, $4, $4, \
+                        jsonb_build_object( \
+                          'field_start_date', to_char(current_date, 'YYYY-MM-DD'), \
+                          'field_end_date', to_char(current_date + 20, 'YYYY-MM-DD'), \
+                          'field_cfp_end_date', to_char(current_date + 3, 'YYYY-MM-DD'), \
+                          'field_cfp_url', 'https://quoll.example/cfp', \
+                          'field_city', 'Torino', \
+                          'field_topics', jsonb_build_array($5::text)), 'en' \
+                 RETURNING id",
+            )
+            .bind(title)
+            .bind(author)
+            .bind(stage)
+            .bind(host::now())
+            .bind(&rust)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            made.push(id);
+        }
+        let live = made[0];
+
+        let comments = host::quiet_comments(&pool);
+        let say = async |parent: Option<uuid::Uuid>, body: &str, status: i16| {
+            comments
+                .create(
+                    trovato_kernel::models::CreateComment {
+                        item_id: live,
+                        parent_id: parent,
+                        author_id: author,
+                        subject: None,
+                        body: body.to_string(),
+                        body_format: Some("plain_text".to_string()),
+                        status: Some(status),
+                    },
+                    &host::background(&pool).await,
+                )
+                .await
+                .unwrap()
+                .id
+        };
+        let shown = say(None, "Quoll <b>words</b> & more", 1).await;
+        let parent = say(None, "Quoll parent", 1).await;
+        say(Some(parent), "Quoll reply", 1).await;
+        sqlx::query("UPDATE item SET status = 0 WHERE id = $1")
+            .bind(parent)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let report = run_cron(&pool).await;
+        for tile in [
+            "cfps_closing_soon",
+            "conferences_this_month",
+            "topic_cloud",
+            "recent_comments",
+        ] {
+            assert_eq!(report["tiles"][tile], "written", "{report}");
+        }
+
+        host::settle_cache_generations().await;
+        let page = app.get(&format!("/item/{live}"), "").await;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let link = format!("<a href=\"/item/{live}\">Tile &lt;Quoll&gt; Conf</a>");
+        assert_eq!(
+            page.body.matches(&link).count(),
+            2,
+            "Conferences This Month and CFPs Closing Soon each link it: {}",
+            page.body
+        );
+        assert!(page.body.contains("3 days left"), "{}", page.body);
+        assert!(!page.body.contains("Hidden Quoll"), "{}", page.body);
+        assert!(
+            page.body.contains(&format!(
+                "<a href=\"/item/{live}#comment-{shown}\">Quoll words &amp; more</a>"
+            )),
+            "{}",
+            page.body
+        );
+        assert!(
+            page.body
+                .contains(&format!("{name} on Tile &lt;Quoll&gt; Conf")),
+            "{}",
+            page.body
+        );
+        for hidden in ["Quoll parent", "Quoll reply"] {
+            assert!(!page.body.contains(hidden), "{hidden}: {}", page.body);
+        }
+        // The cloud is on the listings, not on a conference.
+        assert!(!page.body.contains("topic-cloud"), "{}", page.body);
+        let listing = app.get("/conferences", "").await;
+        assert!(
+            listing.body.contains(
+                "href=\"/topics/rust\">Rust <span class=\"topic-cloud__count\">1</span></a>"
+            ),
+            "{}",
+            listing.body
+        );
+
+        let again = run_cron(&pool).await;
+        for (tile, state) in again["tiles"].as_object().unwrap() {
+            assert_eq!(state, "unchanged", "{tile}: {again}");
+        }
+
+        for id in made {
+            sqlx::query("DELETE FROM item WHERE host_id = $1 OR id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
     });
 }
 

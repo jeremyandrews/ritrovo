@@ -1,0 +1,9 @@
+{# A sidebar tile ritrovo_importer renders: the row of the gather
+   `ritrovo.sidebar_tiles` that bears this tile's machine name.
+
+   The body is HTML that plugin made, every value in it escaped there
+   (plugins/ritrovo_importer/src/tiles.rs), and nothing else writes the table it
+   comes from. Context: `tile`, `rows`. #}
+{% set_global body = "" %}
+{% for row in rows %}{% if row.name == tile.machine_name %}{% set_global body = row.body %}{% endif %}{% endfor %}
+{% if body %}{{ body | safe }}{% else %}<p class="tile-list__empty">Filled in by ritrovo_importer on its next cron call.</p>{% endif %}

@@ -9,8 +9,10 @@ UPDATE item SET
       SELECT jsonb_array_elements_text(COALESCE($3::jsonb->'field_topics', '[]'::jsonb))
     ) AS u(t)
   )),
-  language = COALESCE(
-    (SELECT id FROM language WHERE id = $3::jsonb->>'field_language'),
-    (SELECT id FROM language WHERE is_default ORDER BY weight LIMIT 1),
-    'en')
+  language = CASE
+    WHEN $5::text IS NOT NULL THEN $5::text
+    WHEN language = fields->>'field_language'
+     AND language <> $3::jsonb->>'field_language' THEN 'en'
+    ELSE language
+  END
 WHERE id = $4::uuid
