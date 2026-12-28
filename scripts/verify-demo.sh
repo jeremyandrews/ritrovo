@@ -98,7 +98,12 @@ if [ -z "$plugin_list" ]; then
 else
     for plugin in ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritrovo_notify ritrovo_translate; do
         line="$(printf '%s\n' "$plugin_list" | grep "^$plugin ")"
-        if [[ "$line" == *enabled* ]]; then
+        # A plugin the kernel refused (a manifest naming a closed table, say) is
+        # still enabled in the database: the kernel says so at start and serves the
+        # site without it. The list then says "(not on disk)".
+        if [[ "$line" == *"not on disk"* ]]; then
+            bad "$plugin is enabled and the kernel did not load it: $line"
+        elif [[ "$line" == *enabled* ]]; then
             ok "$(printf '%s' "$line" | awk '{printf "%-20s %-8s %s", $1, $2, $3}')"
         else
             bad "$plugin is not enabled (got: ${line:-nothing})"
@@ -231,7 +236,7 @@ fi
 # The index covers what is on Live, all of it: Pagefind's entry file counts the
 # pages it holds, and one page is one item. serve-demo.sh waits for this before
 # it reports ready, so a short index here means it was rebuilt since, wrongly.
-live_items="$(sql "select count(*) from item where status = 1 and stage_id = '0193a5a0-0000-7000-8000-000000000001'")"
+live_items="$(sql "select count(*) from item where status = 1 and kind = 0 and stage_id = '0193a5a0-0000-7000-8000-000000000001'")"
 index_pages="$(curl -s "$BASE/static/pagefind/pagefind-entry.json" \
     | grep -o '"page_count":[0-9]*' | cut -d: -f2 | awk '{ n += $1 } END { print n + 0 }')"
 if [ -z "$live_items" ]; then
@@ -509,10 +514,10 @@ done
 
 head_ "the front page and its tiles"
 # front_upcoming is a kernel gather_query tile, rendered per request in the
-# page's language. The sidebar tiles are custom_html tiles whose bodies
-# ritrovo_importer's cron renders from SQL (plugins/ritrovo_importer/src/tiles.rs),
-# until STATUS row D12 moves them. Each is held to the same query run here
-# against Postgres: right rows, right count.
+# page's language. The sidebar tiles are gather_query tiles too, whose rows are the
+# bodies ritrovo_importer's cron renders (plugins/ritrovo_importer/src/tiles.rs).
+# Each is held to the same query run here against Postgres: right rows, right
+# count.
 LIVE_STAGE="0193a5a0-0000-7000-8000-000000000001"
 WELCOME="7c1d4c55-2d39-4b4a-9a3e-0b1f6a2c9e06"
 front_page="$(curl -s "$BASE/" | tr '\n' ' ')"
@@ -605,7 +610,7 @@ else
     bad "front page: the topic cloud has $cloud_have topics, Postgres $cloud_want (busiest $top_slug at $top_n)"
 fi
 
-comments_want="$(sql "select least(count(*), 5) from comment c join item i on i.id=c.item_id where c.status=1 and i.status=1 and i.stage_id='$LIVE_STAGE'")"
+comments_want="$(sql "select least(count(*), 5) from comment c join item i on i.id=c.item_id where c.status=1 and not c.tombstone and i.status=1 and i.stage_id='$LIVE_STAGE' and not exists (select 1 from item me join item above on above.host_id=me.host_id and above.kind=1 and above.status<>1 and starts_with(me.thread, above.thread || '.') where me.id=c.id)")"
 comments_have="$(count_in 'class="tile-list__item"' "$(tile_html recent_comments "$front_page")")"
 if [ -z "$comments_want" ]; then
     note "skipped the recent comments comparison: no database access"
@@ -1414,8 +1419,21 @@ else
     bad "step 3 did not confirm the submission"
 fi
 
-# It landed where an editor will find it, and nowhere a visitor will.
-submitted_stage="$(sql "select stage_id from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
+# It lands where an editor will find it, and nowhere a visitor will. The member's
+# save is unpublished, which no visitor sees, and a timer moves it to Incoming a
+# moment later (plugins/ritrovo_forms/src/arrival.rs); cron, once a minute, does
+# what a timer missed.
+submitted_status="$(sql "select status from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
+if [ "$submitted_status" = "0" ]; then
+    ok "the submission is unpublished from the moment it is saved"
+else
+    bad "right after the submission the conference's status is '${submitted_status:-nothing}', expected 0 (unpublished)"
+fi
+for _ in $(seq 1 90); do
+    submitted_stage="$(sql "select stage_id from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
+    [ "$submitted_stage" = "0193a5a0-0000-7000-8000-000000000002" ] && break
+    sleep 1
+done
 if [ "$submitted_stage" = "0193a5a0-0000-7000-8000-000000000002" ]; then
     ok "the submitted conference is on Incoming"
 else
@@ -1659,11 +1677,11 @@ curl -s -b "$viewer_jar" -o /dev/null -X POST "$BASE$SUBS_PATH/subscribe" \
     --data-urlencode "_token=$(token_from "$subs_page")" \
     --data "item_id=$COMMENT_CONF"
 
-subscribed="$(sql "SELECT COUNT(*) FROM user_subscriptions WHERE user_id = '$viewer_uid' AND item_id = '$COMMENT_CONF'")"
+subscribed="$(sql "SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE user_id = '$viewer_uid' AND item_id = '$COMMENT_CONF'")"
 if [ "$subscribed" = "1" ]; then
-    ok "the subscription lands in the kernel's own user_subscriptions table"
+    ok "the subscription lands in ritrovo_notify's own table"
 else
-    bad "the subscription did not land; user_subscriptions holds $subscribed row(s)"
+    bad "the subscription did not land; ritrovo_notify_subscription holds $subscribed row(s)"
 fi
 
 subs_page="$(curl -s -b "$viewer_jar" "$BASE$SUBS_PATH")"
@@ -1685,7 +1703,7 @@ curl -s -b "$viewer_jar" -o /dev/null -X POST "$BASE$SUBS_PATH/unsubscribe" \
     --data-urlencode "_token=$(token_from "$subs_page")" \
     --data "item_id=$COMMENT_CONF"
 
-still="$(sql "SELECT COUNT(*) FROM user_subscriptions WHERE user_id = '$viewer_uid' AND item_id = '$COMMENT_CONF'")"
+still="$(sql "SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE user_id = '$viewer_uid' AND item_id = '$COMMENT_CONF'")"
 if [ "$still" = "0" ]; then
     ok "unsubscribing removes the row"
 else
@@ -1720,7 +1738,7 @@ CRON_KEY="${CRON_KEY:-ritrovo-demo-cron-key}"
 alice_uid="$(sql "SELECT id FROM users WHERE name = 'editor_alice'")"
 bob_uid="$(sql "SELECT id FROM users WHERE name = 'publisher_bob'")"
 carol_uid="$viewer_uid"
-NOTIFY_CONF="$(sql "SELECT id FROM item WHERE type = 'conference' AND status = 1 AND stage_id = '$LIVE_STAGE' AND id NOT IN (SELECT item_id FROM user_subscriptions WHERE user_id IN ('${alice_uid:-$NO_UUID}','${bob_uid:-$NO_UUID}','${carol_uid:-$NO_UUID}')) ORDER BY created LIMIT 1")"
+NOTIFY_CONF="$(sql "SELECT id FROM item WHERE type = 'conference' AND status = 1 AND stage_id = '$LIVE_STAGE' AND id NOT IN (SELECT item_id FROM ritrovo_notify_subscription WHERE user_id IN ('${alice_uid:-$NO_UUID}','${bob_uid:-$NO_UUID}','${carol_uid:-$NO_UUID}')) ORDER BY created LIMIT 1")"
 NOTIFY_TITLE="$(sql_text "SELECT title FROM item WHERE id = '${NOTIFY_CONF:-$NO_UUID}'")"
 bob_mode_before="$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '${bob_uid:-$NO_UUID}'")"
 # publisher_bob is a shared demo account: what he had before these checks is
@@ -1786,7 +1804,7 @@ else
             --data-urlencode "_token=$(page_form_token "$page")" \
             --data "item_id=$NOTIFY_CONF" --data "return=item"
         after="$(toggle_label "$(curl -s -b "$jar" "$BASE/item/$NOTIFY_CONF")")"
-        rows="$(sql "SELECT COUNT(*) FROM user_subscriptions WHERE user_id = '$uid' AND item_id = '$NOTIFY_CONF'")"
+        rows="$(sql "SELECT COUNT(*) FROM ritrovo_notify_subscription WHERE user_id = '$uid' AND item_id = '$NOTIFY_CONF'")"
         if [ "$before" = "Subscribe" ] && [ "$after" = "Unsubscribe" ] && [ "$rows" = "1" ]; then
             ok "$who subscribes from the conference page: the toggle read Subscribe, then Unsubscribe, and the row landed"
         else
@@ -2677,7 +2695,7 @@ fi
 # preference put back as it was, the digest claimed for him today, any notice
 # or queued job about this run's comment, and the mail it caused in Mailpit.
 if [ -n "$notify_subscribed" ]; then
-    sql "DELETE FROM user_subscriptions WHERE item_id = '$NOTIFY_CONF' AND user_id IN ('$alice_uid','$bob_uid','$carol_uid')" >/dev/null
+    sql "DELETE FROM ritrovo_notify_subscription WHERE item_id = '$NOTIFY_CONF' AND user_id IN ('$alice_uid','$bob_uid','$carol_uid')" >/dev/null
     if [ -n "$bob_mode_before" ]; then
         sql "UPDATE ritrovo_notify_preference SET mode = '$bob_mode_before' WHERE user_id = '$bob_uid'" >/dev/null
     else
@@ -2696,7 +2714,7 @@ sql "DELETE FROM plugin_queue WHERE plugin_name = 'ritrovo_notify' AND payload->
 # Mailpit's answer is read, never assumed: a delete that did not answer 200,
 # or a count that is not a number (Mailpit down, an error page), fails here.
 mail_deleted="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -G "$MAILPIT/api/v1/search" --data-urlencode "query=\"$RUN_TAG\"")"
-notify_left="$(sql "select (select count(*) from user_subscriptions where item_id = '${NOTIFY_CONF:-$NO_ID}' and user_id in ('${alice_uid:-$NO_ID}','${bob_uid:-$NO_ID}','${carol_uid:-$NO_ID}')) + (select count(*) from pending_notifications where payload->>'comment_id' = '${notice_comment:-$NO_ID}') + (select count(*) from pending_notifications where payload->>'verify_demo_held' = '$RUN_TAG') + (select count(*) from plugin_queue where plugin_name = 'ritrovo_notify' and payload->>'comment_id' = '${notice_comment:-$NO_ID}')")"
+notify_left="$(sql "select (select count(*) from ritrovo_notify_subscription where item_id = '${NOTIFY_CONF:-$NO_ID}' and user_id in ('${alice_uid:-$NO_ID}','${bob_uid:-$NO_ID}','${carol_uid:-$NO_ID}')) + (select count(*) from pending_notifications where payload->>'comment_id' = '${notice_comment:-$NO_ID}') + (select count(*) from pending_notifications where payload->>'verify_demo_held' = '$RUN_TAG') + (select count(*) from plugin_queue where plugin_name = 'ritrovo_notify' and payload->>'comment_id' = '${notice_comment:-$NO_ID}')")"
 bob_mode_after="$(sql "SELECT mode FROM ritrovo_notify_preference WHERE user_id = '${bob_uid:-$NO_ID}'")"
 bob_marked_today_after="$(sql "SELECT COUNT(*) FROM ritrovo_notify_digest_sent WHERE user_id = '${bob_uid:-$NO_ID}' AND day = (now() AT TIME ZONE 'UTC')::date")"
 mail_left="$(mailpit_count "\"$RUN_TAG\"")"

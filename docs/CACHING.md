@@ -75,8 +75,8 @@ when they write. Edit a Live conference's title as `admin` and reload its page:
 the new title is there on the first request.
 
 **So is an importer update, since Trovato `1dc0467` (A12c).** `ritrovo_importer`
-updates conferences with raw SQL through `host::execute_raw`, and so do
-`ritrovo_forms`' submission form and `ritrovo_importer`'s search text and tiles. That host call now bumps the cache
+updates conferences with raw SQL through `host::execute_raw`, its search text
+included. That host call now bumps the cache
 generation of every cache holding rows of a table the statement names
 (`crates/kernel/src/host/db.rs:306`; `item` is the item cache,
 `crates/kernel/src/cache/generation.rs`), and every server, the one that ran the

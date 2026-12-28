@@ -122,7 +122,7 @@ fn filled(text: &str) -> String {
 /// Whether a string is a statement: it begins as one, and is not a sentence that
 /// happens to ("Select a topic"), which no parser takes for SQL.
 fn is_statement(text: &str) -> bool {
-    let first = text.trim_start().split_whitespace().next().unwrap_or("");
+    let first = text.split_whitespace().next().unwrap_or("");
     let verbs = ["SELECT", "INSERT", "UPDATE", "DELETE", "WITH"];
     verbs.contains(&first)
         || verbs.contains(&first.to_ascii_uppercase().as_str())

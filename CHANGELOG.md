@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Pin Trovato `main` `d20723d6` (image `nightly-d20723d`) ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- **behavior change** Trovato closed its tables to plugins and made comments items: back up the database, stop the site for the upgrade, and import `demo/config` again ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- **behavior change** The authenticated, editor and publisher roles hold `create {type} content` for `blog`, `conference`, `landing_page`, `page` and `speaker` in place of `create content` ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- **behavior change** `ritrovo_notify` keeps subscriptions in its own `ritrovo_notify_subscription`; migration 003 copies them from the kernel's `user_subscriptions` ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- **behavior change** A submission is saved through the kernel's item service, with a revision and the other plugins' item taps, and moves to Incoming a moment later ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- **behavior change** An assistant conversation about a conference opened before the upgrade needs "Start over", and a change it proposed before then must be asked for again ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- **behavior change** The four sidebar data tiles are `gather_query` tiles over `ritrovo.sidebar_tiles`; `ritrovo_importer` writes its own `ritrovo_importer_tile` and no longer the kernel's `tile`; the bootstrap drops the old four first, since a configuration import keeps a tile's type ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- Every plugin reads content through `query` and `item-api`; `ritrovo_cfp` and `ritrovo_translate` give up `raw_sql`, and only `ritrovo_importer` still names kernel tables, the three the kernel opens to it ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- Recent Comments leaves out a reply under a comment that is not published ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- An import batch in which the database refuses a save is retried and shown as failed, where that conference was skipped ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- An import finds the conferences it already has whatever their number; past about 256 KB it found none and tried to insert each again ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- A guard test fails when a manifest or a statement names a table the kernel closed to that plugin ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+- `serve-demo.sh` and `verify-demo.sh` fail when the kernel did not load a Ritrovo plugin ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
+
 - Pin Trovato `main` `c7fff878` (image `nightly-c7fff87`) ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - **behavior change** The editorial screen is removed; "Editorial queue" opens the kernel's content list filtered to Incoming, whose "Move selected to stage" does its job; `/admin/content/ritrovo-access/editorial` is 404 ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))
 - The demo seed moves conferences through the kernel's item service, each with a revision, and a seed that fails part way is finished by the next cron call ([#48](https://github.com/jeremyandrews/ritrovo/pull/48))

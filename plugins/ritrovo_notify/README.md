@@ -99,10 +99,8 @@ at most 200 digests; the rest go on the next run.
 
 ## Where things are stored
 
-- Subscriptions: the kernel's own `user_subscriptions`, which nothing in the
-  kernel calls; a subscription the kernel's `Subscription` model can read is
-  worth more than a private one. Declared in `db_tables` with `item` and
-  `comment`, which this plugin reads.
+- Subscriptions: `ritrovo_notify_subscription` (migration 003, which copies what the
+  kernel's `user_subscriptions` held). The kernel closed its own table to plugins.
 - `pending_notifications` (migration 001): notices stored for a digest.
 - `ritrovo_notify_preference` (migration 002): `each` or `daily`; no row is
   `each`.

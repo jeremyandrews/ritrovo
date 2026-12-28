@@ -287,9 +287,22 @@ wait "$perm_pid" 2>/dev/null || true
 #
 # --dry-run first because that validation is the expensive half and runs either
 # way: a preflight costs a second and names every offending file.
+#
+# Between the two, the four sidebar tiles are dropped so the import writes them
+# anew. An import never changes the type of a tile that exists (FRICTION.md,
+# G-CONFIG-IMPORT-KEEPS-A-TILE-S-TYPE), and a database made before these four
+# became `gather_query` tiles still holds them as `custom_html`, which would
+# render them empty. A tile that is not there is no error, so a new site passes
+# through this unchanged.
 
 say "importing Ritrovo's config set from $RITROVO_CONFIG_DIR"
 ./trovato config import "$RITROVO_CONFIG_DIR" --dry-run
+stale_tiles="$(mktemp)"
+for n in 1 2 3 7; do
+    printf '{"type":"delete","kind":"tile","id":"0193a5a0-0003-7000-8000-00000000000%s"}\n' "$n"
+done >"$stale_tiles"
+./trovato import "$stale_tiles"
+rm -f "$stale_tiles"
 ./trovato config import "$RITROVO_CONFIG_DIR"
 
 # ── 3b. The demo accounts' roles, which the import just created ─────────────

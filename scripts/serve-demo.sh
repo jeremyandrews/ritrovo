@@ -100,6 +100,16 @@ until curl -fsS "$BASE/health" >/dev/null 2>&1; do
 done
 echo "    up"
 
+# A plugin the kernel refuses to load does not stop the site: it comes up without
+# it, and says so in its log. A demo without one of its plugins is not the demo.
+missing="$(compose exec -T trovato ./trovato plugin list 2>/dev/null | grep '^ritrovo_.*(not on disk)' || true)"
+if [ -n "$missing" ]; then
+    echo "error: the kernel did not load every Ritrovo plugin:" >&2
+    printf '%s\n' "$missing" >&2
+    compose logs trovato 2>&1 | grep -i "plugin 'ritrovo_\|failed to load plugin" | tail -10 >&2 || true
+    exit 1
+fi
+
 if [ "$WAIT" = "1" ]; then
     # ritrovo_importer's tap_install, run by the bootstrap, fetches every confs.tech topic/year file from
     # 2015 to now and queues a batch each; the cron service drains them. This is
@@ -186,7 +196,7 @@ if [ "$WAIT" = "1" ]; then
     deadline=$((SECONDS + INDEX_TIMEOUT))
     asked_at=-1000
     while true; do
-        live="$(psql_demo "select count(*) from item where status = 1 and stage_id = '0193a5a0-0000-7000-8000-000000000001'")"
+        live="$(psql_demo "select count(*) from item where status = 1 and kind = 0 and stage_id = '0193a5a0-0000-7000-8000-000000000001'")"
         pages="$(curl -fsS "$BASE/static/pagefind/pagefind-entry.json" 2>/dev/null \
             | grep -o '"page_count":[0-9]*' | cut -d: -f2 | awk '{ n += $1 } END { print n + 0 }')"
         pending="$(psql_demo "select rebuild_requested from pagefind_index_status where id = 1")"
