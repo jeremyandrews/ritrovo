@@ -577,8 +577,6 @@ pub async fn register_declared_permissions(pool: &PgPool) {
                 {"name": "view incoming conferences", "description": "View incoming (unreviewed) conferences"},
                 {"name": "view curated conferences", "description": "View curated (reviewed) conferences"},
                 {"name": "edit conferences", "description": "Edit conference content"},
-                {"name": "post comments", "description": "Post comments on conferences"},
-                {"name": "edit own comments", "description": "Edit own comments"},
             ])
             .to_string(),
         ),
@@ -586,6 +584,8 @@ pub async fn register_declared_permissions(pool: &PgPool) {
             "trovato_comments".to_string(),
             serde_json::json!([
                 {"name": "administer comments", "description": "Administer comments"},
+                {"name": "post comments", "description": "Post comments"},
+                {"name": "edit own comments", "description": "Edit own comments"},
             ])
             .to_string(),
         ),
@@ -633,7 +633,7 @@ pub async fn register_declared_permissions(pool: &PgPool) {
 /// The id of a `topics` term, by the label `demo/config` gives it.
 pub async fn topic_term(pool: &PgPool, label: &str) -> String {
     sqlx::query_scalar(
-        "SELECT id::text FROM category_tag WHERE category_id = 'topics' AND label = $1",
+        "SELECT id::text FROM category_tag_rows WHERE category_id = 'topics' AND label = $1",
     )
     .bind(label)
     .fetch_one(pool)

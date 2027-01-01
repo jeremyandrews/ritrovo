@@ -27,11 +27,12 @@
 # here. `FRICTION.md`, `G-PERM-TAP-NOT-DISPATCHED`, marked fixed at 0.103.0.
 #
 # WHAT THAT COSTS, STATED PLAINLY. The dependency did not vanish, it moved:
-# these two names validate because `ritrovo_access` declares them through
-# `tap_perm` and was enabled when the server last booted. So this set is no
+# these two names validate because the kernel's `trovato_comments` declares them
+# through `tap_perm` and was enabled when the server last booted (`ritrovo_access`
+# declared them too until the kernel gave each permission one owner). So this set is no
 # longer importable into a database where no plugin declaring them has ever
-# run. The demo satisfies that (`scripts/demo-bootstrap.sh` boots once with the
-# plugins enabled before it imports), and the host-in-the-loop suites satisfy it
+# run. The demo satisfies that (`scripts/demo-bootstrap.sh` enables it and boots once
+# before it imports), and the host-in-the-loop suites satisfy it
 # through `tests/host/mod.rs::register_declared_permissions`, which performs the
 # same registration the kernel's boot performs. A site that wants this set
 # without comments should drop these two lines.
