@@ -181,13 +181,13 @@ from there into every file that repeats it:
 | | |
 |---|---|
 | source | Trovato `main`, no release tag |
-| `rev` | `d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3` |
-| image | `ghcr.io/jeremyandrews/trovato:nightly-d20723d` |
+| `rev` | `db9d1ef6032f69731776edae4b46c2a961fe1251` |
+| image | `ghcr.io/jeremyandrews/trovato:nightly-db9d1ef` |
 | Trovato version | 0.108.0 (the workspace version at that commit) |
 | `KERNEL_API_VERSION` | (0, 108) |
 
 A nightly pin. The `rev` is a commit on Trovato's `main`, and the
-`ghcr.io/jeremyandrews/trovato:nightly-d20723d` image is the multi-arch nightly whose build
+`ghcr.io/jeremyandrews/trovato:nightly-db9d1ef` image is the multi-arch nightly whose build
 provenance names that commit, so the SDK the plugins compile against and the
 kernel the demo runs are the same code. The plugin manifests declare
 `api_version = "0.108"` to match.

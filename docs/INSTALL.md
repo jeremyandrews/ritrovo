@@ -21,7 +21,7 @@ image rather than a release, because no release carried what Ritrovo needed
 (`kernel-release.toml`):
 
 <!-- kernel-release:begin image -->
-    ghcr.io/jeremyandrews/trovato:nightly-d20723d
+    ghcr.io/jeremyandrews/trovato:nightly-db9d1ef
 <!-- kernel-release:end image -->
 
 It then completes the installer over HTTP, imports the tutorial config set,
@@ -83,7 +83,7 @@ just has fewer conferences in it than it will have. `serve-demo.sh` waits for th
 <!-- kernel-release:begin api -->
 Each plugin declares `api_version = "0.108"` in its `.info.toml`, matching the
 `KERNEL_API_VERSION` of (0, 108) at the commit the SDK is pinned to,
-`d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3` (Trovato 0.108.0).
+`db9d1ef6032f69731776edae4b46c2a961fe1251` (Trovato 0.108.0).
 <!-- kernel-release:end api -->
 
 That value lives in the manifest, not the compiled `.wasm`, and the kernel reads
