@@ -1,6 +1,6 @@
 //! The topic tree, as the kernel gives it to a plugin.
 //!
-//! The kernel's tag tables are closed to plugins (Trovato `e1ee4726`). `query`
+//! The kernel's tags are items, and its tables are closed to plugins. `query`
 //! reads the terms of one category through the built in `category_term` record
 //! type, and may join `category_tag_hierarchy`, so a term's parents come with
 //! it. `ritrovo_forms` compiles this same file in by path: the plugins share no
@@ -18,7 +18,9 @@ const PAGE: u32 = 100;
 const MOST_PAGES: u32 = 50;
 
 /// Every edge of the tree, one row for each parent a term has and one with a
-/// null `parent_id` for a term with none: `{"id", "title", "parent_id"}`.
+/// null `parent_id` for a term with none: `{"id", "title", "slug", "weight",
+/// "parent_id"}`, in the order the vocabulary lists its terms: by weight, then
+/// title, then id.
 ///
 /// # Errors
 ///
@@ -32,6 +34,8 @@ pub fn edges() -> Result<Vec<serde_json::Value>, i32> {
         "fields": [
             {"field_name": "id"},
             {"field_name": "title"},
+            {"field_name": "slug"},
+            {"field_name": "weight"},
             {"field_name": "parent_id", "table_alias": "above", "label": "parent_id"},
         ],
         "relationships": [{
@@ -43,6 +47,8 @@ pub fn edges() -> Result<Vec<serde_json::Value>, i32> {
         }],
         "filters": [{"field": "category", "operator": "equals", "value": TOPICS}],
         "sorts": [
+            {"field": "weight", "direction": "asc"},
+            {"field": "title", "direction": "asc"},
             {"field": "id", "direction": "asc"},
             {"field": "parent_id", "table_alias": "above", "direction": "asc"},
         ],
