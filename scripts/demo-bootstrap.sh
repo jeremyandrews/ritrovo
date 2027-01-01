@@ -5,22 +5,28 @@
 # This is the entrypoint of the `trovato` service in docker-compose.demo.yml. It
 # is the whole of docs/INSTALL.md's walkthrough with the manual steps taken out,
 # and it is a script rather than a list of compose commands for one reason: the
-# steps are ORDERED, and two of the orderings are traps.
+# steps are ORDERED, and three of the orderings are traps.
 #
-#   1. The kernel migrates its own schema on startup, and `config import` writes
-#      into tables that migration creates. So the server has to come up once
-#      before any CLI step can run at all.
+#   1. The kernel migrates its own schema on startup, and `plugin enable` and
+#      `config import` write into tables that migration creates. So the server has
+#      to come up once before either. `plugin check` alone comes earlier: it reads
+#      the plugin directories and no table.
 #
-#   2. ritrovo_importer resolves the topic taxonomy ONCE, in tap_install, and
+#   2. The role files name permissions that plugins declare, and only a server that
+#      starts with those plugins enabled registers them. So trovato_comments,
+#      ritrovo_notify and ritrovo_access are enabled, and the server comes up a
+#      second time, before the import.
+#
+#   3. ritrovo_importer resolves the topic taxonomy ONCE, in tap_install, and
 #      tap_install runs inside its first `plugin enable`. Enable it before the
-#      taxonomy exists and it finds 0 of 23 terms and imports every conference
-#      untagged, recoverable only by uninstalling the plugin and enabling it
-#      again. So the config set is imported BEFORE the plugin is enabled, and
-#      nothing is enabled while the final server is up.
+#      taxonomy exists and it finds 0 of 22 terms, and there is no conference type
+#      for what it fetches. So the config set is imported BEFORE that plugin is
+#      enabled, and nothing is enabled while the final server is up.
 #
-# Hence: serve (briefly) -> install -> stop -> import -> enable -> serve. The
-# last step is an exec, so the kernel is PID 1 for the life of the container and
-# `docker compose stop` reaches it.
+# Hence: check -> serve (briefly) -> install -> stop -> enable the three -> serve
+# (briefly) -> stop -> import -> enable the rest -> serve. The last step is an
+# exec, so the kernel is PID 1 for the life of the container and `docker compose
+# stop` reaches it.
 #
 # Every step is idempotent, so the script runs unconditionally on every start:
 # the installer forms redirect and do nothing once the site is installed, config

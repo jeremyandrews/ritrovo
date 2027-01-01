@@ -85,8 +85,9 @@ names kernel tables, the three the kernel opens to it. Rows the move changed car
 `db9d1ef6032f69731776edae4b46c2a961fe1251` (workspace 0.108.0), image
 `ghcr.io/jeremyandrews/trovato:nightly-db9d1ef`. Tags, tiles, translations, menu links
 and profiles are items now, a permission belongs to the plugin that first declared it,
-and a plugin that shares a kernel plugin's name loads only when `PLUGIN_OVERRIDES` names
-it. `ritrovo_importer` reads topics through `query` and keeps one read of the kernel's
+and a plugin named `ritrovo_importer` or `trovato_...` loads from any but the first
+directory of `PLUGINS_DIR` only when `PLUGIN_OVERRIDES` names it. `ritrovo_importer`
+reads topics through `query` and keeps one read of the kernel's
 `category_tag`, for the topic names search uses; `ritrovo_access` no longer declares the
 two comment permissions, which are `trovato_comments`'s. The demo was also upgraded in
 place from `d20723d6`, with every row kept. No row changed state.

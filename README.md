@@ -40,7 +40,7 @@ What it stands up, in order, because the order is the interesting part:
 | Postgres 16, Redis 7 | the kernel's two dependencies |
 | Mailpit | the demo's mail catcher: every message the site sends lands here and nowhere else (see "Mail on the demo" below) |
 | the six Ritrovo plugins | compiled to WebAssembly in a throwaway `rust:1-bookworm` container, staged into an overlay volume |
-| `ghcr.io/jeremyandrews/trovato` | the kernel image at the pinned revision (a release tag, or since A11 a `nightly-<sha>` image), unmodified, with the overlay appended to its three search paths, and `PLUGIN_OVERRIDES` naming the two plugins that share a kernel plugin's name |
+| `ghcr.io/jeremyandrews/trovato` | the kernel image at the pinned revision (a release tag, or since A11 a `nightly-<sha>` image), unmodified, with the overlay appended to its three search paths, and `PLUGIN_OVERRIDES` naming the two plugins whose names the kernel keeps for its own directory |
 | the installer | completed over HTTP, so nobody has to fill in a form |
 | the tutorial config set | imported **before** the plugins are enabled, which is the trap: `ritrovo_importer` resolves the topic taxonomy once, in `tap_install` |
 | the six plugins | enabled, then a restart, which is when `tap_install` fires and the conference import begins |
