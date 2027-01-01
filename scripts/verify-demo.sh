@@ -280,7 +280,7 @@ fi
 # ritrovo_importer writes (field_topic_names), because the tag uuids in
 # field_topics are not words (G-SEARCH-CANNOT-INDEX-CATEGORY-LABELS). Codemotion
 # Roma 2026 is seeded in Roma under Web Platform, so all three are fixed.
-weighted="$(sql "select search_vector @@ to_tsquery('english', 'codemotion:A & roma:C & platform:C') from item where title = '$INDEX_MARKER'")"
+weighted="$(sql "select search_vector @@ to_tsquery('english', 'codemotion:A & roma:C & platform:C') from item where type = 'conference' and title = '$INDEX_MARKER'")"
 if [ -z "$weighted" ]; then
     note "skipped the weight check: needs the $COMPOSE_FILE stack"
 elif [ "$weighted" = "t" ]; then
@@ -599,7 +599,7 @@ top_n="${cloud_top##* }"
 if [ -z "$cloud_want" ]; then
     note "skipped the topic cloud comparison: no database access"
 elif [ "$cloud_have" = "$cloud_want" ] && [ "$cloud_want" -gt 0 ] \
-    && printf '%s' "$cloud" | grep -q "href=\"/topics/$top_slug\"[^>]*>[^<]*<span class=\"topic-cloud__count\">$top_n</span>"; then
+    && grep -q "href=\"/topics/$top_slug\"[^>]*>[^<]*<span class=\"topic-cloud__count\">$top_n</span>" <<<"$cloud"; then
     ok "front page: the topic cloud has $cloud_have topics with counts; the busiest, $top_slug, shows $top_n"
 else
     bad "front page: the topic cloud has $cloud_have topics, Postgres $cloud_want (busiest $top_slug at $top_n)"
@@ -676,7 +676,7 @@ if [ "$kotlin_trail" = "languages jvm kotlin " ]; then
 else
     bad "/topics/kotlin breadcrumb is '$kotlin_trail', want 'languages jvm kotlin'"
 fi
-if curl -s "$BASE/topics/kotlin" | grep -q '<nav class="breadcrumb" '; then
+if grep -q '<nav class="breadcrumb" ' <<<"$(curl -s "$BASE/topics/kotlin")"; then
     bad "/topics/kotlin also renders the kernel's breadcrumb"
 fi
 deep_conf="$(sql "select i.id from item i join category_tag_hierarchy h1 on h1.tag_id::text = i.fields->'field_topics'->>0 join category_tag_hierarchy h2 on h2.tag_id = h1.parent_id where h2.parent_id is not null and i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' order by i.title limit 1")"
@@ -1202,14 +1202,14 @@ for stage_pair in incoming:0193a5a0-0000-7000-8000-000000000002 curated:0193a5a0
     fi
     hidden_title="$(sql_text "select title from item where id='$hidden_id'")"
     server_hits="$(curl -s -G "$BASE/api/v1/search" --data-urlencode "q=$hidden_title")"
-    if printf '%s' "$server_hits" | grep -q "$hidden_id"; then
+    if grep -q "$hidden_id" <<<"$server_hits"; then
         bad "anonymous server search returns the $stage_name conference \"$hidden_title\""
     else
         ok "anonymous server search does not return the $stage_name conference \"$hidden_title\""
     fi
     if command -v node >/dev/null 2>&1; then
         pf_hits="$(node "$ROOT/scripts/pagefind-query.mjs" "$BASE" "$hidden_title" 2>&1)"
-        if printf '%s' "$pf_hits" | grep -q "$hidden_id"; then
+        if grep -q "$hidden_id" <<<"$pf_hits"; then
             bad "the Pagefind index returns the $stage_name conference \"$hidden_title\""
         else
             ok "the Pagefind index does not return the $stage_name conference \"$hidden_title\""
@@ -1366,7 +1366,7 @@ else
 fi
 
 step1_page="$(curl -s -b "$viewer_jar" "$BASE$SUBMIT_PATH")"
-if printf '%s' "$step1_page" | grep -q "Step 1 of 3"; then
+if grep -q "Step 1 of 3" <<<"$step1_page"; then
     ok "$SUBMIT_PATH serves step 1 to a signed-in member"
 else
     bad "$SUBMIT_PATH did not serve step 1 to a signed-in member"
@@ -1384,7 +1384,7 @@ step2_page="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data 'start_date=2029-06-01' --data 'end_date=2029-06-03' \
     --data-urlencode 'city=Torino' --data-urlencode 'country=Italy')"
 draft="$(draft_from "$step2_page")"
-if printf '%s' "$step2_page" | grep -q "Step 2 of 3" && [ -n "$draft" ]; then
+if grep -q "Step 2 of 3" <<<"$step2_page" && [ -n "$draft" ]; then
     ok "step 1 validates and advances, with its state on the server"
 else
     bad "step 1 did not advance to step 2"
@@ -1398,8 +1398,8 @@ review_page="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data 'cfp_end_date=2029-04-01' \
     --data "topic=$(sql "select id from category_tag_rows where category_id='topics' and label='Rust'")" \
     --data-urlencode 'description=Submitted by <b id="verify-escape">verify-demo.sh</b>.')"
-if printf '%s' "$review_page" | grep -q "Step 3 of 3" \
-    && printf '%s' "$review_page" | grep -q "$SUBMITTED_NAME"; then
+if grep -q "Step 3 of 3" <<<"$review_page" \
+    && grep -q "$SUBMITTED_NAME" <<<"$review_page"; then
     ok "step 2 validates and the review shows the answers back"
 else
     bad "step 2 did not reach a review carrying the answers"
@@ -1408,7 +1408,7 @@ fi
 done_page="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data-urlencode "_token=$(token_from "$review_page")" \
     --data 'step=3' --data-urlencode "draft=$draft")"
-if printf '%s' "$done_page" | grep -q "not on the site yet"; then
+if grep -q "not on the site yet" <<<"$done_page"; then
     ok "step 3 confirms, and says the submission is awaiting moderation"
 else
     bad "step 3 did not confirm the submission"
@@ -1448,9 +1448,9 @@ fi
 # live (FRICTION.md, G-RENDER-BLOCKS-PASSES-STRINGS-UNSANITIZED, fixed).
 submitted_id="$(sql "select id from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
 submitted_page="$(curl -s -b "$editor_jar" "$BASE/item/$submitted_id")"
-if printf '%s' "$submitted_page" | grep -q '<b id="verify-escape">'; then
+if grep -q '<b id="verify-escape">' <<<"$submitted_page"; then
     bad "the submitted description's markup rendered raw on /item/$submitted_id for an editor"
-elif printf '%s' "$submitted_page" | grep -q '&lt;b id=&quot;verify-escape&quot;&gt;\|&lt;b id=&#34;verify-escape&#34;&gt;\|&lt;b id="verify-escape"&gt;'; then
+elif grep -q '&lt;b id=&quot;verify-escape&quot;&gt;\|&lt;b id=&#34;verify-escape&#34;&gt;\|&lt;b id="verify-escape"&gt;' <<<"$submitted_page"; then
     ok "the submitted description renders as escaped text for an editor"
 else
     bad "the submitted description is not on /item/$submitted_id for an editor"
@@ -1497,7 +1497,7 @@ refused="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data-urlencode "_token=$(token_from "$bad_step2")" \
     --data 'step=2' --data-urlencode "draft=$bad_draft" \
     --data 'has_cfp=1' --data 'cfp_end_date=2029-06-04')"
-if printf '%s' "$refused" | grep -q "cannot close after"; then
+if grep -q "cannot close after" <<<"$refused"; then
     ok "a CFP closing after the conference ends is refused on step 2"
 else
     bad "a CFP closing after the conference ends was accepted"
@@ -1522,9 +1522,9 @@ head_ "comments"
 # routes but configures no TEMPLATES_DIR, so the rendered thread — the form, the
 # depth class, the login prompt — can only be checked here.
 #
-# What this really checks is `demo/config`: `post comments` belongs to
-# `ritrovo_access` and is granted to the authenticated role, which is a thing no
-# role could hold before Trovato 0.103.0 dispatched `tap_perm`.
+# What this really checks is `demo/config`: `post comments` belongs to the
+# kernel's `trovato_comments` and is granted to the authenticated role, which is a
+# thing no role could hold before Trovato 0.103.0 dispatched `tap_perm`.
 COMMENT_CONF="$(sql "SELECT id FROM item WHERE type = 'conference' AND status = 1 ORDER BY created LIMIT 1")"
 
 if [ -z "$COMMENT_CONF" ]; then
@@ -2022,9 +2022,9 @@ it_listing="$(curl -s "$BASE/it/conferenze")"
 listed_tr="$(sql_text "select t.item_id || '|' || left(t.fields->'field_description'->0->'data'->>'text', 40) || '|' || left(i.fields->'field_description'->0->'data'->>'text', 40) from item_translation t join item i on i.id = t.item_id where t.language = 'it' and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD') order by i.fields->>'field_start_date' limit 1")"
 if [ -n "$listed_tr" ]; then
     lt_id="${listed_tr%%|*}"; lt_rest="${listed_tr#*|}"; lt_it="${lt_rest%%|*}"; lt_en="${lt_rest#*|}"
-    if printf '%s' "$it_listing" | grep -qF "$lt_it"; then
+    if grep -qF "$lt_it" <<<"$it_listing"; then
         ok "/it/conferenze shows the Italian description of $lt_id"
-    elif printf '%s' "$it_listing" | grep -qF "$lt_en"; then
+    elif grep -qF "$lt_en" <<<"$it_listing"; then
         bad "/it/conferenze shows the ORIGINAL description of translated $lt_id"
     else
         note "translated $lt_id is not on the first page of /it/conferenze"
@@ -2055,7 +2055,7 @@ queue_page="$(curl -s -b "$editor_jar" "$BASE$QUEUE_PATH")"
 # G-THEMED-PLUGIN-PAGE-UNDER-ADMIN-RENDERS-UNWRAPPED, fixed).
 # The admin shell's content region is `admin-main` since Trovato 10c407d (B199);
 # it was `admin-content`.
-if printf '%s' "$queue_page" | grep -q 'class="admin-main"'; then
+if grep -q 'class="admin-main"' <<<"$queue_page"; then
     ok "the queue renders inside the admin layout"
 else
     bad "the queue was served without the admin layout"
@@ -2197,7 +2197,7 @@ hidden_id="$(sql "select id from item where type='conference' and stage_id='$INC
 if [ -z "$hidden_id" ]; then
     bad "no upcoming Incoming conference to prove the API withholds"
 else
-    if printf '%s' "$api_all" | grep -q "$hidden_id"; then
+    if grep -q "$hidden_id" <<<"$api_all"; then
         bad "Incoming conference $hidden_id is on /api/v1/conferences for an anonymous caller"
     else
         ok "an upcoming Incoming conference ($hidden_id) is absent from every page"
@@ -2205,7 +2205,7 @@ else
     # A stage the caller may not read (`use stages`) is answered from Live, not
     # refused: the same conferences as no stage at all, and never the hidden one.
     staged="$(curl -s "$BASE/api/v1/conferences?stage=$INCOMING_STAGE")"
-    if [ "$(total_of "$staged")" = "$api_total" ] && ! printf '%s' "$staged" | grep -q "$hidden_id"; then
+    if [ "$(total_of "$staged")" = "$api_total" ] && ! grep -q "$hidden_id" <<<"$staged"; then
         ok "asking for the Incoming stage anonymously is answered from Live ($api_total)"
     else
         bad "?stage=Incoming answered $(total_of "$staged") conference(s) to an anonymous caller, want Live's $api_total without $hidden_id"
@@ -2224,7 +2224,7 @@ page_two="$(curl -s "$BASE/api/v1/conferences?page=2")"
 if [ "$(pages_of "$api_list")" -ge 2 ] 2>/dev/null; then
     first_one="$(printf '%s' "$api_list" | grep -o '"id":"[0-9a-f-]*"' | head -n 1)"
     first_two="$(printf '%s' "$page_two" | grep -o '"id":"[0-9a-f-]*"' | head -n 1)"
-    if printf '%s' "$page_two" | grep -q '"page":2' && [ -n "$first_two" ] && [ "$first_one" != "$first_two" ]; then
+    if grep -q '"page":2' <<<"$page_two" && [ -n "$first_two" ] && [ "$first_one" != "$first_two" ]; then
         ok "it pages: page 2 says so and holds other conferences than page 1"
     else
         bad "?page=2 did not return page 2"
@@ -2279,7 +2279,7 @@ fi
 topics_answer="$(tool_as "$viewer_jar" "$TOPICS_TOOL" '{}')"
 topic_tags="$(sql "select count(*) from category_tag_rows where category_id='topics'")"
 topic_ids="$(printf '%s' "$topics_answer" | grep -o '"id":"[0-9a-f-]*"' | sort -u | wc -l | tr -d ' ')"
-if [ "$(total_of "$topics_answer")" = "$topic_tags" ] && [ "$topic_ids" = "$topic_tags" ] && printf '%s' "$topics_answer" | grep -q '"children":\[{'; then
+if [ "$(total_of "$topics_answer")" = "$topic_tags" ] && [ "$topic_ids" = "$topic_tags" ] && grep -q '"children":\[{' <<<"$topics_answer"; then
     ok "$TOPICS_TOOL returns all $topic_tags topics as a tree"
 else
     bad "$TOPICS_TOOL did not return the $topic_tags topics nested: $(printf '%s' "$topics_answer" | head -c 160)"
@@ -2318,7 +2318,7 @@ fi
 # Search is the kernel's, Live only. A seeded Live conference is found; an
 # Incoming conference's own title finds nothing of it.
 search_live="$(curl -s -G "$BASE/api/v1/search" --data-urlencode 'q=Codemotion')"
-if printf '%s' "$search_live" | grep -q '"title":"Codemotion Roma 2026"'; then
+if grep -q '"title":"Codemotion Roma 2026"' <<<"$search_live"; then
     ok "/api/v1/search?q=Codemotion finds the Live seed conference"
 else
     bad "/api/v1/search?q=Codemotion did not find Codemotion Roma 2026: $(printf '%s' "$search_live" | head -c 120)"
@@ -2347,7 +2347,7 @@ fi
 if [ -n "$hidden_id" ]; then
     hidden_title="$(sql_text "select title from item where id='$hidden_id'")"
     search_hidden="$(curl -s -G "$BASE/api/v1/search" --data-urlencode "q=$hidden_title")"
-    if printf '%s' "$search_hidden" | grep -q "$hidden_id"; then
+    if grep -q "$hidden_id" <<<"$search_hidden"; then
         bad "/api/v1/search returns Incoming conference $hidden_id"
     else
         ok "/api/v1/search does not return the Incoming conference"
@@ -2482,7 +2482,7 @@ for env in RITROVO_ANTHROPIC_API_KEY RITROVO_OPENAI_API_KEY; do
     [ "$env" = RITROVO_ANTHROPIC_API_KEY ] && anthropic_key_state="$state"
     [ "$env" = RITROVO_OPENAI_API_KEY ] && openai_key_state="$state"
 done
-if printf '%s' "$providers_page" | grep -Eq 'sk-(ant-)?[A-Za-z0-9_-]{16,}'; then
+if grep -Eq 'sk-(ant-)?[A-Za-z0-9_-]{16,}' <<<"$providers_page"; then
     bad "the providers screen contains something shaped like a key"
 else
     ok "the providers screen contains nothing shaped like a key"
@@ -2538,7 +2538,7 @@ else
     bad "no item_embeddings table: the demo Postgres has no pgvector"
 fi
 similar_from="$(sql "select id from item where type='conference' and stage_id='0193a5a0-0000-7000-8000-000000000001' order by title limit 1")"
-if curl -s "$BASE/item/$similar_from" | grep -q 'href="/conferences/similar?q='; then
+if grep -q 'href="/conferences/similar?q=' <<<"$(curl -s "$BASE/item/$similar_from")"; then
     ok "a conference page links to its similar conferences"
 else
     bad "the conference page /item/$similar_from has no similar-conferences link"
@@ -2571,12 +2571,12 @@ fi
 # signed-in member, and no tile at all for an anonymous visitor. Its prompt and
 # retrieval settings are demo/config's, all eight fields (a partial value does
 # not load). Nothing here asks a question.
-if curl -s -b "$viewer_jar" "$BASE/item/$similar_from" | grep -q 'id="chat-widget-ask_ritrovo"'; then
+if grep -q 'id="chat-widget-ask_ritrovo"' <<<"$(curl -s -b "$viewer_jar" "$BASE/item/$similar_from")"; then
     ok "a member's conference page carries the Ask Ritrovo chat tile"
 else
     bad "viewer_carol's conference page has no Ask Ritrovo chat tile"
 fi
-if curl -s "$BASE/item/$similar_from" | grep -q 'chat-widget'; then
+if grep -q 'chat-widget' <<<"$(curl -s "$BASE/item/$similar_from")"; then
     bad "an anonymous visitor's conference page carries the chat tile"
 else
     ok "an anonymous visitor's conference page has no chat tile"
@@ -2595,7 +2595,7 @@ fi
 # it (Trovato d88536f, B156: the assistant used to write its own 303). Opening
 # the page asks no model anything.
 assistant_path="/ai/assistant/ritrovo_conference/$similar_from"
-if curl -s -b "$editor_jar" "$BASE/item/$similar_from" | grep -q "href=\"$assistant_path\""; then
+if grep -q "href=\"$assistant_path\"" <<<"$(curl -s -b "$editor_jar" "$BASE/item/$similar_from")"; then
     ok "editor_alice's conference page carries the assistant launcher"
 else
     bad "editor_alice's conference page has no launcher to $assistant_path"
@@ -2610,7 +2610,7 @@ else
     bad "the conference assistant: editor ${assistant_editor##* }, viewer $assistant_viewer, visitor $assistant_anon (want 200 / 403 / 401)"
 fi
 if [ "$(code_as_admin /admin/system/ai-assistant)" = "200" ] \
-    && curl -s -b "$JAR" "$BASE/admin/system/ai-assistant" | grep -q 'ritrovo_conference'; then
+    && grep -q 'ritrovo_conference' <<<"$(curl -s -b "$JAR" "$BASE/admin/system/ai-assistant")"; then
     ok "/admin/system/ai-assistant lists the ritrovo_conference scope"
 else
     bad "/admin/system/ai-assistant does not list the ritrovo_conference scope"
