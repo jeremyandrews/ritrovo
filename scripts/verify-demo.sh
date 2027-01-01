@@ -392,7 +392,7 @@ else
 fi
 speakers_total="$(sql "select count(*) from item where type='speaker'")"
 [ -n "$speakers_total" ] && note "speakers in the database: $speakers_total"
-topic_terms="$(sql "select count(*) from category_tag where category_id='topics'")"
+topic_terms="$(sql "select count(*) from category_tag_rows where category_id='topics'")"
 [ -n "$topic_terms" ] && note "topic terms: $topic_terms"
 # The tree is three levels deep and one term hangs off two parents.
 depth3="$(sql "select count(*) from category_tag_hierarchy h join category_tag_hierarchy g on g.tag_id = h.parent_id")"
@@ -591,8 +591,8 @@ check_list_tile cfps_closing_soon 5 "fields->>'field_cfp_end_date' ~ '^[0-9]{4}-
 check_list_tile conferences_this_month 5 "fields->>'field_start_date' >= to_char(date_trunc('month', current_date),'YYYY-MM-DD') and fields->>'field_start_date' < to_char(date_trunc('month', current_date) + interval '1 month','YYYY-MM-DD')" "fields->>'field_start_date'"
 
 cloud="$(tile_html topic_cloud "$front_page")"
-cloud_want="$(sql "select count(distinct t.value) from item i cross join lateral jsonb_array_elements_text(case when jsonb_typeof(i.fields->'field_topics')='array' then i.fields->'field_topics' else '[]'::jsonb end) t(value) join category_tag c on c.id::text=t.value and c.category_id='topics' where i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' and i.fields->>'field_start_date' >= to_char(current_date,'YYYY-MM-DD')")"
-cloud_top="$(sql_text "select c.slug || ' ' || count(distinct i.id) from item i cross join lateral jsonb_array_elements_text(case when jsonb_typeof(i.fields->'field_topics')='array' then i.fields->'field_topics' else '[]'::jsonb end) t(value) join category_tag c on c.id::text=t.value and c.category_id='topics' where i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' and i.fields->>'field_start_date' >= to_char(current_date,'YYYY-MM-DD') group by c.slug order by count(distinct i.id) desc, c.slug limit 1")"
+cloud_want="$(sql "select count(distinct t.value) from item i cross join lateral jsonb_array_elements_text(case when jsonb_typeof(i.fields->'field_topics')='array' then i.fields->'field_topics' else '[]'::jsonb end) t(value) join category_tag_rows c on c.id::text=t.value and c.category_id='topics' where i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' and i.fields->>'field_start_date' >= to_char(current_date,'YYYY-MM-DD')")"
+cloud_top="$(sql_text "select c.slug || ' ' || count(distinct i.id) from item i cross join lateral jsonb_array_elements_text(case when jsonb_typeof(i.fields->'field_topics')='array' then i.fields->'field_topics' else '[]'::jsonb end) t(value) join category_tag_rows c on c.id::text=t.value and c.category_id='topics' where i.type='conference' and i.status=1 and i.stage_id='$LIVE_STAGE' and i.fields->>'field_start_date' >= to_char(current_date,'YYYY-MM-DD') group by c.slug order by count(distinct i.id) desc, c.slug limit 1")"
 cloud_have="$(count_in 'class="topic-cloud__term' "$cloud")"
 top_slug="${cloud_top% *}"
 top_n="${cloud_top##* }"
@@ -931,7 +931,7 @@ sha_of() { shasum -a 256 | cut -d' ' -f1; }
 # whoever wrote it (the importer, the seeds, the submission form, an editor),
 # is an array of tags of that category, which is what the kernel's value check
 # demands of any new write.
-bad_topics="$(sql "select count(*) from item where type='conference' and fields ? 'field_topics' and (jsonb_typeof(fields->'field_topics') <> 'array' or exists (select 1 from jsonb_array_elements_text(fields->'field_topics') v where not exists (select 1 from category_tag t where t.category_id = 'topics' and t.id::text = v)))")"
+bad_topics="$(sql "select count(*) from item where type='conference' and fields ? 'field_topics' and (jsonb_typeof(fields->'field_topics') <> 'array' or exists (select 1 from jsonb_array_elements_text(fields->'field_topics') v where not exists (select 1 from category_tag_rows t where t.category_id = 'topics' and t.id::text = v)))")"
 if [ -z "$bad_topics" ]; then
     note "skipped the stored topic shape check: no database access"
 elif [ "$bad_topics" = "0" ]; then
@@ -943,7 +943,7 @@ fi
 # The pills come from the field: the kernel's referenced_tags, one per stored
 # tag, labelled as the tag is.
 files_page="$(curl -s "$BASE/item/$FILES_CONF")"
-want_labels="$(sql_text "select string_agg(t.label, '|' order by t.label) from item i cross join jsonb_array_elements_text(i.fields->'field_topics') v join category_tag t on t.id::text = v where i.id = '$FILES_CONF'")"
+want_labels="$(sql_text "select string_agg(t.label, '|' order by t.label) from item i cross join jsonb_array_elements_text(i.fields->'field_topics') v join category_tag_rows t on t.id::text = v where i.id = '$FILES_CONF'")"
 pills="$(printf '%s' "$files_page" | tr '\n' ' ' | grep -o '<ul class="topic-pills".*</ul>' | grep -o 'class="topic-pill" href="[^"]*">[^<]*' | sed 's/.*">//' | sort | paste -sd'|' -)"
 if [ -n "$want_labels" ] && [ "$pills" = "$want_labels" ]; then
     ok "DevSecOps Day Milano shows its topics as pills from the field: $pills (29.1)"
@@ -1153,7 +1153,7 @@ fi
 # never leaves the check with nothing to compare.
 live_upcoming="i.type='conference' and i.status = 1 and i.stage_id = '0193a5a0-0000-7000-8000-000000000001' and i.fields->>'field_start_date' >= to_char(now(), 'YYYY-MM-DD')"
 topic_id="$(sql "select v from item i cross join jsonb_array_elements_text(i.fields->'field_topics') v where $live_upcoming group by v order by count(*) desc, v limit 1")"
-topic_label="$(sql_text "select label from category_tag where category_id='topics' and id::text = '$topic_id'")"
+topic_label="$(sql_text "select label from category_tag_rows where category_id='topics' and id::text = '$topic_id'")"
 # Compared by item id, page one only: the gather's own order (start date, then
 # title) and page size (25), so a page of the right size holding the wrong
 # conferences fails, and so does more than one page's worth being shown.
@@ -1396,7 +1396,7 @@ review_page="$(curl -s -b "$viewer_jar" -X POST "$BASE$SUBMIT_PATH" \
     --data 'has_cfp=1' \
     --data-urlencode 'cfp_url=https://example.org/verify/cfp' \
     --data 'cfp_end_date=2029-04-01' \
-    --data "topic=$(sql "select id from category_tag where category_id='topics' and label='Rust'")" \
+    --data "topic=$(sql "select id from category_tag_rows where category_id='topics' and label='Rust'")" \
     --data-urlencode 'description=Submitted by <b id="verify-escape">verify-demo.sh</b>.')"
 if printf '%s' "$review_page" | grep -q "Step 3 of 3" \
     && printf '%s' "$review_page" | grep -q "$SUBMITTED_NAME"; then
@@ -1467,7 +1467,7 @@ if grep -q 'name="has_cfp" value="1"' <<<"$step2_page" \
 else
     bad "step 2 lacks the CFP switch, its conditional wrapper, the topics or form-states.js"
 fi
-submitted_shape="$(sql "select (fields->'field_has_cfp')::text || '/' || (fields->>'field_cfp_url') || '/' || (select string_agg(t.label, ',') from jsonb_array_elements_text(fields->'field_topics') v join category_tag t on t.id::text = v) from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
+submitted_shape="$(sql "select (fields->'field_has_cfp')::text || '/' || (fields->>'field_cfp_url') || '/' || (select string_agg(t.label, ',') from jsonb_array_elements_text(fields->'field_topics') v join category_tag_rows t on t.id::text = v) from item where type='conference' and title='$SUBMITTED_NAME' limit 1")"
 if [ "$submitted_shape" = "true/https://example.org/verify/cfp/Rust" ]; then
     ok "the submission stored its CFP switch, CFP and topic as the type declares them"
 else
@@ -2277,7 +2277,7 @@ else
 fi
 
 topics_answer="$(tool_as "$viewer_jar" "$TOPICS_TOOL" '{}')"
-topic_tags="$(sql "select count(*) from category_tag where category_id='topics'")"
+topic_tags="$(sql "select count(*) from category_tag_rows where category_id='topics'")"
 topic_ids="$(printf '%s' "$topics_answer" | grep -o '"id":"[0-9a-f-]*"' | sort -u | wc -l | tr -d ' ')"
 if [ "$(total_of "$topics_answer")" = "$topic_tags" ] && [ "$topic_ids" = "$topic_tags" ] && printf '%s' "$topics_answer" | grep -q '"children":\[{'; then
     ok "$TOPICS_TOOL returns all $topic_tags topics as a tree"

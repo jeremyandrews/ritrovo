@@ -1052,11 +1052,13 @@ fn a_cron_call_that_could_not_render_everything_does_not_say_it_did() {
         .execute(&pool)
         .await
         .unwrap();
+        // Each breaks one thing alone: only Recent Comments reads `thread`, and only
+        // the statement that writes the topic names sets `changed`.
         for (what, broken, mended) in [
             (
                 "a tile's query",
-                "ALTER TABLE category_tag RENAME COLUMN slug TO slug_away",
-                "ALTER TABLE category_tag RENAME COLUMN slug_away TO slug",
+                "ALTER TABLE item RENAME COLUMN thread TO thread_away",
+                "ALTER TABLE item RENAME COLUMN thread_away TO thread",
             ),
             (
                 "a tile's write",
@@ -1065,8 +1067,8 @@ fn a_cron_call_that_could_not_render_everything_does_not_say_it_did() {
             ),
             (
                 "the topic names",
-                "ALTER TABLE category_tag_hierarchy RENAME TO category_tag_hierarchy_away",
-                "ALTER TABLE category_tag_hierarchy_away RENAME TO category_tag_hierarchy",
+                "ALTER TABLE item RENAME COLUMN changed TO changed_away",
+                "ALTER TABLE item RENAME COLUMN changed_away TO changed",
             ),
         ] {
             sqlx::query(broken).execute(&pool).await.unwrap();
@@ -1507,11 +1509,12 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
             assert_eq!(refused.status, 401, "{tool} anonymous: {}", refused.body);
         }
 
-        let tags: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM category_tag WHERE category_id = 'topics'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let tags: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM category_tag_rows WHERE category_id = 'topics'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         for caller in [Caller::Session(cookies), Caller::Token(raw)] {
             let found = call_tool(
                 app,
@@ -1575,6 +1578,28 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
             assert_eq!(tree["total"], tags, "{tree}");
             let roots = tree["data"].as_array().unwrap();
             assert!(!roots.is_empty(), "{tree}");
+            // The vocabulary's own order, and each term as it is stored.
+            let listed: Vec<(String, String, i64)> = roots
+                .iter()
+                .map(|root| {
+                    (
+                        root["label"].as_str().unwrap().to_string(),
+                        root["slug"].as_str().unwrap().to_string(),
+                        root["weight"].as_i64().unwrap(),
+                    )
+                })
+                .collect();
+            let stored: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT t.label, t.slug, t.weight::bigint FROM category_tag_rows t \
+                  WHERE t.category_id = 'topics' AND NOT EXISTS ( \
+                    SELECT 1 FROM category_tag_hierarchy h \
+                     WHERE h.tag_id = t.id AND h.parent_id IS NOT NULL) \
+                  ORDER BY t.weight, t.label, t.id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(listed, stored);
             let nested = roots
                 .iter()
                 .any(|root| !root["children"].as_array().unwrap().is_empty());
