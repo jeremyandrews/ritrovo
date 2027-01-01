@@ -69,15 +69,6 @@ the import is minutes rather than seconds. The site is browsable throughout; it
 just has fewer conferences in it than it will have. `serve-demo.sh` waits for the
 `cron` service to report the queue drained before it runs its checks.
 
-### A harmless noise in the log
-
-* `no .info.toml file found, skipping dir=/app/plugins/ritrovo_importer`. The
-  released image creates that directory and puts nothing in it: Trovato's own
-  repository commits `plugins/ritrovo_importer/ritrovo_importer.wasm` but no
-  manifest, and its Dockerfile makes a directory per plugin source directory. An
-  entry with no manifest cannot be discovered, so the kernel skips it and finds
-  the real one later on the search path, in the Ritrovo overlay. Nothing to do.
-
 ## API version
 
 <!-- kernel-release:begin api -->
@@ -220,11 +211,11 @@ running site and prints what it found, including the conference counts, so it is
 worth running by hand after a manual install too.
 
 **Ordering matters.** `ritrovo_importer` resolves the topic taxonomy once, in
-`tap_install`. Enable it before importing the config and it finds 0 of 23 terms
+`tap_install`. Enable it before importing the config and it finds 0 of 22 terms
 and imports everything untagged. If that happens, the plugin says so in the log;
 recover with `UPDATE plugin_status SET tap_install_called = FALSE WHERE name =
 'ritrovo_importer';` and restart. On a correct run the log says
-`discover_taxonomy_uuids: 23/23 terms found`, which is the line to grep for.
+`discover_taxonomy_uuids: 22/22 terms found`, which is the line to grep for.
 
 **The Italian URLs need Ritrovo's own aliases.** Trovato's tutorial config set
 declares them with the language prefix included (`/it/conferenze`), but the
@@ -232,6 +223,23 @@ kernel's language middleware strips `/it/` before the alias lookup runs, so thos
 rows can never match and the paths 404. `demo/config/` carries the same three
 aliases stored prefix-free, which is what the middleware asks for; step 9 above
 imports them. The reasoning is in `demo/config/README.md`.
+
+### Upgrading a site that runs
+
+The pinned kernel turns tags, tiles, translations and menu links into items, which
+needs the site stopped and cannot be undone without a backup. Read the kernel's
+`UPGRADING.md` and `upgrading.d/` at the pinned commit first. Then:
+
+1. Stop every server of the site, and its cron caller.
+2. Back up the database: `pg_dump -Fc "$DATABASE_URL" > before-upgrade.dump`.
+3. Put the new kernel and the new overlay in place, export `PLUGIN_OVERRIDES` as
+   above, and run `trovato plugin check`. Go on only when it names no refused plugin.
+4. Start the kernel once. It migrates before it serves. Plugins are enabled already.
+5. Import the configuration set again, as in step 5 above, and restart.
+
+The two comment permissions pass from `ritrovo_access` to `trovato_comments` at the
+first start, and the roles keep them. `scripts/serve-demo.sh` without `--fresh` does
+steps 3 to 5 to a demo that exists.
 
 ## Templates and static assets
 

@@ -400,7 +400,7 @@ the box unticked is dropped rather than stored. A draft saved before the switch
 existed that already holds a CFP reads as ticked.
 
 Topics are a list of checkboxes, one per term in the topics vocabulary with its
-parent path ("Programming › Rust"), read from `category_tag` at request time. The
+parent path ("Programming › Rust"), read through the kernel's `query` at request time. The
 chosen ids are stored as the JSON array a `CategoryReference` field holds. A
 posted id that is not a topic is refused with "Choose topics from the list." on
 step 2, and again on confirm. Checkboxes rather than autocomplete because the
@@ -522,7 +522,7 @@ overrode none of it.
 
 **Ritrovo's part is one grant.** The kernel decides whether to render the form
 or the "Log in to post a comment" prompt by asking whether the viewer holds
-`post comments`. That permission belongs to a plugin, and until Trovato 0.103.0
+`post comments`. That permission belongs to the kernel's `trovato_comments`, and until Trovato 0.103.0
 dispatched `tap_perm` no role could hold a plugin's permission at all, so every
 signed-in member on this site was told to log in. `demo/config` now grants it,
 and `edit own comments` beside it, to the `authenticated` role.

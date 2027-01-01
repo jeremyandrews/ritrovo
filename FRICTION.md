@@ -1,9 +1,9 @@
 # Ritrovo: Friction Log
 
 Produced by running Ritrovo's six plugins on the kernel they ship against. Since
-A42 that is Trovato `main` at `rev c7fff878af2378bb3c6f1c6782096e67a6d3b3b9`
+A49 that is Trovato `main` at `rev db9d1ef6032f69731776edae4b46c2a961fe1251`
 (workspace version 0.108.0, `KERNEL_API_VERSION (0, 108)`, image
-`ghcr.io/jeremyandrews/trovato:nightly-c7fff87`), the same revision the workspace
+`ghcr.io/jeremyandrews/trovato:nightly-db9d1ef`), the same revision the workspace
 pins for `trovato-sdk` and the test-only `trovato-kernel`. The A18
 paragraph below and the entries it adds cite
 `a611404df9dfeeafe7370baf21d2d0feef0d1c85`. Entries
@@ -251,6 +251,12 @@ findings: `G-TOOL-CALL-HIDES-ITS-CONVERSATION` (Medium),
 `G-NO-HOST-CALL-LISTS-THE-SITE-S-LANGUAGES` (Low),
 `G-QUERY-FROM-CRON-READS-LIVE-ALONE` (Medium) and
 `G-CONFIG-IMPORT-KEEPS-A-TILE-S-TYPE` (Medium).
+
+**A49, 2027-01-01, Trovato `main` at `db9d1ef6`.** Tags, tiles, translations, menu links
+and profiles are items, and a plugin must own its name and its permissions. Ritrovo's
+plugins needed no exception wider than they had. Two new entries, at the end of the
+findings: `G-QUERY-READS-ONE-VOCABULARY-AT-A-TIME` (Low) and
+`G-CANONICAL-REDIRECT-SYNC-RACES` (Low).
 
 Every item is severity-tagged with `file:line` evidence at that revision and
 phrased as a concrete, decidable item for the kernel's own backlog. **NEW**
@@ -3647,6 +3653,32 @@ form lists topics as checkboxes, which need none.
 **Recommendation.** Give the text box a name and resolve a typed label on the
 server when the hidden input is empty (one exact match, else a field error), or
 render a `<select>` inside `<noscript>` for small targets such as a category.
+
+### G-QUERY-READS-ONE-VOCABULARY-AT-A-TIME: **[Low, NEW]** a plugin cannot ask what a tag of an unknown vocabulary is called
+
+A `query` of `category_term` must be bound to one category
+(`crates/kernel/src/gather/gather_service.rs`, `check_term_category_filter`). A tag's
+parent may be in another vocabulary, and nothing tells a plugin which one.
+
+**Impact for Ritrovo.** `ritrovo_importer` writes the names of a conference's topics
+and of everything above them for search (`plugins/ritrovo_importer/src/search_text.rs`).
+It reads the topic tree through `query`, and the names through the exception the
+kernel gives it for `category_tag`.
+
+**Recommendation.** Let a filter on the ids of the terms stand in for the category.
+
+### G-CANONICAL-REDIRECT-SYNC-RACES: **[Low, NEW]** two processes that start together log a false error for a redirect that is there
+
+`GatherService::sync_canonical_redirect` (`crates/kernel/src/gather/gather_service.rs`)
+adds a gather's redirect with `INSERT ... WHERE NOT EXISTS`. A server and a
+`trovato` command that load the gathers at the same moment both find no row, and the
+second fails on `uq_redirect_tenant_source_language` with the warning "failed to sync
+canonical redirect".
+
+**Impact for Ritrovo.** Noise in the log of the demo's first start. All six redirects
+are in the table.
+
+**Recommendation.** `ON CONFLICT DO NOTHING`.
 
 ## No-friction findings (surfaces that just worked)
 

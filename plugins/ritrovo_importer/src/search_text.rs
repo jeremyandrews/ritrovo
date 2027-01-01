@@ -34,7 +34,9 @@ use crate::topics;
 /// them is closed to plugins. The labels are read from `category_tag` all the same,
 /// which the kernel opens to this plugin and answers from the tag items: the edges
 /// hold the terms of `topics` alone, and a topic may have a parent in another
-/// vocabulary, whose label belongs in the text too.
+/// vocabulary, whose label belongs in the text too. `query` answers
+/// for one named vocabulary at a time, so it cannot say what such a parent is called
+/// (FRICTION.md, `G-QUERY-READS-ONE-VOCABULARY-AT-A-TIME`).
 const DENORMALIZE_TOPICS: &str = "\
 UPDATE item i \
    SET fields = CASE WHEN w.topic_names IS NULL THEN i.fields - 'field_topic_names' \

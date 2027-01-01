@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pin Trovato `main` `db9d1ef6` (image `nightly-db9d1ef`) ([#52](https://github.com/jeremyandrews/ritrovo/pull/52))
+- **behavior change** Trovato made tags, tiles, translations and menu links items: back up the database, stop the site for the upgrade, and import `demo/config` again ([#52](https://github.com/jeremyandrews/ritrovo/pull/52))
+- **behavior change** Trovato loads a plugin that shares a kernel plugin's name only when `PLUGIN_OVERRIDES` names it: set `PLUGIN_OVERRIDES=ritrovo_importer,trovato_semantic` wherever `PLUGINS_DIR` has Ritrovo's directory second ([#52](https://github.com/jeremyandrews/ritrovo/pull/52))
+- **behavior change** `post comments` and `edit own comments` belong to `trovato_comments`; `ritrovo_access` no longer declares them, and the roles keep them ([#52](https://github.com/jeremyandrews/ritrovo/pull/52))
+- `ritrovo_importer` reads topics through `query`; only the topic names for search still come from the kernel's `category_tag` ([#52](https://github.com/jeremyandrews/ritrovo/pull/52))
+- The demo's start runs `trovato plugin check` first and stops when a plugin would not load; `serve-demo.sh` stops at once when the kernel's container exits ([#52](https://github.com/jeremyandrews/ritrovo/pull/52))
+
 - Pin Trovato `main` `d20723d6` (image `nightly-d20723d`) ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
 - **behavior change** Trovato closed its tables to plugins and made comments items: back up the database, stop the site for the upgrade, and import `demo/config` again ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))
 - **behavior change** The authenticated, editor and publisher roles hold `create {type} content` for `blog`, `conference`, `landing_page`, `page` and `speaker` in place of `create content` ([#50](https://github.com/jeremyandrews/ritrovo/pull/50))

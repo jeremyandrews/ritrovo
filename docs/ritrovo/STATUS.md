@@ -81,6 +81,16 @@ write through host interfaces and tables of their own; `ritrovo_importer` alone 
 names kernel tables, the three the kernel opens to it. Rows the move changed carry
 **A47:** in their cell. No row got worse.
 
+**Superseded again, 2027-01-01 (A49).** The kernel pin moved to Trovato `main` at
+`db9d1ef6032f69731776edae4b46c2a961fe1251` (workspace 0.108.0), image
+`ghcr.io/jeremyandrews/trovato:nightly-db9d1ef`. Tags, tiles, translations, menu links
+and profiles are items now, a permission belongs to the plugin that first declared it,
+and a plugin that shares a kernel plugin's name loads only when `PLUGIN_OVERRIDES` names
+it. `ritrovo_importer` reads topics through `query` and keeps one read of the kernel's
+`category_tag`, for the topic names search uses; `ritrovo_access` no longer declares the
+two comment permissions, which are `trovato_comments`'s. The demo was also upgraded in
+place from `d20723d6`, with every row kept. No row changed state.
+
 **Brief:** `docs/ritrovo/overview.md`; `epic-01.md` to `epic-09.md`;
 `epic-production-ready.md`. Epics 10 to 19, their summary and the dependency graph
 describe kernel infrastructure and are out of scope.
