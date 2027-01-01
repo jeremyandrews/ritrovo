@@ -498,6 +498,9 @@ pub async fn import_demo_config(pool: &PgPool) {
             services(pool, disp, offline_client()),
         );
     }
+    // In the place of a boot with `trovato_comments` enabled, which every real import of
+    // the roles has first. It cannot be enabled here: the overlay has no module for it,
+    // and the kernel withholds every item's fields while an enabled plugin is missing.
     register_declared_permissions(pool).await;
 
     let storage = trovato_kernel::config_storage::DirectConfigStorage::new(pool.clone());

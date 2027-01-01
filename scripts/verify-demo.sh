@@ -857,14 +857,16 @@ else
 fi
 
 # The site's files, which an editor browses: the kernel's media library, linked from
-# the admin menu. A seeded image is in it, and nobody below an editor opens it.
+# the admin menu. A seeded image is in it, and nobody below an editor opens it. The
+# link is looked for in the menu alone: the page may name its own address elsewhere.
 MEDIA_PATH="/admin/content/media"
 media_anon="$(code "$MEDIA_PATH")"
 media_viewer="$(code_with "$viewer_jar" "$MEDIA_PATH")"
 media_page="$(curl -s -b "$editor_jar" "$BASE$MEDIA_PATH")"
+media_menu="$(awk '/<nav[^>]*id="admin-nav"/ { menu = 1 } menu; /<\/nav>/ { menu = 0 }' <<<"${media_page//&#x2F;//}")"
 if [ "$media_anon" = "401" ] && [ "$media_viewer" = "403" ] \
     && grep -q 'bruno-sala-headshot' <<<"$media_page" \
-    && grep -q "href=\"$MEDIA_PATH\"" <<<"${media_page//&#x2F;//}"; then
+    && grep -q "href=\"$MEDIA_PATH\"" <<<"$media_menu"; then
     ok "$MEDIA_PATH lists the site's files for an editor, who has it in the admin menu; anonymous $media_anon, viewer $media_viewer"
 else
     bad "$MEDIA_PATH: anonymous $media_anon, viewer $media_viewer (want 401 / 403), or an editor does not see the files or the menu entry"
