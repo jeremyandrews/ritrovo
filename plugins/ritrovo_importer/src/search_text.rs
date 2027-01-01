@@ -31,7 +31,10 @@ use crate::topics;
 /// UPDATE` as a query and `execute-raw` takes only a row change.
 ///
 /// `$1` is the topic tree's edges (see [`topics::edges`]): the kernel's table of
-/// them is closed to plugins.
+/// them is closed to plugins. The labels are read from `category_tag` all the same,
+/// which the kernel opens to this plugin and answers from the tag items: the edges
+/// hold the terms of `topics` alone, and a topic may have a parent in another
+/// vocabulary, whose label belongs in the text too.
 const DENORMALIZE_TOPICS: &str = "\
 UPDATE item i \
    SET fields = CASE WHEN w.topic_names IS NULL THEN i.fields - 'field_topic_names' \
