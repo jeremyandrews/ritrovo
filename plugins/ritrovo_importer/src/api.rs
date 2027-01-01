@@ -65,15 +65,6 @@ pub const PUBLIC_FIELDS: &[&str] = &[
     "field_speakers",
 ];
 
-/// Every topic tag with its parent, one row per parent edge. `$1` is the edges
-/// (see [`topics::edges`]); the tags themselves this plugin may read.
-pub const TOPICS_SQL: &str = "\
-SELECT t.id::text AS id, t.label, COALESCE(t.slug, '') AS slug, t.weight, h.parent_id \
-FROM category_tag t \
-LEFT JOIN jsonb_to_recordset($1::jsonb) AS h(id uuid, parent_id text) ON h.id = t.id \
-WHERE t.category_id = 'topics' \
-ORDER BY t.weight, t.label, t.id";
-
 /// Declare the two tools.
 pub fn tools() -> Vec<ToolDeclaration> {
     vec![
@@ -246,13 +237,8 @@ fn translations(id: &str) -> Vec<serde_json::Value> {
 
 /// The topic tree.
 fn topics() -> ToolResponse {
-    let edges = match topics::edges() {
-        Ok(edges) => serde_json::json!(edges).to_string(),
-        Err(code) => return failed("topics", code),
-    };
-    match host::query_raw(TOPICS_SQL, &[serde_json::json!(edges)]) {
-        Ok(json) => {
-            let rows = parse_rows(&json);
+    match topics::edges() {
+        Ok(rows) => {
             let tree = topic_tree(&rows);
             let total = count_tags(&rows);
             ToolResponse::output(serde_json::json!({ "data": tree, "total": total }))
@@ -289,7 +275,7 @@ pub fn conference_json(item: &Item) -> serde_json::Value {
     })
 }
 
-/// Nest the topic rows from [`TOPICS_SQL`] into a tree.
+/// Nest the topic rows from [`topics::edges`] into a tree.
 ///
 /// A tag with no parent is a root. A tag the hierarchy gives two parents
 /// appears under each, which is what the category's `hierarchy: 2` (multiple
@@ -310,7 +296,7 @@ pub fn topic_tree(rows: &[serde_json::Value]) -> Vec<serde_json::Value> {
                 id.clone(),
                 serde_json::json!({
                     "id": id,
-                    "label": text(row, "label"),
+                    "label": text(row, "title"),
                     "slug": text(row, "slug"),
                     "weight": row.get("weight").cloned().unwrap_or(serde_json::json!(0)),
                 }),
@@ -382,11 +368,6 @@ fn count_tags(rows: &[serde_json::Value]) -> usize {
     ids.len()
 }
 
-/// `query_raw`'s rows.
-fn parse_rows(json: &str) -> Vec<serde_json::Value> {
-    serde_json::from_str(json).unwrap_or_default()
-}
-
 fn text(row: &serde_json::Value, key: &str) -> String {
     row.get(key)
         .and_then(serde_json::Value::as_str)
@@ -416,7 +397,7 @@ mod tests {
 
     fn tag(id: &str, label: &str, parent: Option<&str>) -> serde_json::Value {
         serde_json::json!({
-            "id": id, "label": label, "slug": label.to_lowercase(), "weight": 0,
+            "id": id, "title": label, "slug": label.to_lowercase(), "weight": 0,
             "parent_id": parent,
         })
     }
