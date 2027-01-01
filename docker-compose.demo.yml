@@ -35,6 +35,10 @@ x-kernel-env: &kernel-env
   CRON_KEY: ${CRON_KEY:-ritrovo-demo-cron-key}
   PORT: "3000"
   PLUGINS_DIR: /app/plugins:/ritrovo/overlay/plugins
+  # The kernel keeps some plugin names for its own first directory: everything
+  # starting with `trovato_`, and `ritrovo_importer`. These two are in Ritrovo's
+  # directory, which comes second, and would not load without this line.
+  PLUGIN_OVERRIDES: ritrovo_importer,trovato_semantic
   TEMPLATES_DIR: /app/templates:/ritrovo/docs/tutorial/templates
   STATIC_DIR: /var/lib/ritrovo/index:/app/static:/ritrovo/docs/tutorial/static
   UPLOADS_DIR: /var/lib/ritrovo/uploads

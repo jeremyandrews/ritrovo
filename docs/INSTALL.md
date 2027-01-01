@@ -151,9 +151,15 @@ export DATABASE_URL="postgres://trovato:trovato@localhost:5432/ritrovo"
 export REDIS_URL="redis://127.0.0.1:6379/0"
 export CRON_KEY="change-me"
 export PLUGINS_DIR="$PWD/plugins:$RITROVO/overlay/plugins"
+# The kernel loads a plugin under these two names from a later directory only
+# when they are listed here.
+export PLUGIN_OVERRIDES="ritrovo_importer,trovato_semantic"
 export TEMPLATES_DIR="$PWD/templates:$RITROVO/docs/tutorial/templates"
 export STATIC_DIR="/var/tmp/ritrovo-index:$PWD/static:$RITROVO/docs/tutorial/static"
 export UPLOADS_DIR="/var/tmp/ritrovo-uploads"
+
+# Every plugin must be able to load. This prints each one that would not, and why.
+./target/release/trovato plugin check
 
 # 4. Start it, then complete the web installer at http://localhost:3000
 #    (admin password minimum is 12 characters, not the 8 INSTALL.md claims).
