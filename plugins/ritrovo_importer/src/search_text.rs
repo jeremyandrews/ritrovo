@@ -17,8 +17,6 @@
 
 use trovato_sdk::host;
 
-use crate::topics;
-
 /// Write `fields.field_topic_names`: every tag label on a conference and on its
 /// ancestors, sorted and de-duplicated so the value is stable from call to call
 /// and the `IS DISTINCT FROM` guard finds nothing to do the second time.
@@ -30,8 +28,13 @@ use crate::topics;
 /// CTE in front of the UPDATE: the kernel's raw-SQL guard parses `WITH ...
 /// UPDATE` as a query and `execute-raw` takes only a row change.
 ///
-/// `$1` is the topic tree's edges (see [`topics::edges`]): the kernel's table of
-/// them is closed to plugins.
+/// `$1` is the topic tree's edges (see [`crate::topics::edges`]): the kernel's table of
+/// them is closed to plugins. The labels are read from `category_tag` all the same,
+/// which the kernel opens to this plugin and answers from the tag items: the edges
+/// hold the terms of `topics` alone, and a topic may have a parent in another
+/// vocabulary, whose label belongs in the text too. `query` answers
+/// for one named vocabulary at a time, so it cannot say what such a parent is called
+/// (FRICTION.md, `G-QUERY-READS-ONE-VOCABULARY-AT-A-TIME`).
 const DENORMALIZE_TOPICS: &str = "\
 UPDATE item i \
    SET fields = CASE WHEN w.topic_names IS NULL THEN i.fields - 'field_topic_names' \
@@ -65,18 +68,14 @@ WITH RECURSIVE edges AS ( \
  WHERE i.id = w.id \
    AND i.fields->>'field_topic_names' IS DISTINCT FROM w.topic_names";
 
-/// Bring the value up to date. Returns how many conferences were rewritten, or
+/// Bring the value up to date from the topic tree's edges, as JSON, or `None` where
+/// they could not be read. Returns how many conferences were rewritten, or
 /// `-1` if the tree could not be read or the statement failed; a failure is
 /// reported in the cron output and
 /// retried on the next call, never fatal to the import.
-pub fn refresh() -> serde_json::Value {
-    let written = topics::edges()
-        .and_then(|edges| {
-            host::execute_raw(
-                DENORMALIZE_TOPICS,
-                &[serde_json::json!(serde_json::json!(edges).to_string())],
-            )
-        })
+pub fn refresh(edges: Option<&str>) -> serde_json::Value {
+    let written = edges
+        .and_then(|edges| host::execute_raw(DENORMALIZE_TOPICS, &[serde_json::json!(edges)]).ok())
         .map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
     serde_json::json!({ "topic_names_written": written })
 }
@@ -101,7 +100,7 @@ mod tests {
 
     #[test]
     fn refresh_reports_its_count() {
-        let out = refresh();
+        let out = refresh(Some("[]"));
         assert!(out.get("topic_names_written").is_some());
     }
 }

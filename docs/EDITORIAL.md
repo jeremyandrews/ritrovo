@@ -189,7 +189,8 @@ at once, on the kernel's default 300-second cache lifetime.
    ```
 
 3. **Read the brief's permissions off the roles.** `ritrovo_access` declares them
-   through `tap_perm`, and the kernel registers a plugin's permissions when it
+   through `tap_perm` (the two comment permissions are the kernel's
+   `trovato_comments`'s), and the kernel registers a plugin's permissions when it
    starts with the plugin enabled.
 
    | Permission | Held by | What it decides |

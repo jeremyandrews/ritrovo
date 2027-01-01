@@ -1,5 +1,5 @@
 {#- Ritrovo's copy of the kernel's templates/form/container.html (Trovato
-    a611404), changed in one place: the "Add another" button of the conference
+    db9d1ef), changed in one place: the "Add another" button of the conference
     form's speakers says "Add another speaker" (STATUS 36.3). The kernel's
     button text is one fixed string for every field and a container template
     is resolved by element type alone, so there is no per-field label to set
@@ -15,7 +15,7 @@
     {% if element.attributes %}{% for key, value in element.attributes %} {{ key }}="{{ value }}"{% endfor %}{% endif %}
 >
     {% if element.title %}
-    <div class="form-container__title">{{ element.title }}</div>
+    <div{% if title_id %} id="{{ title_id }}"{% endif %} class="form-container__title">{{ element.title }}</div>
     {% endif %}
 
     {% if element.description %}

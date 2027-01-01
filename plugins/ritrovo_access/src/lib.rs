@@ -56,6 +56,9 @@ const LIVE: &str = "live";
 const EDIT_CONFERENCES: &str = "edit conferences";
 
 /// Register conference-specific permissions.
+///
+/// Not `post comments` or `edit own comments`: a permission belongs to one plugin,
+/// and those two are the kernel's `trovato_comments`'s.
 #[plugin_tap]
 pub fn tap_perm() -> Vec<PermissionDefinition> {
     vec![
@@ -69,8 +72,6 @@ pub fn tap_perm() -> Vec<PermissionDefinition> {
         ),
         PermissionDefinition::new(EDIT_CONFERENCES, "Edit conference content"),
         PermissionDefinition::new("publish conferences", "Publish conferences to live"),
-        PermissionDefinition::new("post comments", "Post comments on conferences"),
-        PermissionDefinition::new("edit own comments", "Edit own comments"),
         PermissionDefinition::new("edit any comments", "Edit any user's comments"),
     ]
 }
@@ -693,7 +694,7 @@ mod tests {
     #[test]
     fn permissions_count() {
         let perms = __inner_tap_perm();
-        assert_eq!(perms.len(), 7);
+        assert_eq!(perms.len(), 5);
     }
 
     #[test]

@@ -77,8 +77,8 @@ fn int(row: &serde_json::Value, key: &str) -> i64 {
     }
 }
 
-fn rows(sql: &str) -> Option<Vec<serde_json::Value>> {
-    let raw = host::query_raw(sql, &[]).ok()?;
+fn rows(sql: &str, params: &[serde_json::Value]) -> Option<Vec<serde_json::Value>> {
+    let raw = host::query_raw(sql, params).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -139,7 +139,7 @@ fn cfps_closing_soon() -> Option<String> {
             AND COALESCE(fields->>'field_cfp_url', '') <> '' \
           ORDER BY fields->>'field_cfp_end_date', title LIMIT 5"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[])?;
     Some(conference_list(
         &found,
         |row| {
@@ -168,7 +168,7 @@ fn conferences_this_month() -> Option<String> {
             AND fields->>'field_start_date' <  to_char(date_trunc('month', current_date) + interval '1 month', 'YYYY-MM-DD') \
           ORDER BY fields->>'field_start_date', title LIMIT 5"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[])?;
     Some(conference_list(
         &found,
         |row| {
@@ -188,20 +188,24 @@ fn conferences_this_month() -> Option<String> {
 /// conference, sized by how many, each linked to its listing. A gather cannot
 /// count (no aggregation in a gather definition), which is why this one is code
 /// even where the other tiles could have been a gather.
-fn topic_cloud() -> Option<String> {
+///
+/// `edges` is the topic tree (see [`crate::topics::edges`]) as JSON, which has one row
+/// for each parent of a term.
+fn topic_cloud(edges: &str) -> Option<String> {
     let sql = format!(
-        "SELECT c.slug, c.label, count(DISTINCT i.id) AS n \
+        "SELECT c.slug, c.title AS label, count(DISTINCT i.id) AS n \
            FROM item i \
            CROSS JOIN LATERAL jsonb_array_elements_text( \
                 CASE WHEN jsonb_typeof(i.fields->'field_topics') = 'array' \
                      THEN i.fields->'field_topics' ELSE '[]'::jsonb END) AS t(value) \
-           JOIN category_tag c ON c.id::text = t.value AND c.category_id = 'topics' \
+           JOIN (SELECT DISTINCT id, title, slug FROM jsonb_to_recordset($1::jsonb) \
+                   AS e(id text, title text, slug text)) c ON c.id = t.value \
           WHERE i.type = 'conference' AND i.status = 1 AND i.stage_id = '{LIVE}' \
             AND i.fields->>'field_start_date' >= to_char(current_date, 'YYYY-MM-DD') \
             AND c.slug IS NOT NULL \
-          GROUP BY c.slug, c.label ORDER BY c.label"
+          GROUP BY c.slug, c.title ORDER BY c.title"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[serde_json::json!(edges)])?;
     let max = found.iter().map(|r| int(r, "n")).max().unwrap_or(0).max(1);
     let mut html = String::new();
     if found.is_empty() {
@@ -258,7 +262,7 @@ fn recent_comments() -> Option<String> {
                    AND starts_with(c.thread, above.thread || '.')) \
           ORDER BY c.created DESC, c.id LIMIT 5"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[])?;
     let author_ids: Vec<String> = found.iter().map(|row| text(row, "author_id")).collect();
     let author_refs: Vec<&str> = author_ids
         .iter()
@@ -326,13 +330,15 @@ pub const TILES: [&str; 4] = [
 
 /// Re-render every tile. Reports, per tile, `"written"`, `"unchanged"`,
 /// `"query failed"` or `"write failed"`; a failure leaves that tile's last body in place.
-pub fn refresh() -> serde_json::Value {
+/// `edges` is `None` where the topic tree could not be read, which fails the topic
+/// cloud alone.
+pub fn refresh(edges: Option<&str>) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for name in TILES {
         let body = match name {
             "cfps_closing_soon" => cfps_closing_soon(),
             "conferences_this_month" => conferences_this_month(),
-            "topic_cloud" => topic_cloud(),
+            "topic_cloud" => edges.and_then(topic_cloud),
             _ => recent_comments(),
         };
         let state = match body.map(|body| store(name, &body)) {
@@ -393,7 +399,7 @@ mod tests {
 
     #[test]
     fn refresh_reports_every_tile() {
-        let out = refresh();
+        let out = refresh(Some("[]"));
         for name in TILES {
             assert!(out.get(name).is_some(), "{name} missing from {out}");
         }

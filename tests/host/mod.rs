@@ -498,6 +498,9 @@ pub async fn import_demo_config(pool: &PgPool) {
             services(pool, disp, offline_client()),
         );
     }
+    // In the place of a boot with `trovato_comments` enabled, which every real import of
+    // the roles has first. It cannot be enabled here: the overlay has no module for it,
+    // and the kernel withholds every item's fields while an enabled plugin is missing.
     register_declared_permissions(pool).await;
 
     let storage = trovato_kernel::config_storage::DirectConfigStorage::new(pool.clone());
@@ -577,8 +580,6 @@ pub async fn register_declared_permissions(pool: &PgPool) {
                 {"name": "view incoming conferences", "description": "View incoming (unreviewed) conferences"},
                 {"name": "view curated conferences", "description": "View curated (reviewed) conferences"},
                 {"name": "edit conferences", "description": "Edit conference content"},
-                {"name": "post comments", "description": "Post comments on conferences"},
-                {"name": "edit own comments", "description": "Edit own comments"},
             ])
             .to_string(),
         ),
@@ -586,6 +587,8 @@ pub async fn register_declared_permissions(pool: &PgPool) {
             "trovato_comments".to_string(),
             serde_json::json!([
                 {"name": "administer comments", "description": "Administer comments"},
+                {"name": "post comments", "description": "Post comments"},
+                {"name": "edit own comments", "description": "Edit own comments"},
             ])
             .to_string(),
         ),
@@ -593,6 +596,13 @@ pub async fn register_declared_permissions(pool: &PgPool) {
             "trovato_content_translation".to_string(),
             serde_json::json!([
                 {"name": "translate content", "description": "Translate content"},
+            ])
+            .to_string(),
+        ),
+        (
+            "trovato_media".to_string(),
+            serde_json::json!([
+                {"name": "access media overview", "description": "Access media overview"},
             ])
             .to_string(),
         ),
@@ -633,7 +643,7 @@ pub async fn register_declared_permissions(pool: &PgPool) {
 /// The id of a `topics` term, by the label `demo/config` gives it.
 pub async fn topic_term(pool: &PgPool, label: &str) -> String {
     sqlx::query_scalar(
-        "SELECT id::text FROM category_tag WHERE category_id = 'topics' AND label = $1",
+        "SELECT id::text FROM category_tag_rows WHERE category_id = 'topics' AND label = $1",
     )
     .bind(label)
     .fetch_one(pool)

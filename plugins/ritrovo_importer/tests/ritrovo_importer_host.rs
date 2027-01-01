@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 use trovato_kernel::cron::CronService;
+use trovato_kernel::models::{CreateTag, Tag};
 
 use host::{FixtureServer, serial};
 
@@ -383,6 +384,64 @@ fn the_queue_worker_drains_the_fixture_batches_into_conferences() {
         .await
         .unwrap();
         assert_eq!(created, DISTINCT_VALID_CONFERENCES);
+    });
+}
+
+/// A failed read of the topics at install costs no conference its topic: a batch
+/// whose term is not known yet reads them itself, and while it cannot it is retried
+/// whole. Importing it untagged would leave it so, since a file that does not change
+/// upstream is not fetched again.
+#[test]
+fn a_batch_that_cannot_read_the_topics_is_retried_and_then_tags_its_conferences() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        let server = fixtures().await;
+
+        sqlx::query("ALTER VIEW category_tag_hierarchy RENAME TO category_tag_hierarchy_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let report = run_tap_install(&pool, &server).await;
+        let stats = drain(&pool).await;
+        sqlx::query("ALTER VIEW category_tag_hierarchy_away RENAME TO category_tag_hierarchy")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(report["discovered_terms"], 0, "{report}");
+        assert_eq!(report["queued"], FIXTURE_BATCHES, "{report}");
+        assert_eq!(
+            (stats.succeeded, stats.retried),
+            (0, FIXTURE_BATCHES as u64),
+            "{stats:?}"
+        );
+        assert_eq!(conferences(&pool).await, 0);
+        let reason: String =
+            sqlx::query_scalar("SELECT value FROM ritrovo_state WHERE name = 'failed.rust.2026'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(reason.contains("topics_unreadable"), "{reason}");
+
+        // The kernel waits before a retry; the test does not.
+        sqlx::query(
+            "UPDATE plugin_queue SET next_attempt_at = 0 WHERE plugin_name = 'ritrovo_importer'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stats = drain(&pool).await;
+        assert_eq!(stats.succeeded, FIXTURE_BATCHES as u64, "{stats:?}");
+        assert_eq!(conferences(&pool).await, DISTINCT_VALID_CONFERENCES);
+        let untagged = count(
+            &pool,
+            "SELECT count(*) FROM item WHERE type = 'conference' \
+             AND jsonb_array_length(fields->'field_topics') = 0",
+        )
+        .await;
+        assert_eq!(untagged, 0, "a conference was imported without its topic");
+        let rust = host::topic_term(&pool, "Rust").await;
+        assert!(topics_of(&pool, "RustConf").await.contains(&rust));
     });
 }
 
@@ -1052,11 +1111,13 @@ fn a_cron_call_that_could_not_render_everything_does_not_say_it_did() {
         .execute(&pool)
         .await
         .unwrap();
+        // Each breaks one thing alone: only Recent Comments reads `thread`, and only
+        // the statement that writes the topic names sets `changed`.
         for (what, broken, mended) in [
             (
                 "a tile's query",
-                "ALTER TABLE category_tag RENAME COLUMN slug TO slug_away",
-                "ALTER TABLE category_tag RENAME COLUMN slug_away TO slug",
+                "ALTER TABLE item RENAME COLUMN thread TO thread_away",
+                "ALTER TABLE item RENAME COLUMN thread_away TO thread",
             ),
             (
                 "a tile's write",
@@ -1065,8 +1126,8 @@ fn a_cron_call_that_could_not_render_everything_does_not_say_it_did() {
             ),
             (
                 "the topic names",
-                "ALTER TABLE category_tag_hierarchy RENAME TO category_tag_hierarchy_away",
-                "ALTER TABLE category_tag_hierarchy_away RENAME TO category_tag_hierarchy",
+                "ALTER TABLE item RENAME COLUMN changed TO changed_away",
+                "ALTER TABLE item RENAME COLUMN changed_away TO changed",
             ),
         ] {
             sqlx::query(broken).execute(&pool).await.unwrap();
@@ -1507,11 +1568,12 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
             assert_eq!(refused.status, 401, "{tool} anonymous: {}", refused.body);
         }
 
-        let tags: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM category_tag WHERE category_id = 'topics'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let tags: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM category_tag_rows WHERE category_id = 'topics'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         for caller in [Caller::Session(cookies), Caller::Token(raw)] {
             let found = call_tool(
                 app,
@@ -1575,6 +1637,28 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
             assert_eq!(tree["total"], tags, "{tree}");
             let roots = tree["data"].as_array().unwrap();
             assert!(!roots.is_empty(), "{tree}");
+            // The vocabulary's own order, and each term as it is stored.
+            let listed: Vec<(String, String, i64)> = roots
+                .iter()
+                .map(|root| {
+                    (
+                        root["label"].as_str().unwrap().to_string(),
+                        root["slug"].as_str().unwrap().to_string(),
+                        root["weight"].as_i64().unwrap(),
+                    )
+                })
+                .collect();
+            let stored: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT t.label, t.slug, t.weight::bigint FROM category_tag_rows t \
+                  WHERE t.category_id = 'topics' AND NOT EXISTS ( \
+                    SELECT 1 FROM category_tag_hierarchy h \
+                     WHERE h.tag_id = t.id AND h.parent_id IS NOT NULL) \
+                  ORDER BY t.weight, t.label, t.id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(listed, stored);
             let nested = roots
                 .iter()
                 .any(|root| !root["children"].as_array().unwrap().is_empty());
@@ -1587,6 +1671,118 @@ fn the_tools_serve_live_conferences_only_and_the_topic_tree() {
             .execute(&pool)
             .await
             .unwrap();
+    });
+}
+
+/// One term of the tree as the kernel's own rows give it, with everything below it,
+/// in the vocabulary's order: what the topic tool must answer.
+fn stored_node(
+    id: &str,
+    terms: &[(String, String, String, i64)],
+    edges: &[(String, Option<String>)],
+) -> serde_json::Value {
+    let (_, label, slug, weight) = terms.iter().find(|term| term.0 == id).unwrap();
+    let children: Vec<serde_json::Value> = terms
+        .iter()
+        .filter(|term| {
+            edges
+                .iter()
+                .any(|(child, parent)| *child == term.0 && parent.as_deref() == Some(id))
+        })
+        .map(|term| stored_node(&term.0, terms, edges))
+        .collect();
+    serde_json::json!({
+        "id": id, "label": label, "slug": slug, "weight": weight,
+        "url": format!("/topics/{slug}"), "children": children,
+    })
+}
+
+/// The whole tree, in order, when it is longer than the 100 rows one host call
+/// returns: 150 more terms, most of them with two parents, so that terms and the
+/// rows of one term fall on both sides of a page's end.
+#[test]
+fn the_topic_tree_is_whole_and_in_order_across_host_pages() {
+    serial(async {
+        let pool = host::fresh_pool().await;
+        clean_install(&pool).await;
+        host::prepare_app_database(&pool, &[PLUGIN]).await;
+
+        let mut added: Vec<uuid::Uuid> = Vec::new();
+        for n in 0..150_i16 {
+            // The first ten are roots. The rest are under one of them, and two in
+            // three are under a second. Neither weight nor label follows the order
+            // they are made in.
+            let parent_ids = match n {
+                0..10 => None,
+                _ if n % 3 == 0 => Some(vec![added[usize::from(n.unsigned_abs()) % 10]]),
+                _ => Some(vec![
+                    added[usize::from(n.unsigned_abs()) % 10],
+                    added[usize::from(n.unsigned_abs() + 3) % 10],
+                ]),
+            };
+            let term = Tag::create(
+                &pool,
+                CreateTag {
+                    category_id: "topics".to_string(),
+                    label: format!("Paged {:03}", (n * 37) % 150),
+                    description: None,
+                    slug: Some(format!("paged-{n}")),
+                    weight: Some(n % 4),
+                    parent_ids,
+                },
+            )
+            .await
+            .unwrap();
+            added.push(term.id);
+        }
+        let terms: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT id::text, label, slug, weight::bigint FROM category_tag_rows \
+              WHERE category_id = 'topics' ORDER BY weight, label, id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let edges: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT h.tag_id::text, h.parent_id::text FROM category_tag_hierarchy h \
+               JOIN category_tag_rows t ON t.id = h.tag_id WHERE t.category_id = 'topics'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+
+        let app = host::app().await;
+        let (cookies, member) = app.login_as_new_member(&[]).await;
+        let answer = call_tool(
+            app,
+            &Caller::Session(cookies),
+            TOPICS_TOOL,
+            serde_json::json!({}),
+        )
+        .await;
+
+        for id in added {
+            Tag::delete(&pool, id).await.unwrap();
+        }
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(member)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(
+            edges.len() > 200,
+            "{} rows are not three pages",
+            edges.len()
+        );
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let tree = host::json(&answer.body);
+        assert_eq!(tree["total"], terms.len(), "terms are missing");
+        let stored: Vec<serde_json::Value> = terms
+            .iter()
+            .filter(|term| edges.iter().any(|(id, up)| *id == term.0 && up.is_none()))
+            .map(|term| stored_node(&term.0, &terms, &edges))
+            .collect();
+        assert_eq!(tree["data"], serde_json::json!(stored));
     });
 }
 

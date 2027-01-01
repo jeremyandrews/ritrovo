@@ -277,7 +277,8 @@ fn no_plugin_names_a_table_the_kernel_closed_to_it() {
 }
 
 /// The importer has the exceptions the kernel gives it and nothing more, and no
-/// other plugin has any.
+/// other plugin has any. Every plugin may read `item_translation`, the one view
+/// the kernel opens to all.
 #[test]
 fn only_the_importer_reaches_a_kernel_table() {
     let kernels = trovato_kernel::plugin::kernel_tables::kernel_tables();
@@ -296,9 +297,14 @@ fn only_the_importer_reaches_a_kernel_table() {
             .collect();
         open.sort();
         let expected: &[&str] = if plugin == "ritrovo_importer" {
-            &["category_tag", "item (write)", "plugin_queue"]
+            &[
+                "category_tag",
+                "item (write)",
+                "item_translation",
+                "plugin_queue",
+            ]
         } else {
-            &[]
+            &["item_translation"]
         };
         assert_eq!(open, expected, "{plugin}");
     }
@@ -371,7 +377,7 @@ raw_sql = true
         let a = "SELECT id FROM own \
                  JOIN item g ON true";
         let b = r#"with x as (select 1) select * from "comment""#;
-        let c = format!("UPDATE own SET a = '{}' WHERE id IN (SELECT id FROM tile)", x);
+        let c = format!("UPDATE own SET a = '{}' WHERE id IN (SELECT id FROM tile_placement)", x);
         let d = "SELECT lo_import('x')";
         let e = "Select a topic from the list"; let f = "SELECT id FROM own";
         let g = json!({"base_table": "item"}); let h = '"';
@@ -390,7 +396,7 @@ raw_sql = true
     for (at, named) in [
         "item",
         "comment",
-        "tile",
+        "tile_placement",
         "lo_import",
         "language",
         "url_alias",

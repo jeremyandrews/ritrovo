@@ -6,7 +6,7 @@
     "feeds are whatever confs.tech publishes, and neither is the importer's to",
     "decide. Editing this file re-aims the importer without touching Rust.",
     "",
-    "`label` is what the lookup matches on, because the kernel's category_tag rows",
+    "`label` is what the lookup matches on, because the kernel's tags",
     "are resolved by (category_id, label); `slug` is only the key the plugin caches",
     "the resolved uuid under. Both must match the tag file exactly.",
     "",

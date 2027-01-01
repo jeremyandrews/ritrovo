@@ -21,7 +21,7 @@ image rather than a release, because no release carried what Ritrovo needed
 (`kernel-release.toml`):
 
 <!-- kernel-release:begin image -->
-    ghcr.io/jeremyandrews/trovato:nightly-d20723d
+    ghcr.io/jeremyandrews/trovato:nightly-db9d1ef
 <!-- kernel-release:end image -->
 
 It then completes the installer over HTTP, imports the tutorial config set,
@@ -69,21 +69,12 @@ the import is minutes rather than seconds. The site is browsable throughout; it
 just has fewer conferences in it than it will have. `serve-demo.sh` waits for the
 `cron` service to report the queue drained before it runs its checks.
 
-### A harmless noise in the log
-
-* `no .info.toml file found, skipping dir=/app/plugins/ritrovo_importer`. The
-  released image creates that directory and puts nothing in it: Trovato's own
-  repository commits `plugins/ritrovo_importer/ritrovo_importer.wasm` but no
-  manifest, and its Dockerfile makes a directory per plugin source directory. An
-  entry with no manifest cannot be discovered, so the kernel skips it and finds
-  the real one later on the search path, in the Ritrovo overlay. Nothing to do.
-
 ## API version
 
 <!-- kernel-release:begin api -->
 Each plugin declares `api_version = "0.108"` in its `.info.toml`, matching the
 `KERNEL_API_VERSION` of (0, 108) at the commit the SDK is pinned to,
-`d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3` (Trovato 0.108.0).
+`db9d1ef6032f69731776edae4b46c2a961fe1251` (Trovato 0.108.0).
 <!-- kernel-release:end api -->
 
 That value lives in the manifest, not the compiled `.wasm`, and the kernel reads
@@ -151,15 +142,29 @@ export DATABASE_URL="postgres://trovato:trovato@localhost:5432/ritrovo"
 export REDIS_URL="redis://127.0.0.1:6379/0"
 export CRON_KEY="change-me"
 export PLUGINS_DIR="$PWD/plugins:$RITROVO/overlay/plugins"
+# The kernel loads a plugin under these two names from a later directory only
+# when they are listed here.
+export PLUGIN_OVERRIDES="ritrovo_importer,trovato_semantic"
 export TEMPLATES_DIR="$PWD/templates:$RITROVO/docs/tutorial/templates"
 export STATIC_DIR="/var/tmp/ritrovo-index:$PWD/static:$RITROVO/docs/tutorial/static"
 export UPLOADS_DIR="/var/tmp/ritrovo-uploads"
+
+# Every plugin must be able to load. This prints each one that would not, and why.
+./target/release/trovato plugin check
 
 # 4. Start it, then complete the web installer at http://localhost:3000
 #    (admin password minimum is 12 characters, not the 8 INSTALL.md claims).
 ./target/release/trovato
 
-# 5. Import Ritrovo's configuration set BEFORE enabling the plugins — see the
+# 5. Enable the three plugins whose permissions the role files name, then stop the
+#    kernel and start it again: only a start registers what a plugin declares, and
+#    the import refuses a permission nobody has declared. In a second terminal, with
+#    the same exports:
+for p in trovato_comments ritrovo_notify ritrovo_access; do
+    ./target/release/trovato plugin enable $p
+done
+
+# 6. Import Ritrovo's configuration set BEFORE enabling the other plugins: see the
 #    note below. It is the only copy: Trovato's tutorial imports this same
 #    directory (`docs/tutorial/config` was deleted from the kernel in f3daf40).
 #    Upgrading a site whose sidebar tiles are still `custom_html`: first delete
@@ -168,20 +173,20 @@ export UPLOADS_DIR="/var/tmp/ritrovo-uploads"
 ./target/release/trovato config import $RITROVO/demo/config --dry-run
 ./target/release/trovato config import $RITROVO/demo/config
 
-# 6. Enable the six plugins. They install automatically but stay disabled,
-#    because each declares default_enabled = false.
-for p in ritrovo_importer ritrovo_access ritrovo_cfp ritrovo_forms ritrovo_notify ritrovo_translate; do
+# 7. Enable the other four. Plugins install automatically but stay disabled,
+#    because each of Ritrovo's declares default_enabled = false.
+for p in ritrovo_importer ritrovo_cfp ritrovo_forms ritrovo_translate; do
     ./target/release/trovato plugin enable $p
 done
 
-# 7. Restart. The kernel runs cron on its own timer (every 300 seconds by
+# 8. Restart. The kernel runs cron on its own timer (every 300 seconds by
 #    default; `cron_interval_secs` on the cron report, or the CRON_INTERVAL_SECS
 #    environment variable, where 0 turns it off), and each run drains at most
 #    100 import batches. To drain the first import faster, call cron yourself
 #    until the queue is empty:
 curl -X POST http://localhost:3000/cron/$CRON_KEY
 
-# 8. The seeded content: Ritrovo's speakers, pages and welcome page, then the
+# 9. The seeded content: Ritrovo's speakers, pages and welcome page, then the
 #    Italian translations, each its own import because import does not recurse.
 ./target/release/trovato config import $RITROVO/demo/config/seed-content
 ./target/release/trovato config import $RITROVO/demo/config/seed-italian
@@ -214,18 +219,35 @@ running site and prints what it found, including the conference counts, so it is
 worth running by hand after a manual install too.
 
 **Ordering matters.** `ritrovo_importer` resolves the topic taxonomy once, in
-`tap_install`. Enable it before importing the config and it finds 0 of 23 terms
-and imports everything untagged. If that happens, the plugin says so in the log;
-recover with `UPDATE plugin_status SET tap_install_called = FALSE WHERE name =
-'ritrovo_importer';` and restart. On a correct run the log says
-`discover_taxonomy_uuids: 23/23 terms found`, which is the line to grep for.
+`tap_install`. Enable it before importing the config and it finds 0 of 22 terms,
+and its first batches have no conference type to go into. If that happens, the plugin
+says so in the log; recover with `UPDATE plugin_status SET tap_install_called =
+FALSE WHERE name = 'ritrovo_importer';` and restart. On a correct run the log says
+`discover_taxonomy_uuids: 22/22 terms found`, which is the line to grep for.
 
 **The Italian URLs need Ritrovo's own aliases.** Trovato's tutorial config set
 declares them with the language prefix included (`/it/conferenze`), but the
 kernel's language middleware strips `/it/` before the alias lookup runs, so those
 rows can never match and the paths 404. `demo/config/` carries the same three
-aliases stored prefix-free, which is what the middleware asks for; step 9 above
+aliases stored prefix-free, which is what the middleware asks for; step 6 above
 imports them. The reasoning is in `demo/config/README.md`.
+
+### Upgrading a site that runs
+
+The pinned kernel turns tags, tiles, translations and menu links into items, which
+needs the site stopped and cannot be undone without a backup. Read the kernel's
+`UPGRADING.md` and `upgrading.d/` at the pinned commit first. Then:
+
+1. Stop every server of the site, and its cron caller.
+2. Back up the database: `pg_dump -Fc "$DATABASE_URL" > before-upgrade.dump`.
+3. Put the new kernel and the new overlay in place, export `PLUGIN_OVERRIDES` as
+   above, and run `trovato plugin check`. Go on only when it names no refused plugin.
+4. Start the kernel once. It migrates before it serves. Plugins are enabled already.
+5. Import the configuration set again, as in step 6 above, and restart.
+
+The two comment permissions pass from `ritrovo_access` to `trovato_comments` at the
+first start, and the roles keep them. `scripts/serve-demo.sh` without `--fresh` does
+steps 3 to 5 to a demo that exists.
 
 ## Templates and static assets
 

@@ -496,6 +496,35 @@ fn ritrovo_overlay_wins_the_plugin_search_path() {
     );
 }
 
+/// The kernel refuses `ritrovo_importer` and every `trovato_` name outside the first
+/// directory of `PLUGINS_DIR` unless `PLUGIN_OVERRIDES` lists it, and then starts
+/// without the plugin. So the demo lists what its own directory holds of them, no
+/// more, and asks `trovato plugin check` before the first server starts.
+#[test]
+fn the_demo_names_the_kernel_names_it_overrides_and_checks_every_plugin_first() {
+    let build = read("scripts/build-kernel-plugins.sh");
+    let mut kept: Vec<String> = workspace_plugins()
+        .into_iter()
+        .filter(|name| name == "ritrovo_importer" || name.starts_with("trovato_"))
+        .chain(
+            build
+                .lines()
+                .filter_map(|line| line.strip_prefix("add "))
+                .map(str::to_string),
+        )
+        .collect();
+    kept.sort();
+    assert_eq!(compose_env("PLUGIN_OVERRIDES"), kept.join(","));
+
+    let bootstrap = read("scripts/demo-bootstrap.sh");
+    let check = first_line_running(&bootstrap, "./trovato plugin check");
+    let serve = first_line_running(&bootstrap, "./trovato serve");
+    assert!(
+        check < serve,
+        "a server starts before the plugins are checked"
+    );
+}
+
 #[test]
 fn tutorial_templates_win_the_template_search_path() {
     let templates_dir = compose_env("TEMPLATES_DIR");

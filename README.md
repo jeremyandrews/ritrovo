@@ -40,7 +40,7 @@ What it stands up, in order, because the order is the interesting part:
 | Postgres 16, Redis 7 | the kernel's two dependencies |
 | Mailpit | the demo's mail catcher: every message the site sends lands here and nowhere else (see "Mail on the demo" below) |
 | the six Ritrovo plugins | compiled to WebAssembly in a throwaway `rust:1-bookworm` container, staged into an overlay volume |
-| `ghcr.io/jeremyandrews/trovato` | the kernel image at the pinned revision (a release tag, or since A11 a `nightly-<sha>` image), unmodified, with the overlay appended to its three search paths |
+| `ghcr.io/jeremyandrews/trovato` | the kernel image at the pinned revision (a release tag, or since A11 a `nightly-<sha>` image), unmodified, with the overlay appended to its three search paths, and `PLUGIN_OVERRIDES` naming the two plugins whose names the kernel keeps for its own directory |
 | the installer | completed over HTTP, so nobody has to fill in a form |
 | the tutorial config set | imported **before** the plugins are enabled, which is the trap: `ritrovo_importer` resolves the topic taxonomy once, in `tap_install` |
 | the six plugins | enabled, then a restart, which is when `tap_install` fires and the conference import begins |
@@ -181,13 +181,13 @@ from there into every file that repeats it:
 | | |
 |---|---|
 | source | Trovato `main`, no release tag |
-| `rev` | `d20723d6cdc936bbe60f42cbe74f4b3cc1851ea3` |
-| image | `ghcr.io/jeremyandrews/trovato:nightly-d20723d` |
+| `rev` | `db9d1ef6032f69731776edae4b46c2a961fe1251` |
+| image | `ghcr.io/jeremyandrews/trovato:nightly-db9d1ef` |
 | Trovato version | 0.108.0 (the workspace version at that commit) |
 | `KERNEL_API_VERSION` | (0, 108) |
 
 A nightly pin. The `rev` is a commit on Trovato's `main`, and the
-`ghcr.io/jeremyandrews/trovato:nightly-d20723d` image is the multi-arch nightly whose build
+`ghcr.io/jeremyandrews/trovato:nightly-db9d1ef` image is the multi-arch nightly whose build
 provenance names that commit, so the SDK the plugins compile against and the
 kernel the demo runs are the same code. The plugin manifests declare
 `api_version = "0.108"` to match.

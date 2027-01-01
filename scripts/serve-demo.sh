@@ -91,6 +91,13 @@ compose up -d
 echo "==> waiting for the kernel on $BASE"
 deadline=$((SECONDS + 300))
 until curl -fsS "$BASE/health" >/dev/null 2>&1; do
+    # The bootstrap stops the container when a step fails, a plugin the kernel
+    # refuses among them, and its last lines say why.
+    if [ -n "$(compose ps -aq --status exited trovato)" ]; then
+        echo "error: the kernel container stopped; last 40 lines of its log:" >&2
+        compose logs --tail 40 trovato >&2
+        exit 1
+    fi
     if [ "$SECONDS" -ge "$deadline" ]; then
         echo "error: the kernel never became healthy; last 40 lines of its log:" >&2
         compose logs --tail 40 trovato >&2

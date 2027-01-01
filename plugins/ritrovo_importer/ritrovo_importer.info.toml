@@ -64,7 +64,8 @@ user_directory = true
 
 # Raw SQL on this plugin's own tables and on the three of the kernel's that the
 # kernel opens to this plugin by name (crates/kernel/src/plugin/db_policy.rs,
-# `EXCEPTIONS`): `item` to write, `category_tag` and `plugin_queue` to read. It
+# `EXCEPTIONS`): `item` to write, `category_tag` and `plugin_queue` to read. The
+# topics come from `query`, but for the names search reads (src/search_text.rs). It
 # finds a conference by a field that names its source and merges topics into it in
 # one statement, which `item-api` cannot, and reports on its own queue.
 raw_sql = true

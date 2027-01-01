@@ -5,22 +5,28 @@
 # This is the entrypoint of the `trovato` service in docker-compose.demo.yml. It
 # is the whole of docs/INSTALL.md's walkthrough with the manual steps taken out,
 # and it is a script rather than a list of compose commands for one reason: the
-# steps are ORDERED, and two of the orderings are traps.
+# steps are ORDERED, and three of the orderings are traps.
 #
-#   1. The kernel migrates its own schema on startup, and `config import` writes
-#      into tables that migration creates. So the server has to come up once
-#      before any CLI step can run at all.
+#   1. The kernel migrates its own schema on startup, and `plugin enable` and
+#      `config import` write into tables that migration creates. So the server has
+#      to come up once before either. `plugin check` alone comes earlier: it reads
+#      the plugin directories and no table.
 #
-#   2. ritrovo_importer resolves the topic taxonomy ONCE, in tap_install, and
+#   2. The role files name permissions that plugins declare, and only a server that
+#      starts with those plugins enabled registers them. So trovato_comments,
+#      ritrovo_notify and ritrovo_access are enabled, and the server comes up a
+#      second time, before the import.
+#
+#   3. ritrovo_importer resolves the topic taxonomy ONCE, in tap_install, and
 #      tap_install runs inside its first `plugin enable`. Enable it before the
-#      taxonomy exists and it finds 0 of 23 terms and imports every conference
-#      untagged, recoverable only by uninstalling the plugin and enabling it
-#      again. So the config set is imported BEFORE the plugin is enabled, and
-#      nothing is enabled while the final server is up.
+#      taxonomy exists and it finds 0 of 22 terms, and there is no conference type
+#      for what it fetches. So the config set is imported BEFORE that plugin is
+#      enabled, and nothing is enabled while the final server is up.
 #
-# Hence: serve (briefly) -> install -> stop -> import -> enable -> serve. The
-# last step is an exec, so the kernel is PID 1 for the life of the container and
-# `docker compose stop` reaches it.
+# Hence: check -> serve (briefly) -> install -> stop -> enable the three -> serve
+# (briefly) -> stop -> import -> enable the rest -> serve. The last step is an
+# exec, so the kernel is PID 1 for the life of the container and `docker compose
+# stop` reaches it.
 #
 # Every step is idempotent, so the script runs unconditionally on every start:
 # the installer forms redirect and do nothing once the site is installed, config
@@ -129,6 +135,15 @@ wait_for_health() {
     return 1
 }
 
+# ── 0. Every plugin can load ─────────────────────────────────────────────────
+#
+# The kernel starts without a plugin it refuses, and says so only in its log. So
+# ask first: this reads PLUGINS_DIR and PLUGIN_OVERRIDES, prints each plugin that
+# would not load with the reason, and fails when there is one, which stops here.
+
+say "checking that every plugin can load"
+./trovato plugin check
+
 # ── 1. Bring the kernel up once, so it migrates and discovers plugins ─────────
 #
 # This start also auto-installs the six Ritrovo plugins into plugin_status. They
@@ -228,7 +243,7 @@ say "stopping the bootstrap server"
 kill "$bootstrap_pid" 2>/dev/null || true
 wait "$bootstrap_pid" 2>/dev/null || true
 
-# ── 2b. Register two plugins' permissions, before the import names them ──────
+# ── 2b. Register the plugins' permissions, before the import names them ──────
 #
 # Since Trovato 0.103.0 a role file may name a permission a plugin declares: the
 # kernel dispatches `tap_perm` at boot, writes what it collects to
@@ -238,10 +253,8 @@ wait "$bootstrap_pid" 2>/dev/null || true
 #
 # Validation accepts a name the kernel defines, OR one in that table, OR one
 # some role already holds. The comment permissions the authenticated and
-# editorial roles now grant take the third route without any help: the kernel
-# image's `trovato_comments` is installed at first start and its migration seeds
-# them onto its own `comment_moderator` role. The roles' plugin permissions have
-# no such seed, so without this step the whole import fails on
+# editorial roles grant belong to the kernel's `trovato_comments`. The plugin
+# permissions have no other way in, so without this step the whole import fails on
 # one line and writes nothing:
 #
 #   role.00000000-0000-0000-0000-000000000002.yml: unknown permission
@@ -251,14 +264,17 @@ wait "$bootstrap_pid" 2>/dev/null || true
 # So the declaring plugins are enabled and the server booted once, which is the
 # only thing that dispatches `tap_perm`. `plugin enable` on the CLI does not.
 #
-# THESE TWO ALONE, and the ordering matters in both directions. They have no
+# trovato_comments first, which the image switches on by itself and this does not
+# leave to it. Of Ritrovo's own, THESE TWO ALONE, and the ordering matters in both
+# directions. They have no
 # `tap_install` and no dependencies, so enabling them early costs nothing. The
 # other four cannot come early: a plugin's first enable runs its `tap_install`,
 # and `ritrovo_importer`'s needs the topics taxonomy, which is in the config
 # set that has not been imported yet.
 # That is the circle this step breaks at its narrowest point.
 
-say "enabling ritrovo_notify and ritrovo_access and booting once, so tap_perm registers their permissions"
+say "enabling trovato_comments, ritrovo_notify and ritrovo_access and booting once, so tap_perm registers their permissions"
+./trovato plugin enable trovato_comments
 ./trovato plugin enable ritrovo_notify
 ./trovato plugin enable ritrovo_access
 

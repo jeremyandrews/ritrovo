@@ -111,32 +111,21 @@ fn the_kernel_refuses_the_install_until_its_dependency_is_installed() {
     });
 }
 
-/// The kernel's `item_translation`, as its own `trovato_content_translation`
-/// migration creates it.
+/// Take every translation another test left off the site, through the kernel's own
+/// `ItemService::delete_translation`.
 ///
-/// That plugin ships in the kernel image and not in this overlay, so its
-/// migration cannot be run here the way a Ritrovo plugin's is. The columns are
-/// `plugins/trovato_content_translation/migrations/001_create_item_translation.sql`
-/// at the pinned revision, verbatim; rows are written only through the kernel's
-/// own `ItemService::save_translation`.
-async fn kernel_translation_table(pool: &PgPool) {
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS item_translation ( \
-            item_id UUID NOT NULL, \
-            language VARCHAR(12) NOT NULL, \
-            title TEXT NOT NULL DEFAULT '', \
-            fields JSONB NOT NULL DEFAULT '{}', \
-            created BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, \
-            changed BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, \
-            PRIMARY KEY (item_id, language))",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM item_translation")
-        .execute(pool)
-        .await
-        .unwrap();
+/// A translation is an item. `item_translation`, the kernel's view of the published
+/// ones, can be read and not written.
+async fn withdraw_translations(pool: &PgPool) {
+    let items = host::items(pool, &host::dispatcher(PLUGIN));
+    let left: Vec<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT item_id, language FROM item_translation")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    for (item, language) in left {
+        assert!(items.delete_translation(item, &language).await.unwrap());
+    }
 }
 
 /// What `field_language` the kernel stored for each fixture, created through
@@ -566,7 +555,7 @@ fn the_queue_lists_what_needs_translating_and_drops_what_the_kernel_saved() {
     serial(async {
         let pool = host::fresh_pool().await;
         clean_install(&pool).await;
-        kernel_translation_table(&pool).await;
+        withdraw_translations(&pool).await;
         let disp = host::dispatcher(PLUGIN);
         let items = host::items(&pool, &disp);
 
@@ -816,7 +805,7 @@ fn drafting_is_off_by_default_and_drafts_nothing_without_a_provider() {
     serial(async {
         let pool = host::fresh_pool().await;
         clean_install(&pool).await;
-        kernel_translation_table(&pool).await;
+        withdraw_translations(&pool).await;
         sqlx::query("DELETE FROM ritrovo_translation_draft")
             .execute(&pool)
             .await
@@ -885,7 +874,7 @@ async fn drafting_with_scripted_provider(
     pool: &PgPool,
 ) -> trovato_kernel::services::ai_tools::scripted_provider::Recorder {
     clean_install(pool).await;
-    kernel_translation_table(pool).await;
+    withdraw_translations(pool).await;
     for sql in [
         "DELETE FROM ritrovo_translation_draft",
         "DELETE FROM ai_usage_log",
