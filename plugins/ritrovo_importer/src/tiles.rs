@@ -35,6 +35,8 @@
 
 use trovato_sdk::host;
 
+use crate::topics;
+
 /// The Live stage, which is all a tile shows: a tile is rendered for whoever is
 /// looking, so it may only carry what an anonymous visitor may see.
 const LIVE: &str = "0193a5a0-0000-7000-8000-000000000001";
@@ -77,8 +79,8 @@ fn int(row: &serde_json::Value, key: &str) -> i64 {
     }
 }
 
-fn rows(sql: &str) -> Option<Vec<serde_json::Value>> {
-    let raw = host::query_raw(sql, &[]).ok()?;
+fn rows(sql: &str, params: &[serde_json::Value]) -> Option<Vec<serde_json::Value>> {
+    let raw = host::query_raw(sql, params).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -139,7 +141,7 @@ fn cfps_closing_soon() -> Option<String> {
             AND COALESCE(fields->>'field_cfp_url', '') <> '' \
           ORDER BY fields->>'field_cfp_end_date', title LIMIT 5"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[])?;
     Some(conference_list(
         &found,
         |row| {
@@ -168,7 +170,7 @@ fn conferences_this_month() -> Option<String> {
             AND fields->>'field_start_date' <  to_char(date_trunc('month', current_date) + interval '1 month', 'YYYY-MM-DD') \
           ORDER BY fields->>'field_start_date', title LIMIT 5"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[])?;
     Some(conference_list(
         &found,
         |row| {
@@ -190,18 +192,20 @@ fn conferences_this_month() -> Option<String> {
 /// even where the other tiles could have been a gather.
 fn topic_cloud() -> Option<String> {
     let sql = format!(
-        "SELECT c.slug, c.label, count(DISTINCT i.id) AS n \
+        "SELECT c.slug, c.title AS label, count(DISTINCT i.id) AS n \
            FROM item i \
            CROSS JOIN LATERAL jsonb_array_elements_text( \
                 CASE WHEN jsonb_typeof(i.fields->'field_topics') = 'array' \
                      THEN i.fields->'field_topics' ELSE '[]'::jsonb END) AS t(value) \
-           JOIN category_tag c ON c.id::text = t.value AND c.category_id = 'topics' \
+           JOIN (SELECT DISTINCT id, title, slug FROM jsonb_to_recordset($1::jsonb) \
+                   AS e(id text, title text, slug text)) c ON c.id = t.value \
           WHERE i.type = 'conference' AND i.status = 1 AND i.stage_id = '{LIVE}' \
             AND i.fields->>'field_start_date' >= to_char(current_date, 'YYYY-MM-DD') \
             AND c.slug IS NOT NULL \
-          GROUP BY c.slug, c.label ORDER BY c.label"
+          GROUP BY c.slug, c.title ORDER BY c.title"
     );
-    let found = rows(&sql)?;
+    let topics = serde_json::json!(topics::edges().ok()?).to_string();
+    let found = rows(&sql, &[serde_json::json!(topics)])?;
     let max = found.iter().map(|r| int(r, "n")).max().unwrap_or(0).max(1);
     let mut html = String::new();
     if found.is_empty() {
@@ -258,7 +262,7 @@ fn recent_comments() -> Option<String> {
                    AND starts_with(c.thread, above.thread || '.')) \
           ORDER BY c.created DESC, c.id LIMIT 5"
     );
-    let found = rows(&sql)?;
+    let found = rows(&sql, &[])?;
     let author_ids: Vec<String> = found.iter().map(|row| text(row, "author_id")).collect();
     let author_refs: Vec<&str> = author_ids
         .iter()
