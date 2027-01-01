@@ -169,7 +169,7 @@ const CONFERENCES_PER_BATCH: usize = 50;
 /// untagged rather than being filed under a term that is not what they are.
 const TOPIC_MAP_JSON: &str = include_str!("../data/confs-tech-topics.json");
 
-/// One topic-tree term: the label the `category_tag` row is found by, and the
+/// One topic-tree term: the label the term is found by, and the
 /// slug the resolved uuid is cached under in `ritrovo_state`.
 #[derive(Debug, Clone, serde::Deserialize)]
 struct TermRef {
@@ -348,6 +348,8 @@ fn push_conference_batches(topic: &str, year: u16, body: &str) -> (u32, u32) {
 /// Returns the number of terms discovered.
 fn discover_taxonomy_uuids() -> u32 {
     let mut discovered = 0u32;
+    // The vocabulary's terms, read once and only when a term is not known yet.
+    let mut terms: Option<Vec<serde_json::Value>> = None;
 
     for (_confs_slug, term) in topic_map() {
         // A feed with no term needs no lookup and is not a failure to report.
@@ -361,21 +363,21 @@ fn discover_taxonomy_uuids() -> u32 {
             continue;
         }
 
-        // Look up the UUID from the config-imported category_tag row.
-        let result = host::query_raw(
-            "SELECT id::text AS id FROM category_tag \
-             WHERE category_id = $1 AND label = $2 \
-             LIMIT 1",
-            &[
-                serde_json::json!(TOPICS_CATEGORY_ID),
-                serde_json::json!(term_label),
-            ],
-        );
-        if let Some(uuid) = result
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-            .and_then(|rows| rows.into_iter().next())
-            .and_then(|row| row.get("id").and_then(|v| v.as_str()).map(String::from))
+        // The config-imported term of that label.
+        let terms = terms.get_or_insert_with(|| {
+            topics::edges().unwrap_or_else(|code| {
+                host::log(
+                    "warn",
+                    PLUGIN_NAME,
+                    &format!("discover_taxonomy_uuids: no terms read, host error {code}"),
+                );
+                Vec::new()
+            })
+        });
+        if let Some(uuid) = terms
+            .iter()
+            .find(|term| term["title"] == term_label)
+            .and_then(|term| term["id"].as_str().map(String::from))
         {
             save_state(&state_key, &uuid);
             discovered += 1;
@@ -404,7 +406,7 @@ fn discover_taxonomy_uuids() -> u32 {
     discovered
 }
 
-/// Look up the category_tag UUID for a confs.tech topic slug.
+/// Look up the term UUID for a confs.tech topic slug.
 ///
 /// Returns `None` if the slug has no taxonomy mapping (e.g. `sre`, `scala`)
 /// or if the taxonomy term has not been discovered yet.
@@ -2085,7 +2087,7 @@ mod tests {
 
     #[test]
     fn every_mapped_term_carries_both_a_label_and_a_slug() {
-        // The label is what the category_tag lookup matches on and the slug is
+        // The label is what the term lookup matches on and the slug is
         // the state key the resolved uuid caches under. One without the other
         // resolves to nothing, silently.
         for (feed, term) in topic_map() {
