@@ -596,6 +596,13 @@ pub async fn register_declared_permissions(pool: &PgPool) {
             ])
             .to_string(),
         ),
+        (
+            "trovato_media".to_string(),
+            serde_json::json!([
+                {"name": "access media overview", "description": "Access media overview"},
+            ])
+            .to_string(),
+        ),
         // The kernel derives these two from content types that plugins of the
         // kernel image declare, and this overlay does not carry those plugins.
         (

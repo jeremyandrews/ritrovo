@@ -81,6 +81,8 @@ id: 0193a5a0-0002-7000-8000-000000000002
 machine_name: editor
 label: editor
 created: "2026-01-01T00:00:00Z"
+# `access media overview` beside `access files`: the list of the site's files is the
+# kernel's media library since Trovato ccb9eae2, which asks for the first.
 permissions:
 - access administration pages
 - access content
@@ -98,6 +100,7 @@ permissions:
 - view curated conferences
 - edit conferences
 - access files
+- access media overview
 - use filtered_html
 - use ai assistant
 - view ai usage
