@@ -35,8 +35,6 @@
 
 use trovato_sdk::host;
 
-use crate::topics;
-
 /// The Live stage, which is all a tile shows: a tile is rendered for whoever is
 /// looking, so it may only carry what an anonymous visitor may see.
 const LIVE: &str = "0193a5a0-0000-7000-8000-000000000001";
@@ -190,7 +188,10 @@ fn conferences_this_month() -> Option<String> {
 /// conference, sized by how many, each linked to its listing. A gather cannot
 /// count (no aggregation in a gather definition), which is why this one is code
 /// even where the other tiles could have been a gather.
-fn topic_cloud() -> Option<String> {
+///
+/// `edges` is the topic tree (see [`crate::topics::edges`]) as JSON, which has one row
+/// for each parent of a term.
+fn topic_cloud(edges: &str) -> Option<String> {
     let sql = format!(
         "SELECT c.slug, c.title AS label, count(DISTINCT i.id) AS n \
            FROM item i \
@@ -204,8 +205,7 @@ fn topic_cloud() -> Option<String> {
             AND c.slug IS NOT NULL \
           GROUP BY c.slug, c.title ORDER BY c.title"
     );
-    let topics = serde_json::json!(topics::edges().ok()?).to_string();
-    let found = rows(&sql, &[serde_json::json!(topics)])?;
+    let found = rows(&sql, &[serde_json::json!(edges)])?;
     let max = found.iter().map(|r| int(r, "n")).max().unwrap_or(0).max(1);
     let mut html = String::new();
     if found.is_empty() {
@@ -330,13 +330,15 @@ pub const TILES: [&str; 4] = [
 
 /// Re-render every tile. Reports, per tile, `"written"`, `"unchanged"`,
 /// `"query failed"` or `"write failed"`; a failure leaves that tile's last body in place.
-pub fn refresh() -> serde_json::Value {
+/// `edges` is `None` where the topic tree could not be read, which fails the topic
+/// cloud alone.
+pub fn refresh(edges: Option<&str>) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for name in TILES {
         let body = match name {
             "cfps_closing_soon" => cfps_closing_soon(),
             "conferences_this_month" => conferences_this_month(),
-            "topic_cloud" => topic_cloud(),
+            "topic_cloud" => edges.and_then(topic_cloud),
             _ => recent_comments(),
         };
         let state = match body.map(|body| store(name, &body)) {
@@ -397,7 +399,7 @@ mod tests {
 
     #[test]
     fn refresh_reports_every_tile() {
-        let out = refresh();
+        let out = refresh(Some("[]"));
         for name in TILES {
             assert!(out.get(name).is_some(), "{name} missing from {out}");
         }

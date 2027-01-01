@@ -348,8 +348,19 @@ fn push_conference_batches(topic: &str, year: u16, body: &str) -> (u32, u32) {
 /// Returns the number of terms discovered.
 fn discover_taxonomy_uuids() -> u32 {
     let mut discovered = 0u32;
-    // The vocabulary's terms, read once and only when a term is not known yet.
-    let mut terms: Option<Vec<serde_json::Value>> = None;
+    // Without the vocabulary nothing can be found now, and nothing is lost: a batch
+    // whose term is not known reads it again (see `topic_term_uuid`).
+    let terms = match topics::edges() {
+        Ok(terms) => terms,
+        Err(code) => {
+            host::log(
+                "warn",
+                PLUGIN_NAME,
+                &format!("discover_taxonomy_uuids: no terms read, host error {code}"),
+            );
+            return 0;
+        }
+    };
 
     for (_confs_slug, term) in topic_map() {
         // A feed with no term needs no lookup and is not a failure to report.
@@ -363,22 +374,7 @@ fn discover_taxonomy_uuids() -> u32 {
             continue;
         }
 
-        // The config-imported term of that label.
-        let terms = terms.get_or_insert_with(|| {
-            topics::edges().unwrap_or_else(|code| {
-                host::log(
-                    "warn",
-                    PLUGIN_NAME,
-                    &format!("discover_taxonomy_uuids: no terms read, host error {code}"),
-                );
-                Vec::new()
-            })
-        });
-        if let Some(uuid) = terms
-            .iter()
-            .find(|term| term["title"] == term_label)
-            .and_then(|term| term["id"].as_str().map(String::from))
-        {
+        if let Some(uuid) = term_id(&terms, term_label) {
             save_state(&state_key, &uuid);
             discovered += 1;
         } else {
@@ -406,18 +402,43 @@ fn discover_taxonomy_uuids() -> u32 {
     discovered
 }
 
+/// The id of the term with this label, among the rows of [`topics::edges`].
+fn term_id(terms: &[serde_json::Value], label: &str) -> Option<String> {
+    terms
+        .iter()
+        .find(|term| term["title"] == label)
+        .and_then(|term| term["id"].as_str().map(String::from))
+}
+
 /// Look up the term UUID for a confs.tech topic slug.
 ///
-/// Returns `None` if the slug has no taxonomy mapping (e.g. `sre`, `scala`)
-/// or if the taxonomy term has not been discovered yet.
-fn topic_term_uuid(confs_tech_slug: &str) -> Option<String> {
+/// `Ok(None)` if the slug has no taxonomy mapping (e.g. `sre`, `scala`) or the
+/// vocabulary has no such term. A term `tap_install` did not find is looked for in
+/// the vocabulary here, and remembered.
+///
+/// # Errors
+///
+/// The host's error code, when the term is not known and the vocabulary could not be
+/// read: whether the conferences have a topic is then unknown, which is not "none".
+fn topic_term_uuid(confs_tech_slug: &str) -> Result<Option<String>, i32> {
     // Map the confs.tech slug to the taxonomy term slug.
-    let term = topic_map()
+    let Some(term) = topic_map()
         .into_iter()
         .find(|(src, _)| src == confs_tech_slug)
-        .and_then(|(_, term)| term)?;
+        .and_then(|(_, term)| term)
+    else {
+        return Ok(None);
+    };
 
-    load_state_str(&format!("{STATE_TOPIC_TERM_PREFIX}.{}", term.slug))
+    let state_key = format!("{STATE_TOPIC_TERM_PREFIX}.{}", term.slug);
+    if let Some(known) = load_state_str(&state_key) {
+        return Ok(Some(known));
+    }
+    let found = term_id(&topics::edges()?, &term.label);
+    if let Some(uuid) = &found {
+        save_state(&state_key, uuid);
+    }
+    Ok(found)
 }
 
 // ─── Permissions ─────────────────────────────────────────────────────
@@ -739,9 +760,13 @@ pub fn tap_cron(input: CronInput) -> serde_json::Value {
     note_landed_import();
     // Every call, ahead of the once-a-day gate: the values search reads have to
     // follow every way a conference changes, not only the daily fetch.
-    let search = search_text::refresh();
+    // Both read the topic tree, which is asked for once.
+    let edges = topics::edges()
+        .ok()
+        .map(|edges| serde_json::json!(edges).to_string());
+    let search = search_text::refresh(edges.as_deref());
     // And the tiles, which are views of the same data (see `tiles`).
-    let tiles = tiles::refresh();
+    let tiles = tiles::refresh(edges.as_deref());
     if search_text::succeeded(&search) && tiles::succeeded(&tiles) {
         save_state(STATE_TILES_RENDERED, &began.to_string());
     } else {
@@ -972,8 +997,18 @@ pub fn tap_queue_worker(input: serde_json::Value) -> Result<serde_json::Value, S
 
     let now = current_timestamp();
     // Look up the taxonomy UUID for this batch's topic slug.
-    // Returns None for unmapped slugs such as `sre` and `scala`.
-    let topic_uuid = topic_term_uuid(&topic);
+    // None for unmapped slugs such as `sre` and `scala`.
+    let topic_uuid = match topic_term_uuid(&topic) {
+        Ok(uuid) => uuid,
+        Err(code) => {
+            host::log(
+                "warn",
+                PLUGIN_NAME,
+                &format!("the topics could not be read for {topic}/{year}: host error {code}"),
+            );
+            return Err(record_batch_failure(&topic, year, "topics_unreadable"));
+        }
+    };
     // Without them every conference would be taken for a new one.
     let source_ids: Vec<String> = conferences.iter().map(compute_source_id).collect();
     let Some(existing) = load_existing_conferences(&source_ids) else {
@@ -2462,24 +2497,21 @@ mod tests {
     #[test]
     fn topic_term_uuid_returns_none_for_unmapped_slug() {
         // `general`, `opensource` and `testing` map to no term in the data file.
-        assert!(topic_term_uuid("general").is_none());
-        assert!(topic_term_uuid("opensource").is_none());
-        assert!(topic_term_uuid("testing").is_none());
+        assert_eq!(topic_term_uuid("general"), Ok(None));
+        assert_eq!(topic_term_uuid("opensource"), Ok(None));
+        assert_eq!(topic_term_uuid("testing"), Ok(None));
     }
 
     #[test]
     fn topic_term_uuid_returns_none_for_unknown_slug() {
-        assert!(topic_term_uuid("not-a-real-topic").is_none());
+        assert_eq!(topic_term_uuid("not-a-real-topic"), Ok(None));
     }
 
     #[test]
     fn topic_term_uuid_mapped_slug_queries_state() {
-        // In the stub host environment, query_raw returns "[]" so the state
-        // lookup will return None even for mapped slugs.  This confirms the
-        // function at least reaches the state query without panicking.
-        let result = topic_term_uuid("rust");
-        // Stub returns None — acceptable; real env would return Some(uuid).
-        assert!(result.is_none() || result.as_deref().map(|s| s.len()).unwrap_or(0) > 0);
+        // The stub host holds no state and no vocabulary, so a mapped slug is looked
+        // for in both and found in neither.
+        assert_eq!(topic_term_uuid("rust"), Ok(None));
     }
 
     // ── timestamp_to_year ─────────────────────────────────────────────
