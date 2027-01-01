@@ -86,8 +86,6 @@ fn tap_perm_declares_the_editorial_permissions() {
             [
                 "edit any comments",
                 "edit conferences",
-                "edit own comments",
-                "post comments",
                 "publish conferences",
                 "view curated conferences",
                 "view incoming conferences",
@@ -3107,6 +3105,8 @@ fn with_no_key_the_kernel_still_sends_a_member_s_message_to_the_provider() {
 /// In English the same links have no prefix.
 #[test]
 fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
+    use trovato_kernel::models::tile::Tile;
+
     serial(async {
         let pool = host::fresh_pool().await;
         host::prepare_app_database(&pool, &[PLUGIN]).await;
@@ -3115,32 +3115,6 @@ fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
         // The app is built once per suite, and reads the site's languages when
         // it is built; Italian arrives with the import.
         app.state.reload_languages().await.unwrap();
-        // A gather in Italian reads translations from `item_translation`, the
-        // table of the kernel's `trovato_content_translation` plugin, which the
-        // demo enables and this suite does not load. Its columns, as the
-        // ritrovo_translate suite creates them from that plugin's migration;
-        // dropped again at the end when this test made it.
-        let made_translation_table =
-            sqlx::query_scalar::<_, Option<String>>("SELECT to_regclass('item_translation')::text")
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-                .is_none();
-        if made_translation_table {
-            sqlx::query(
-                "CREATE TABLE item_translation ( \
-                    item_id UUID NOT NULL, \
-                    language VARCHAR(12) NOT NULL, \
-                    title TEXT NOT NULL DEFAULT '', \
-                    fields JSONB NOT NULL DEFAULT '{}', \
-                    created BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, \
-                    changed BIGINT NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, \
-                    PRIMARY KEY (item_id, language))",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
         let disp = host::dispatcher(PLUGIN);
         let items = host::items(&pool, &disp);
 
@@ -3182,14 +3156,15 @@ fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
         .await;
         let (conf, spk) = (conference.id, speaker.id);
 
-        sqlx::query(
-            "UPDATE tile SET visibility = jsonb_build_object('paths', jsonb_build_array($1::text)) \
-              WHERE machine_name = 'front_upcoming'",
-        )
-        .bind(format!("/item/{conf}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+        let tile = Tile::find_by_machine_name(&pool, "front_upcoming")
+            .await
+            .unwrap()
+            .expect("demo/config has the tile");
+        let here = serde_json::json!({"visibility": {"paths": [format!("/item/{conf}")]}});
+        Tile::update(&pool, tile.id, serde_json::from_value(here).unwrap())
+            .await
+            .unwrap()
+            .expect("the tile is there");
 
         // The address the kernel gives each: pathauto writes an alias on save.
         let alias_of = |id: uuid::Uuid| {
@@ -3248,25 +3223,25 @@ fn every_conference_and_speaker_link_keeps_the_visitor_s_language() {
                 .await
                 .unwrap();
         }
-        if made_translation_table {
-            sqlx::query("DROP TABLE item_translation")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
         let leftover: i64 = sqlx::query_scalar(
             "SELECT (SELECT COUNT(*) FROM item WHERE id = ANY($1)) \
-                  + (SELECT COUNT(*) FROM url_alias WHERE source = ANY($3)) \
-                  + (SELECT COUNT(*) FROM tile WHERE machine_name = 'front_upcoming' \
-                       AND visibility::text LIKE '%' || $2 || '%')",
+                  + (SELECT COUNT(*) FROM url_alias WHERE source = ANY($2))",
         )
         .bind(vec![conf, spk])
-        .bind(conf.to_string())
         .bind(vec![format!("/item/{conf}"), format!("/item/{spk}")])
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(leftover, 0, "the test left rows behind");
+        let tile = Tile::find_by_machine_name(&pool, "front_upcoming")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !tile.visibility.to_string().contains(&conf.to_string()),
+            "the test left its rule on the tile: {}",
+            tile.visibility
+        );
 
         for (name, page) in [
             ("the Italian conference page", &italian),
@@ -4312,7 +4287,10 @@ fn the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refus
         // which an editor's token lists `stage_list`. The rest of the item
         // operations are the last part of the registry (`41f3d0ca`, B419h),
         // with `oauth_consent_revoke` (`7adc89e4`) and `theme_images_set`
-        // (`ff0980e2`) after it. `ritrovo_access` declares none of its own.
+        // (`ff0980e2`) after it. The translation operations
+        // came with drafts, history and the Translate tab of each language
+        // (`6dbcf6a2`, `d0b1d256`, `d467fed8`). `ritrovo_access` declares none of
+        // its own.
         assert_eq!(
             names,
             [
@@ -4328,6 +4306,10 @@ fn the_site_s_mcp_serves_an_editor_s_token_hides_curated_from_a_member_and_refus
                 "item_list",
                 "item_revert",
                 "item_revision_delete",
+                "item_translation_delete",
+                "item_translation_remove",
+                "item_translation_revert",
+                "item_translation_save",
                 "item_update",
                 "oauth_consent_revoke",
                 "proposal_get",
